@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.6.0
 
 - Read and write degree-4 spherical harmonics (SH4) in PLY, SOG v3, and SPZ v4. SH rotation and SOG palette clustering now handle degree-4 coefficients. `Read.maxShDegree` defaults to `4`, and `Modify.maxShDegree` treats larger limits as `4`.
 - Warn when writing to a format with a lower SH limit. SOG v2, SPZ v3, USPZ, and ESZ retain up to SH3. SPLAT writes SH0. Bundle writes emit one warning if any file drops coefficients. Native file handlers expose their limit through `IFile::max_sh_degree()`.
