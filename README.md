@@ -50,7 +50,7 @@ aholo-viewer/
   scripts/              Shared build and documentation scripts
   docs/                 Architecture and AI collaboration notes
   external/             Required upstream and workspace dependency sources
-  .codex/skills/        Project-local Codex skills
+  .agents/skills/       Project-local agent skills
 ```
 
 ## Commands
@@ -82,11 +82,11 @@ pnpm docs:api
 - `docs/architecture.md`: current workspace structure and dependency flow
 - `docs/ai/vibe-coding-guide.md`: detailed guide for future AI-assisted changes, writing style, and handoffs
 - `docs/ai/skills/use-aholo-viewer/SKILL.md`: external npm package usage guide for AI coding agents
-- `.codex/skills/`: local Codex skills split by repo area
+- `.agents/skills/`: local agent skills split by repo area
 
-## Codex Skills
+## Agent Skills
 
-Project-local skills live in `.codex/skills/`. Use `AGENTS.md` for the current skill map.
+Project-local skills live in `.agents/skills/`. Use `AGENTS.md` for the current skill map.
 
 ## External Source
 

@@ -16,5 +16,3 @@ packages/splat-transform-native/splat-transform-*/splat-transform.exe
 packages/splat-transform-native/splat-transform-*/THIRD_PARTY_LICENSES.txt
 **/LICENSE
 !/LICENSE
-.codex
-!.codex/skills

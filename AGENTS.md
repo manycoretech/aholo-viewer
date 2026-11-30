@@ -11,7 +11,7 @@ AI collaboration entrypoint. Keep context small, preserve user changes, and rout
 - Scripts: `scripts/` submodule prep, renderer build/clean, EGS types, API docs.
 - Docs: `README.md`, `docs/`, manual pages, manual assets, AI collaboration guidance.
 - External: `external/egs-core` submodule workspace package.
-- Skills: `.codex/skills/` project-local collaboration rules.
+- Skills: `.agents/skills/` project-local collaboration rules.
 
 ## Skill Routing
 

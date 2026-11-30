@@ -10,7 +10,7 @@ export default defineConfig({
         '*.log',
         '.env',
         '.env.*',
-        '.codex/',
+        '.agents/',
         '.vscode/',
         '**/build/**',
         '**/dist/**',
