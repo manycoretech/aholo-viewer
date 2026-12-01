@@ -1,6 +1,6 @@
 # Changelog
 
-## DEV
+## 2.7.0
 
 - Store automatic SOG SH e-means features, weights, and labels in per-chunk resident Vulkan buffers within device binding and dispatch limits, removing the fixed 2 GiB search cap and falling back to power-of-two Lloyd clustering (up to 65,536 entries) only when device memory budget or allocation is insufficient.
 - Track measured SH throughput across e-means palette trials to target ~48 ms Vulkan submissions (up to four chunks, two submissions in flight) without a static SH-term cap, avoiding compositor preemption slowdowns while scaling across SOG v2 and v3 palettes.
