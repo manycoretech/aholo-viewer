@@ -1,8 +1,10 @@
 #include "spatial/cluster_schedule.h"
+#include "spatial/emeans_gpu.h"
 #include "voxel/grid.h"
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <gpu/compute.h>
 #include <io/file.h>
 #include <io/spz.h>
 #include <iostream>
@@ -18,6 +20,128 @@ void require(bool condition, const char* message) {
     if (!condition) {
         throw std::runtime_error(message);
     }
+}
+void emeans_workspace_budget() {
+    // A 13.6M-point SH3 input exceeds both the old 2 GiB gate and a single 32 MiB label binding.
+    constexpr size_t rows = 13632559, capacity = 65536, chunk = 65536;
+    spatial::ClusterLimits limits { 32 * 1024 * 1024, 65535, size_t { 4 } * 1024 * 1024 * 1024 };
+    const auto plan = [&](size_t max_chunk_rows) {
+        return spatial::EmeansWorkspace::plan(rows, 45, capacity, max_chunk_rows, limits);
+    };
+    const auto work = plan(chunk);
+    const size_t minimum = plan(1).device_bytes;
+    require(work.chunk_rows == chunk && work.device_bytes == 2766357692ULL, "Incorrect SH3 resident workspace");
+    limits.memory_bytes = work.device_bytes;
+    require(plan(chunk).device_bytes == limits.memory_bytes, "An exact e-means budget must fit");
+    --limits.memory_bytes;
+    require(plan(chunk).chunk_rows == chunk - 1, "e-means member scratch should shrink to the budget");
+    limits.memory_bytes = minimum;
+    require(plan(chunk).chunk_rows == 1, "The minimum resident e-means workspace must fit");
+    --limits.memory_bytes;
+    try {
+        plan(chunk);
+        throw std::runtime_error("Accepted an e-means workspace over budget");
+    } catch (const gpu::AllocationFailure&) {
+    }
+    limits.memory_bytes = work.device_bytes;
+    limits.workgroups = 1;
+    require(plan(chunk).chunk_rows == 128, "e-means chunk exceeds the dispatch limit");
+    limits.storage_buffer_bytes = work.sum_bytes - 1;
+    try {
+        plan(chunk);
+        throw std::runtime_error("Accepted a centroid table over the binding limit");
+    } catch (const gpu::AllocationFailure&) {
+    }
+}
+void emeans_dispatch_size() {
+    using namespace std::chrono_literals;
+    auto check_limit = [&](uint32_t entries, size_t stride, size_t chunk_rows, uint32_t expected_first, uint32_t expected) {
+        spatial::EmeansDispatchSize dispatch;
+        dispatch.reset(entries, stride, chunk_rows);
+        const auto first = dispatch.rows();
+        require(first == expected_first, "Initial e-means dispatch must respect the cold work and storage chunk limits");
+        dispatch.observe(37, 1ms, 0ms);
+        require(dispatch.rows() == first, "A short tail cannot establish throughput for a larger dispatch");
+        for (size_t i = 0; i < 24; ++i) {
+            dispatch.observe(dispatch.rows(), 1ms, 0ms);
+        }
+        require(dispatch.rows() == expected, "Fast timings exceeded the e-means submission work limit");
+        dispatch.observe(expected, 70ms, 70ms);
+        require(dispatch.rows() == expected, "An on-target submission changed the dispatch size");
+        dispatch.observe(expected, 280ms, 260ms);
+        require(dispatch.rows() == expected, "One slow sample should not change the regular dispatch size");
+        dispatch.observe(expected, 320ms, 280ms);
+        const auto expected_halved = std::max<uint32_t>(128, expected / 2 / 128 * 128);
+        require(dispatch.rows() <= expected_halved && dispatch.rows() >= 128, "Sustained GPU pressure did not shorten the next dispatch");
+        dispatch.observe(1, 1100ms, 1000ms);
+        require(dispatch.rows() == 128, "A slow tail must return to the minimum dispatch");
+        dispatch.observe(expected, 1100ms, 1000ms);
+        require(dispatch.rows() == 128, "Delayed feedback from an older packet increased a reduced dispatch size");
+    };
+    check_limit(4096, 48, 65536, 65536, 262144);
+    check_limit(4096, 48, 131072, 65536, 262144);
+    check_limit(4096, 72, 65536, 58240, 262144);
+    check_limit(32768, 48, 65536, 10880, 262144);
+    check_limit(65536, 48, 65536, 5376, 262144);
+    check_limit(262144, 72, 65536, 896, 262144);
+    check_limit(262144, 76, 65536, 768, 262144);
+    check_limit(4096, 12, 512, 512, 2048);
+    check_limit(4096, 48, 3000, 2944, 11904);
+    spatial::EmeansDispatchSize probe;
+    probe.reset(4096, 48, 65536);
+    probe.observe(65536, 400ms, 0ms);
+    require(probe.rows() == 65536, "A delayed host poll must not calibrate GPU throughput");
+    probe.observe(65536, 12ms, 12ms);
+    require(probe.rows() == 262144, "One completed GPU sample must estimate the next packet size");
+    probe.reset(8192, 48, 65536);
+    require(probe.rows() == 131072, "Doubling the palette must scale the measured row count");
+    probe.observe(131000, 20ms, 16ms);
+    require(probe.rows() == 131072, "One fast sample must not grow the workload");
+    probe.observe(131000, 20ms, 16ms);
+    require(probe.rows() == 261888, "Two fast unaligned full packets must grow the workload");
+    probe.observe(261888, 300ms, 280ms);
+    probe.observe(261888, 90ms, 80ms);
+    probe.observe(261888, 300ms, 280ms);
+    require(probe.rows() == 261888, "An isolated wakeup stall caused a downshift");
+    probe.observe(261888, 320ms, 280ms);
+    require(probe.rows() == 65408, "Consecutive slow waits must scale work toward the target duration");
+    probe.observe(131072, 450ms, 400ms, true);
+    require(probe.rows() == 65408, "A wait covering two packets was attributed to a single dispatch");
+    probe.observe(65408, 1100ms, 1000ms, true);
+    require(probe.rows() == 16256, "A one-second blocking wait must reduce work immediately");
+    probe.observe(65408, 1500ms, 0ms);
+    require(probe.rows() == 16256, "A late host poll for completed work must not trigger emergency backoff");
+    spatial::EmeansDispatchSize flagship;
+    flagship.reset(65536, 48, 65536);
+    flagship.observe(5376, 3ms, 3ms);
+    require(flagship.rows() == 86016, "Cold start at 65536 entries must calibrate conservatively");
+    flagship.observe(65536, 8ms, 8ms);
+    flagship.observe(65536, 8ms, 8ms);
+    require(flagship.rows() == 131072, "Fast whole-chunk completions must cross chunk boundaries without stalling");
+    flagship.observe(131072, 16ms, 16ms);
+    flagship.observe(131072, 16ms, 16ms);
+    require(flagship.rows() == 262144, "Fast GPUs must reach four chunks at 65536 entries");
+    flagship.reset(262144, 76, 65536);
+    require(flagship.rows() == 46720, "Fast GPUs must not be clamped to a static SH-term limit on SOG v3 SH4");
+    spatial::EmeansDispatchSize moderate;
+    moderate.reset(4096, 48, 65536);
+    moderate.observe(65536, 96ms, 96ms);
+    require(moderate.rows() == 32768, "Slow GPUs must calibrate below one chunk from measured duration");
+    moderate.observe(32768, 42ms, 42ms);
+    moderate.observe(32768, 42ms, 42ms);
+    require(moderate.rows() == 32768, "Near-target packets must not double into preemption territory");
+    moderate.observe(32768, 30ms, 30ms);
+    moderate.observe(32768, 30ms, 30ms);
+    require(moderate.rows() == 52352, "Moderately fast packets must scale proportionally toward the target duration");
+}
+void lloyd_submission_size() {
+    const size_t batch = 615296, sample = 131072;
+    require(spatial::lloyd_submission_rows(batch, sample, 0.074) == batch, "Fast Lloyd batch lost its cached recording");
+    require(spatial::lloyd_submission_rows(2 * sample, sample, 0.25) == sample, "Long Lloyd batch did not target 250 ms");
+    require(spatial::lloyd_submission_rows(sample, 2 * sample, 0.6) == sample, "Stale feedback shrank a safe Lloyd batch");
+    require(spatial::lloyd_submission_rows(428544, 318208, 1.06, 428544 / 4) == 107136, "Runtime backoff ignored its per-step floor");
+    require(spatial::lloyd_submission_rows(1024, 1, 1.0) == 128, "Lloyd dispatch must retain one workgroup");
+    require(spatial::lloyd_submission_rows(37, 1, 1.0) == 37, "Lloyd dispatch grew past the input size");
 }
 void save_json(const std::filesystem::path& path, const io::Json& json) {
     const auto text = json.dump();
@@ -435,6 +559,9 @@ int main() {
         voxel::Grid single({ 12, 12, 12 });
         single.set({ 5, 5, 5 });
         require(voxel::filter_blocks(single).voxel_count() == 0, "Isolated voxel was not filtered");
+        emeans_workspace_budget();
+        emeans_dispatch_size();
+        lloyd_submission_size();
         for (const size_t budget : { 32 * 1024 * 1024, 48 * 1024 * 1024 }) {
             const auto schedule = spatial::cluster_schedule(200003, 129, 48, { 128 * 1024 * 1024, 65535, budget });
             const auto bytes =

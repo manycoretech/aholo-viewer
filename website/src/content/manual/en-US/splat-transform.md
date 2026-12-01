@@ -157,7 +157,7 @@ Starting with `2.1.2`, the default compression level is `6` for both SPZ v3 and 
 
 SOG input supports v1/v2/v3. Output defaults to v2; set `version: 3` to enable v3. V3 stores exp-map rotations in the RGB channels of a separate `quats.webp` texture, uses square-root opacity encoding up to `1.5625`, and supports 24-bit SH labels. PLY, SOG v3 and SPZ v4 support SH4. SOG v2, SPZ v3, USPZ and ESZ write at most SH3. SPLAT stores SH0. Optional blind data, extras, and comments are not retained. SOG v2 clamps opacity to 1.
 
-Set `"colorError": 4` in a `Write` task's `config` to target four 8-bit colour levels. The error can exceed the target at the version limit. When SH data exceeds the 2 GiB search budget or the device's label buffer limit, automatic mode uses the point count rounded down to a power of two, capped at 65536 entries.
+Set `"colorError": 4` in a `Write` task's `config` to target four 8-bit colour levels. The error can exceed the target at the version limit. Automatic mode keeps SH features, weights, and labels in GPU-resident chunks that respect per-buffer and dispatch limits. If the workspace exceeds the available memory budget reported by the GPU backend or an allocation fails, it uses fixed-size Lloyd clustering with the point count rounded down to a power of two, capped at 65536 entries.
 
 Concurrent CPU bundle file writes are limited by top-level pipeline `cpuWorkers`; the former `parallelCounts` option is no longer used. Files requiring GPU processing are written sequentially. CPU texture encoding within a SOG file still uses the shared pool.
 
@@ -536,7 +536,7 @@ An integer version other than `1` or `2` produces one warning on stderr, then pr
 Version 2.0 of the npm package removed in-memory APIs such as `SplatData`, `injectCustomTask`, and deep module imports. The CLI and `run()` execute V2 pipelines in the native child process.
 
 - Use `esz` for chunk LOD: set `type: "esz"` in a pipeline or pass `--type esz` to the CLI.
-- SOG clustering batches work according to the available Vulkan memory budget and device limits. It caches input that fits, reuses working buffers across iterations, and streams the remaining input. There is no universal 10 GB requirement; transfer staging and driver allocations consume additional resources, and insufficient working-buffer memory still causes an error. Random clustering can produce different results across repeated SOG exports.
+- SOG Lloyd clustering batches work according to the available memory budget and device limits. It caches input that fits and streams the remaining input. Transfer staging and driver allocations also consume memory. Lloyd clustering fails if the centroids and one batch cannot fit. Random clustering can produce different results across repeated SOG exports.
 - Voxel reuses working buffers for filtering, generation, and navigation within one task and releases them when the task ends. Large grids are split according to device storage and dispatch limits. A larger voxel edge length reduces grid size.
 - Large LOD and voxel jobs require sufficient system memory. Release resources after their final consumer, control concurrent CPU writes with `cpuWorkers`, and tune chunk sizes and voxel resolution for the scene. `release` removes pipeline resource keys; data still shared by another key remains alive.
 - CPU and GPU voxel occupancy can differ near thresholds. Selecting CPU after device initialization fails allows generation without an available GPU, but does not guarantee bit-identical results across backends.

@@ -72,7 +72,9 @@ void emeans_assignment_tiles(uint32_t degree, bool large = false) {
     const std::vector<float> weights(rows, 1.0f);
     std::vector<uint32_t> order(rows);
     std::iota(order.rbegin(), order.rend(), 0);
-    spatial::EmeansGpu session(spatial::FeatureView(source), weights, order, entries, large ? rows : 143);
+    const spatial::FeatureView features(source);
+    const auto workspace = spatial::EmeansWorkspace::for_device(features, entries, large ? 32768 : 143);
+    spatial::EmeansGpu session(features, weights, order, workspace);
     session.begin(centers);
     session.batch(11, rows, 1, true); // Nonzero offsets, wrapped chunks and a partial 128-row group.
     const auto result = session.finish();
@@ -112,7 +114,10 @@ void emeans_device_updates(uint32_t degree) {
     for (size_t column = 0; column < columns; ++column) {
         seeds.col(column) << 0, 8 * pattern(column), 100 * pattern(column);
     }
-    spatial::EmeansGpu session(spatial::FeatureView(source), weights, order, 3, 97);
+    const spatial::FeatureView features(source);
+    // All 271 labels exceed this single binding. Each chunk's points and labels must fit independently.
+    const auto workspace = spatial::EmeansWorkspace::plan(rows, columns, 3, 97, { 1024, 65535, 1024 * 1024 });
+    spatial::EmeansGpu session(features, weights, order, workspace);
     session.begin(seeds);
     session.batch(0, 192, 1, false);
     session.batch(192, 81, 0.25f, false);
@@ -160,6 +165,9 @@ void emeans_device_updates(uint32_t degree) {
             throw std::runtime_error("Reused GPU workspace lost the closing weighted sums");
         }
     }
+    // Leave a training pass in flight. Destroying the session must retire its command buffers.
+    session.begin(seeds);
+    session.batch(17, rows, 1, false);
 }
 
 void voxel_session_lifetimes(const voxel::Gaussian& gaussian) {

@@ -1,5 +1,12 @@
 # Changelog
 
+## DEV
+
+- Store automatic SOG SH e-means features, weights, and labels in per-chunk resident Vulkan buffers within device binding and dispatch limits, removing the fixed 2 GiB search cap and falling back to power-of-two Lloyd clustering (up to 65,536 entries) only when device memory budget or allocation is insufficient.
+- Track measured SH throughput across e-means palette trials to target ~48 ms Vulkan submissions (up to four chunks, two submissions in flight) without a static SH-term cap, avoiding compositor preemption slowdowns while scaling across SOG v2 and v3 palettes.
+- Split projected long Lloyd clustering batches toward ~250 ms with reusable per-slice command recordings, runtime slow-wait backoff, and bounded 16,384-point tile-selection warmups while keeping two submissions in flight.
+- Overlap initial resident point uploads with double-buffered staging, parallelize point packing and SH color-error scoring on the shared CPU pool, reuse per-centroid errors when growing palettes, stream e-means labels through a bounded (up to 16 MiB) host readback buffer, and treat Vulkan resource-creation and memory-map exhaustion as recoverable allocation failures.
+
 ## 2.6.0
 
 - Read and write degree-4 spherical harmonics (SH4) in PLY, SOG v3, and SPZ v4. SH rotation and SOG palette clustering now handle degree-4 coefficients. `Read.maxShDegree` defaults to `4`, and `Modify.maxShDegree` treats larger limits as `4`.

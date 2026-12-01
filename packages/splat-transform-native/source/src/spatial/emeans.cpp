@@ -8,6 +8,7 @@
 #include <numeric>
 #include <spatial/clustering.h>
 #include <utility/logger.h>
+#include <utility/parallel.h>
 #include <utility/random.h>
 
 namespace splat_transform::spatial {
@@ -59,12 +60,29 @@ double squared_error(FeatureView points, size_t row, const float* center) {
     return error;
 }
 
-double color_error(FeatureView points, const Clustering& palette, std::span<const float> weights) {
+double color_error(FeatureView points, const Clustering& palette, std::span<const float> weights, std::vector<double>& center_errors) {
     double weighted_error = 0;
     double total = 0;
-    for (size_t row = 0; row < points.rows(); ++row) {
-        weighted_error += weights[row] * squared_error(points, row, palette.centroids.row(palette.labels[row]).data());
-        total += weights[row];
+    center_errors.assign(static_cast<size_t>(palette.centroids.rows()), 0.0);
+    // Parallelize independent distances, then sum in input order for both the RMS and growth ranking.
+    std::vector<double> errors(std::min<size_t>(points.rows(), 256 * 1024));
+    const size_t grain = errors.size() > 8192 && threading::default_pool().thread_count() > 1 ? 8192 : errors.size();
+    for (size_t first = 0; first < points.rows(); first += errors.size()) {
+        const size_t count = std::min(errors.size(), points.rows() - first);
+        threading::parallel_chunks(count, grain, [&](size_t begin, size_t end) {
+            for (size_t i = begin; i < end; ++i) {
+                const size_t row = first + i;
+                errors[i] = weights[row] * squared_error(points, row, palette.centroids.row(palette.labels[row]).data());
+            }
+        });
+        for (size_t i = 0; i < count; ++i) {
+            const size_t row = first + i;
+            weighted_error += errors[i];
+            total += weights[row];
+            if (weights[row] > 0) {
+                center_errors[palette.labels[row]] += errors[i];
+            }
+        }
     }
     return 255 * std::sqrt(weighted_error / (total * 12 * std::numbers::pi));
 }
@@ -149,10 +167,10 @@ struct Trainer {
         return this->session.finish();
     }
 
-    Centers grow(Clustering&& previous, size_t next) const {
+    Centers grow(Clustering&& previous, size_t next, std::span<const double> errors) const {
         auto centers = std::move(previous.centroids);
         const size_t count = static_cast<size_t>(centers.rows());
-        std::vector<double> errors(count), keys(count, -std::numeric_limits<double>::infinity());
+        std::vector<double> keys(count, -std::numeric_limits<double>::infinity());
         std::vector<size_t> samples(count), entries(count);
         for (size_t row = 0; row < this->points.rows(); ++row) {
             const auto entry = previous.labels[row];
@@ -160,7 +178,6 @@ struct Trainer {
             if (weight <= 0) {
                 continue;
             }
-            errors[entry] += weight * squared_error(this->points, row, centers.row(entry).data());
             const double key = std::log(random_unit()) / weight;
             if (key > keys[entry]) {
                 samples[entry] = row;
@@ -186,19 +203,21 @@ double error_slope(Probe first, Probe second) {
 }
 Clustering search_palette(const splat::Splat& data, FeatureView points, size_t max_count, bool exact_allowed, double target) {
     const size_t rows = points.rows();
+    const auto workspace = EmeansWorkspace::for_device(points, max_count);
     auto weights = sh_palette_weights(data);
     std::vector<uint32_t> order(rows);
     std::iota(order.begin(), order.end(), 0);
     std::shuffle(order.begin(), order.end(), utility::default_random());
-    EmeansGpu session(points, weights, order, max_count);
+    EmeansGpu session(points, weights, order, workspace);
     Trainer trainer { points, weights, order, session };
     auto align = [&](double count) {
         return static_cast<size_t>(std::clamp(
             std::ceil(count / PaletteRow) * PaletteRow, static_cast<double>(PaletteRow), static_cast<double>(max_count)
         ));
     };
+    std::vector<double> center_errors;
     auto measure = [&](const Clustering& palette) {
-        Probe probe { static_cast<size_t>(palette.centroids.rows()), color_error(points, palette, weights) };
+        Probe probe { static_cast<size_t>(palette.centroids.rows()), color_error(points, palette, weights, center_errors) };
         utility::logger().info("SOG SH e-means entries=", probe.count, " colorError=", probe.error, " target=", target);
         return probe;
     };
@@ -209,7 +228,7 @@ Clustering search_palette(const splat::Splat& data, FeatureView points, size_t m
         while (best.error > target && best.count < max_count) {
             const double factor = slope < 0 && std::isfinite(slope) ? std::pow(target / best.error, 1 / slope) : 2;
             const size_t next = align(best.count * std::clamp(factor, 1.1, 2.0));
-            palette = trainer.train(trainer.grow(std::move(palette), next), 2);
+            palette = trainer.train(trainer.grow(std::move(palette), next, center_errors), 2);
             const auto probe = measure(palette);
             slope = error_slope(best, probe);
             best = probe;
@@ -259,17 +278,12 @@ Clustering cluster_sh_to_color_error(const splat::Splat& data, size_t limit, dou
     if (!rows || max_count < PaletteRow) {
         return detail::point_palette(points);
     }
-    constexpr size_t ResidentBytes = size_t { 2 } * 1024 * 1024 * 1024;
-    if (rows <= ResidentBytes / sizeof(float) / points.dimensions() &&
-        rows <= gpu::ComputeDevice().limits().storage_buffer_bytes / sizeof(uint32_t)) {
-        try {
-            return search_palette(data, points, max_count, exact_allowed, target);
-        } catch (const gpu::AllocationFailure& error) {
-            utility::logger().warn("SOG SH e-means workspace: ", error.what());
-        }
+    try {
+        return search_palette(data, points, max_count, exact_allowed, target);
+    } catch (const gpu::AllocationFailure& error) {
+        const size_t fixed = std::min({ std::bit_floor(rows), limit, size_t { 65536 } });
+        utility::logger().info("SOG SH e-means workspace unavailable: ", error.what(), ", using ", fixed, " Lloyd entries");
+        return k_means(points, fixed);
     }
-    const size_t fixed = std::min({ std::bit_floor(rows), limit, size_t { 65536 } });
-    utility::logger().info("SOG SH exceeds the e-means search budget, using ", fixed, " Lloyd entries");
-    return k_means(points, fixed);
 }
 } // namespace splat_transform::spatial

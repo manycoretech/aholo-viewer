@@ -15,6 +15,16 @@
 namespace splat_transform::gpu {
 namespace vulkan {
 namespace {
+bool out_of_memory(VkResult result) {
+    return result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY ||
+           result == VK_ERROR_MEMORY_MAP_FAILED;
+}
+[[noreturn]] void rethrow_resource_error(const vk::SystemError& error) {
+    if (out_of_memory(static_cast<VkResult>(error.code().value()))) {
+        throw AllocationFailure(error.what());
+    }
+    throw;
+}
 vk::raii::Instance create_instance(vk::raii::Context& context) {
     if (context.enumerateInstanceVersion() < VK_API_VERSION_1_2) {
         throw std::runtime_error("Vulkan 1.2 or newer is required");
@@ -180,7 +190,11 @@ Buffer::Buffer(VmaAllocator allocator, size_t size, BufferMemory memory, bool wi
     const auto status =
         vmaCreateBuffer(this->allocator_, &info, &allocation, &this->buffer_, &this->allocation_, &this->info_);
     if (status != VK_SUCCESS) {
-        throw AllocationFailure("Vulkan allocation failed: " + std::to_string(status));
+        const auto message = "Vulkan allocation failed: " + std::to_string(status);
+        if (out_of_memory(status)) {
+            throw AllocationFailure(message);
+        }
+        throw std::runtime_error(message);
     }
 }
 Buffer::~Buffer() { vmaDestroyBuffer(this->allocator_, this->buffer_, this->allocation_); }
@@ -203,7 +217,7 @@ void Buffer::invalidate() {
 std::unique_ptr<detail::BackendBuffer> Device::create_buffer(size_t size, BufferMemory memory, bool within_budget) {
     return std::make_unique<Buffer>(this->allocator_.get(), size, memory, within_budget);
 }
-std::unique_ptr<detail::BackendPipeline> Device::create_pipeline(const ComputeShader& description) {
+std::unique_ptr<detail::BackendPipeline> Device::create_pipeline(const ComputeShader& description) try {
     const auto code = description.code.bytes;
     if (code.size() < 20 || code.size() % 4) {
         throw std::runtime_error("Invalid SPIR-V size for " + description.name);
@@ -247,6 +261,8 @@ std::unique_ptr<detail::BackendPipeline> Device::create_pipeline(const ComputeSh
     pipeline->pipeline =
         this->device_.createComputePipeline(nullptr, vk::ComputePipelineCreateInfo({}, shader, *pipeline->layout));
     return pipeline;
+} catch (const vk::SystemError& error) {
+    rethrow_resource_error(error);
 }
 struct DescriptorTable final : detail::BackendDescriptorTable {
     vk::raii::DescriptorPool pool { nullptr };
@@ -254,7 +270,7 @@ struct DescriptorTable final : detail::BackendDescriptorTable {
 };
 std::unique_ptr<detail::BackendDescriptorTable> Device::create_descriptor_table(
     detail::BackendPipeline& base, std::span<const detail::BackendRange> buffers
-) {
+) try {
     auto table = std::make_unique<DescriptorTable>();
     if (buffers.empty()) {
         return table;
@@ -279,6 +295,8 @@ std::unique_ptr<detail::BackendDescriptorTable> Device::create_descriptor_table(
     }
     this->device_.updateDescriptorSets(writes, nullptr);
     return table;
+} catch (const vk::SystemError& error) {
+    rethrow_resource_error(error);
 }
 class Commands final : public detail::BackendCommands {
 public:
@@ -406,10 +424,16 @@ private:
     Device& context_;
 };
 std::unique_ptr<detail::BackendQueue> Device::create_queue() { return std::make_unique<Queue>(*this); }
-std::unique_ptr<detail::BackendFence> Device::create_fence(uint64_t initial_value) {
+std::unique_ptr<detail::BackendFence> Device::create_fence(uint64_t initial_value) try {
     return std::make_unique<Fence>(this->device_, initial_value);
+} catch (const vk::SystemError& error) {
+    rethrow_resource_error(error);
 }
-std::unique_ptr<detail::BackendCommands> Device::create_commands() { return std::make_unique<Commands>(*this); }
+std::unique_ptr<detail::BackendCommands> Device::create_commands() try {
+    return std::make_unique<Commands>(*this);
+} catch (const vk::SystemError& error) {
+    rethrow_resource_error(error);
+}
 } // namespace vulkan
 namespace detail {
 std::unique_ptr<BackendDevice> create_vulkan_device(uint32_t index) { return std::make_unique<vulkan::Device>(index); }

@@ -15,6 +15,17 @@ struct ClusterSchedule {
     size_t streaming_slots;
 };
 
+// Keep successful Lloyd batch recordings unless the measured throughput projects a long submission.
+inline size_t lloyd_submission_rows(size_t current, size_t sample_rows, double sample_seconds, size_t min_rows = 128) {
+    constexpr double split_seconds = 0.5, target_seconds = 0.25;
+    if (!sample_rows || !(sample_seconds > 0) || sample_seconds * current < split_seconds * sample_rows) {
+        return current;
+    }
+    const auto target = static_cast<size_t>(target_seconds * sample_rows / sample_seconds);
+    const auto floor = std::max<size_t>(128, min_rows / 128 * 128);
+    return std::min(current, std::max(floor, target / 128 * 128));
+}
+
 inline ClusterSchedule cluster_schedule(
     size_t rows, size_t centroids, size_t stride, ClusterLimits limits, size_t max_batch_rows = 0
 ) {

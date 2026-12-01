@@ -157,7 +157,7 @@ Get-Content -Raw pipeline.json | splat-transform -
 
 SOG 输入支持 v1/v2/v3；输出默认保持 v2，通过 `version: 3` 启用 v3。v3 将旋转以 exp-map 编码存入独立 `quats.webp` 的 RGB 通道，使用平方根 opacity 编码（上限 `1.5625`）和 24 位 SH 标签。PLY、SOG v3 和 SPZ v4 支持 SH4。SOG v2、SPZ v3、USPZ、ESZ 输出最高 SH3，SPLAT 输出 SH0。SOG 省略 blind data、extras 和 comments 等可选信息。大于 1 的 opacity 写入 SOG v2 时截断到 1。
 
-在 `Write` 任务的 `config` 中设置 `"colorError": 4`，可将目标设为 4 个色阶。达到版本上限时，实际误差可能高于目标。SH 数据超过 2 GiB 搜索预算或设备标签缓冲上限时，自动模式回退到按点数向下取 2 的幂，最多 65536 项。
+在 `Write` 任务的 `config` 中设置 `"colorError": 4`，可将目标设为 4 个色阶。达到版本上限时，实际误差可能高于目标。自动模式将 SH 特征、权重和标签分块常驻 GPU，每块遵守设备的单缓冲区和调度上限。GPU 后端上报的可用显存不足以容纳工作缓冲区，或实际分配失败时，回退到固定容量的 Lloyd 聚类，容量为点数向下取 2 的幂，最多 65536 项。
 
 bundle 的 CPU 文件写出并发上限由 pipeline 根级 `cpuWorkers` 统一设置，旧 `parallelCounts` 不再生效。需要 GPU 的文件按顺序写出；单个 SOG 文件的 CPU 纹理编码仍使用共享线程池。
 
@@ -536,7 +536,7 @@ try {
 npm 包 2.0 移除了 `SplatData`、`injectCustomTask` 和深层模块导入等内存处理接口。数据保留在原生子进程中，通过 CLI 或 `run()` 执行 V2 pipeline。
 
 - 生成 `chunk-lod` 推荐使用 `esz`：pipeline 设置 `type: "esz"`，CLI 使用 `--type esz`。
-- SOG 聚类按可用 Vulkan 显存和设备限制自动分批，在一次聚类中缓存可容纳的输入并跨迭代复用工作缓冲，其余输入分批传输。不存在统一的 10 GB 显存门槛；传输暂存和驱动分配还会占用额外资源，不足以容纳工作缓冲时仍会报错。相同数据多次 SOG 导出可能因随机聚类而不同。
+- SOG 的 Lloyd 聚类按可用显存和设备限制自动分批，缓存可容纳的输入，其余输入分批传输。传输暂存和驱动分配也占用内存，显存不足以容纳聚类中心和一个批次时会报错。相同数据多次 SOG 导出可能因随机聚类而不同。
 - Voxel 在单个任务内复用过滤、生成和导航所需的工作缓冲，任务结束后释放。网格规模较大时会按设备的存储和调度限制分块处理；选择更大的体素边长可减少网格规模。
 - 大场景 LOD 和体素处理需要足够的系统内存。及时 `release` 不再使用的资源，用 `cpuWorkers` 控制 CPU 写出并发，并按场景调整分块规模和体素尺寸。`release` 删除的是 pipeline 资源键；仍被其他键共享的数据会继续保留。
 - CPU 和 GPU 体素在阈值附近可能产生不同占用结果。设备初始化失败时选择 CPU，可在没有可用 GPU 的环境中继续生成，但不保证两种后端逐位一致。
