@@ -1,13 +1,22 @@
 #include "grid.h"
 #include "backend.h"
+#include <utility/logger.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <stdexcept>
-#include <utility/logger.h>
+#include <utility>
 
 namespace splat_transform::voxel {
+Occupancy::Occupancy() : grid_(std::make_unique<Grid>()) {}
+Occupancy::Occupancy(Grid grid, Eigen::AlignedBox3f bounds, GridSpec spec)
+    : bounds(bounds), spec(spec), grid_(std::make_unique<Grid>(std::move(grid))) {}
+Occupancy::~Occupancy() = default;
+Occupancy::Occupancy(Occupancy&&) noexcept = default;
+Occupancy& Occupancy::operator=(Occupancy&&) noexcept = default;
+
 Grid::Grid(Eigen::Vector3i dimensions) : size(dimensions) {
     for (size_t axis = 0; axis < 3; ++axis) {
         if (this->size[axis] <= 0 || this->size[axis] % 4) {

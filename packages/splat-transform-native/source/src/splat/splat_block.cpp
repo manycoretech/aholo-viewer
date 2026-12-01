@@ -1,3 +1,4 @@
+#include <splat/splat_block.h>
 #include <Eigen/Dense>
 #include <algorithm>
 #include <array>
@@ -5,7 +6,6 @@
 #include <numeric>
 #include <queue>
 #include <ranges>
-#include <splat/splat_block.h>
 #include <utility>
 #include <vector>
 

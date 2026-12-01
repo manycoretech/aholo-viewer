@@ -1,5 +1,7 @@
 #pragma once
 #include <splat/splat.h>
+#include <cstddef>
+#include <span>
 
 namespace splat_transform::splat {
 // Borrow one scalar attribute without creating a column-oriented copy of a cloud.

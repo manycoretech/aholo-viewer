@@ -1,13 +1,13 @@
 #include "cluster_gpu.h"
 #include "cluster_schedule.h"
-#include <algorithm>
-#include <chrono>
-#include <cluster.h>
-#include <deque>
 #include <gpu/compute.h>
-#include <limits>
+#include <shaders/cluster.h>
 #include <utility/logger.h>
 #include <utility/parallel.h>
+#include <algorithm>
+#include <chrono>
+#include <deque>
+#include <limits>
 
 namespace splat_transform::spatial {
 size_t cluster_tile(const gpu::ComputeDevice& device, size_t stride) {

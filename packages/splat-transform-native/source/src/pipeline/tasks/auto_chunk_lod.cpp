@@ -1,11 +1,12 @@
-#include "../lod_support.h"
+#include <pipeline/tasks/auto_chunk_lod.h>
+#include "pipeline/lod_support.h"
+#include <splat/splat_lod.h>
+#include <utility/logger.h>
 #include <cstdint>
 #include <iomanip>
-#include <pipeline/tasks/auto_chunk_lod.h>
-#include <splat/splat_lod.h>
 #include <unordered_map>
 #include <unordered_set>
-#include <utility/logger.h>
+
 namespace splat_transform::pipeline {
 using io::Json;
 namespace {

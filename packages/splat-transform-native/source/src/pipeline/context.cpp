@@ -1,14 +1,13 @@
+#include <pipeline/context.h>
+#include <utility/parallel.h>
+#include <xxhash.h>
 #include <algorithm>
 #include <array>
 #include <limits>
 #include <memory>
 #include <new>
-#include <pipeline/context.h>
 #include <span>
 #include <string_view>
-#include <utility/parallel.h>
-#include <voxel/grid.h>
-#include <xxhash.h>
 
 namespace splat_transform::pipeline {
 namespace {
@@ -68,10 +67,6 @@ bool same_voxel_paths(const io::Json& previous, const io::Json& current) {
     });
 }
 } // namespace
-struct TaskContext::CachedVoxelGrid {
-    size_t lineage;
-    voxel::Occupancy occupancy;
-};
 TaskContext::TaskContext(PathResolver resolver) : paths(std::move(resolver)) {}
 TaskContext::~TaskContext() = default;
 const Resource& TaskContext::input(const io::Json& config) const {

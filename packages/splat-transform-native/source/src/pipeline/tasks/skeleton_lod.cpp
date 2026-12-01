@@ -1,9 +1,9 @@
-#include "../lod_support.h"
-#include <numeric>
 #include <pipeline/tasks/skeleton_lod.h>
-#include <unordered_map>
+#include "pipeline/lod_support.h"
 #include <utility/logger.h>
 #include <utility/vector_hash.h>
+#include <numeric>
+#include <unordered_map>
 
 namespace splat_transform::pipeline {
 using io::Json;

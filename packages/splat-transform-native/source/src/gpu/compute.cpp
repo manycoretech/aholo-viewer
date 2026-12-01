@@ -1,3 +1,4 @@
+#include <gpu/compute.h>
 #include "backend.h"
 #include <algorithm>
 #include <cstring>

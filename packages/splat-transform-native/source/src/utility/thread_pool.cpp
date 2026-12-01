@@ -1,6 +1,6 @@
+#include <utility/thread_pool.h>
 #include <algorithm>
 #include <bit>
-#include <utility/thread_pool.h>
 
 namespace splat_transform::threading {
 namespace {

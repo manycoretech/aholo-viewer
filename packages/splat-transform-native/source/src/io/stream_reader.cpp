@@ -1,8 +1,8 @@
 #include "stream_reader.h"
 #include "file_stream.h"
-#include <cstring>
 #include <zlib.h>
 #include <zstd.h>
+#include <cstring>
 
 namespace splat_transform::io {
 namespace {

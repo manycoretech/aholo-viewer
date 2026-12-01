@@ -1,20 +1,12 @@
-#include "zip_archive.h"
-#include <cstdint>
-#include <curl/curl.h>
 #include <io/resource.h>
-#include <unordered_map>
+#include "zip_archive.h"
 #include <utility/string.h>
+#include <curl/curl.h>
+#include <cstdint>
+#include <unordered_map>
 #include <utility>
 
 namespace splat_transform::io {
-bool is_archive_metadata(const std::string& entry, std::string_view format) {
-    const auto slash = entry.rfind('/');
-    const auto filename = utility::lower(entry.substr(slash == std::string::npos ? 0 : slash + 1));
-    if (format == ".sog") {
-        return filename == "meta.json";
-    }
-    return !filename.starts_with("._") && filename.size() > format.size() && filename.ends_with(format);
-}
 struct Resources::Impl {
     std::filesystem::path directory;
     std::unique_ptr<ZipArchive> archive;

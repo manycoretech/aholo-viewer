@@ -1,7 +1,8 @@
+#include <io/file.h>
+#include <pipeline/runner.h>
 #include <chrono>
 #include <cmath>
 #include <iostream>
-#include <pipeline/runner.h>
 
 using namespace splat_transform;
 namespace {

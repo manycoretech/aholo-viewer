@@ -1,7 +1,13 @@
 #pragma once
 #include <gpu/compute.h>
 #include <gpu/context.h>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
 #include <utility>
+#include <vector>
 
 namespace splat_transform::gpu::detail {
 // Native handles stay behind these interfaces. Callers own resource lifetimes.

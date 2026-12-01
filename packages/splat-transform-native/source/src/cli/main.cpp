@@ -1,10 +1,11 @@
 #include "version.h"
-#include <CLI/CLI.hpp>
 #include <gpu/context.h>
-#include <iostream>
+#include <io/file.h>
 #include <pipeline/runner.h>
-#include <string>
 #include <utility/logger.h>
+#include <CLI/CLI.hpp>
+#include <iostream>
+#include <string>
 
 int main(int argc, char** argv) {
     try {

@@ -1,15 +1,15 @@
 #include "emeans_gpu.h"
-#include <algorithm>
-#include <bit>
-#include <cmath>
 #include <gpu/compute.h>
-#include <limits>
-#include <numbers>
-#include <numeric>
 #include <spatial/clustering.h>
 #include <utility/logger.h>
 #include <utility/parallel.h>
 #include <utility/random.h>
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <limits>
+#include <numbers>
+#include <numeric>
 
 namespace splat_transform::spatial {
 std::vector<float> sh_palette_weights(const splat::Splat& data) {

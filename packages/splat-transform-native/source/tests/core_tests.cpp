@@ -1,15 +1,15 @@
 #include "gpu/backend.h"
 #include "io/zip_archive.h"
-#include <cmath>
 #include <codec/codec.h>
 #include <codec/quantization.h>
+#include <spatial/clustering.h>
+#include <splat/splat.h>
+#include <utility/string.h>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <limits>
 #include <numeric>
-#include <spatial/clustering.h>
-#include <splat/splat.h>
-#include <utility/string.h>
 
 namespace {
 using namespace splat_transform;

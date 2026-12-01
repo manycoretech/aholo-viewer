@@ -1,5 +1,5 @@
-#include "../data_support.h"
 #include <pipeline/tasks/replace_append.h>
+#include "pipeline/data_support.h"
 #include <utility/logger.h>
 
 namespace splat_transform::pipeline {

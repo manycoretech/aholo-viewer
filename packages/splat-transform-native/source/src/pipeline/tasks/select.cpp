@@ -1,6 +1,6 @@
-#include "../data_support.h"
-#include <codec/codec.h>
 #include <pipeline/tasks/select.h>
+#include "pipeline/data_support.h"
+#include <codec/codec.h>
 #include <utility/logger.h>
 
 namespace splat_transform::pipeline {

@@ -1,10 +1,10 @@
 #include "grid.h"
 #include "marching_tables.h"
+#include <utility/vector_hash.h>
 #include <algorithm>
 #include <cstdint>
 #include <set>
 #include <unordered_map>
-#include <utility/vector_hash.h>
 
 namespace splat_transform::voxel {
 Mesh marching_cubes(const Grid& grid, const Eigen::AlignedBox3f& bounds, float resolution) {

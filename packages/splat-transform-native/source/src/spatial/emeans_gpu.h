@@ -1,8 +1,13 @@
 #pragma once
 #include "cluster_schedule.h"
-#include <chrono>
-#include <memory>
 #include <spatial/clustering.h>
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <vector>
 
 namespace splat_transform::spatial {
 struct EmeansWorkspace {

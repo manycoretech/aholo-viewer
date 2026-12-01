@@ -1,5 +1,7 @@
 #pragma once
 #include <pipeline/context.h>
+#include <memory>
+#include <string_view>
 
 namespace splat_transform::pipeline {
 class BaseTask {

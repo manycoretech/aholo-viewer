@@ -1,9 +1,9 @@
-#include <cmath>
-#include <cstdint>
 #include <io/lcc2.h>
 #include <io/resource.h>
-#include <numeric>
 #include <utility/string.h>
+#include <cmath>
+#include <cstdint>
+#include <numeric>
 #include <utility>
 
 namespace splat_transform::io {

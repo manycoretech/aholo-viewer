@@ -1,12 +1,12 @@
 #include "grid.h"
-#include <algorithm>
-#include <cstdint>
 #include <io/file.h>
 #include <io/json.h>
+#include <utility/vector_hash.h>
+#include <algorithm>
+#include <cstdint>
 #include <limits>
 #include <set>
 #include <unordered_map>
-#include <utility/vector_hash.h>
 
 namespace splat_transform::voxel {
 namespace {

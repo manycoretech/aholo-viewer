@@ -1,10 +1,11 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
-#include <io/file.h>
 #include <span>
+#include <vector>
 
 namespace splat_transform::codec {
-using io::Bytes;
+using Bytes = std::vector<std::byte>;
 struct Image {
     Bytes rgba;
     uint32_t width = 0;

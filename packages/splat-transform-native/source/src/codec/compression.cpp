@@ -1,17 +1,23 @@
-#include "compression_stream.h"
-#include <algorithm>
-#include <array>
 #include <codec/codec.h>
-#include <cstdint>
-#include <limits>
+#include <codec/compression_stream.h>
 #include <utility/thread_pool.h>
 #include <zlib.h>
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
 // The shared-pool API is provided for the statically linked, pinned zstd build.
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 
 namespace splat_transform::codec {
 namespace {
+void append_u32_le(Bytes& output, uint32_t value) {
+    for (int32_t shift = 0; shift < 32; shift += 8) {
+        output.push_back(static_cast<std::byte>((value >> shift) & 0xffu));
+    }
+}
 class ZlibStream {
 public:
     explicit ZlibStream(bool encode, int32_t level, int32_t window_bits = 31) : encode_(encode) {
@@ -97,8 +103,8 @@ Bytes parallel_gzip(std::span<const std::byte> data, int32_t level, int32_t work
             checksum = crc32_combine(checksum, block.checksum, static_cast<z_off_t>(block.size));
         }
     }
-    io::append(output, static_cast<uint32_t>(checksum));
-    io::append(output, static_cast<uint32_t>(data.size()));
+    append_u32_le(output, static_cast<uint32_t>(checksum));
+    append_u32_le(output, static_cast<uint32_t>(data.size()));
     return output;
 }
 ZSTD_threadPool* zstd_pool() {
@@ -212,8 +218,8 @@ void gzip_stream(size_t size, const ReadRange& read, const WriteChunk& write, in
             }
         }
         Bytes trailer;
-        io::append(trailer, static_cast<uint32_t>(checksum));
-        io::append(trailer, static_cast<uint32_t>(size));
+        append_u32_le(trailer, static_cast<uint32_t>(checksum));
+        append_u32_le(trailer, static_cast<uint32_t>(size));
         write(trailer);
         return;
     }

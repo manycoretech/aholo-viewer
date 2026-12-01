@@ -1,9 +1,11 @@
 #pragma once
-#include <functional>
 #include <gpu/compute.h>
+#include <spatial/features.h>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
-#include <spatial/features.h>
 #include <vector>
 
 namespace splat_transform::spatial {

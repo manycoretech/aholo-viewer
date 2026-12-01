@@ -1,5 +1,4 @@
 #include "zip_archive.h"
-#include <cstdint>
 #include <io/esz.h>
 #include <io/ksplat.h>
 #include <io/lcc.h>
@@ -8,9 +7,10 @@
 #include <io/sog.h>
 #include <io/splat.h>
 #include <io/spz.h>
-#include <numeric>
 #include <utility/logger.h>
 #include <utility/string.h>
+#include <cstdint>
+#include <numeric>
 
 namespace splat_transform::io {
 namespace {

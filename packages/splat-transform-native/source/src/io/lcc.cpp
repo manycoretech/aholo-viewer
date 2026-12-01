@@ -1,6 +1,6 @@
-#include <cmath>
 #include <io/lcc.h>
 #include <io/resource.h>
+#include <cmath>
 
 namespace splat_transform::io {
 splat::Splat LccFile::read(const FileInput& source) const {

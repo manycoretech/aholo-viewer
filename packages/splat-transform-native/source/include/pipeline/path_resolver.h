@@ -1,6 +1,6 @@
 #pragma once
-#include <filesystem>
 #include <io/json.h>
+#include <filesystem>
 #include <string>
 
 namespace splat_transform::pipeline {

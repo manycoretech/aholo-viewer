@@ -1,11 +1,11 @@
-#include "../data_support.h"
-#include <algorithm>
-#include <array>
 #include <pipeline/tasks/filter.h>
+#include "pipeline/data_support.h"
 #include <utility/logger.h>
 #include <utility/parallel.h>
 #include <utility/string.h>
-#include <voxel/voxelize.h>
+#include <voxel/voxel.h>
+#include <algorithm>
+#include <array>
 
 namespace splat_transform::pipeline {
 namespace {

@@ -2,6 +2,10 @@
 #include "backend.h"
 #include <vk_mem_alloc.h>
 #include <vulkan/vulkan_raii.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
 
 namespace splat_transform::gpu::vulkan {
 class Buffer final : public detail::BackendBuffer {

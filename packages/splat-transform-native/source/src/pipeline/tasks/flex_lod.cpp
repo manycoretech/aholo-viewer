@@ -1,7 +1,7 @@
-#include "../lod_support.h"
-#include <numeric>
 #include <pipeline/tasks/flex_lod.h>
+#include "pipeline/lod_support.h"
 #include <utility/logger.h>
+#include <numeric>
 
 namespace splat_transform::pipeline {
 using io::Json;

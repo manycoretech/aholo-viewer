@@ -1,6 +1,6 @@
+#include <io/ksplat.h>
 #include <cmath>
 #include <cstdint>
-#include <io/ksplat.h>
 
 namespace splat_transform::io {
 splat::Splat KsplatFile::read(const FileInput& source) const {

@@ -1,9 +1,9 @@
+#include <io/file.h>
 #include "file_stream.h"
+#include <zip.h>
 #include <algorithm>
 #include <cstdint>
-#include <io/file.h>
 #include <memory>
-#include <zip.h>
 
 namespace splat_transform::io {
 std::filesystem::path utf8_path(const std::string& path) {

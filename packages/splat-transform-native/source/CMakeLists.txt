@@ -52,6 +52,7 @@ set(SPLAT_TRANSFORM_SOURCE_FILES
     src/io/file_stream.cpp
     src/io/stream_reader.cpp
     src/io/resource.cpp
+    src/io/zip_archive.cpp
     src/io/ply.cpp
     src/io/spz.cpp
     src/io/format.cpp
@@ -98,6 +99,7 @@ set(SPLAT_TRANSFORM_SOURCE_FILES
 )
 set(SPLAT_TRANSFORM_HEADER_FILES
     include/codec/codec.h
+    include/codec/compression_stream.h
     include/codec/quantization.h
     include/gpu/compute.h
     include/gpu/context.h
@@ -145,7 +147,6 @@ set(SPLAT_TRANSFORM_HEADER_FILES
     include/voxel/voxel.h
 )
 set(SPLAT_TRANSFORM_PRIVATE_HEADER_FILES
-    src/codec/compression_stream.h
     src/gpu/vulkan_context.h
     src/gpu/backend.h
     src/spatial/cluster_schedule.h
@@ -182,6 +183,10 @@ target_sources(splat_transform_core
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}"
     FILES ${SPLAT_TRANSFORM_SOURCE_FILES} ${SPLAT_TRANSFORM_HEADER_FILES} ${SPLAT_TRANSFORM_PRIVATE_HEADER_FILES})
 
+# Template implementation fragment; not a standalone header.
+set_source_files_properties(src/voxel/brick_map.inl PROPERTIES
+    SKIP_LINTING TRUE
+)
 # libc++ currently exposes <syncstream> through its experimental library flag.
 set_source_files_properties(src/utility/logger.cpp PROPERTIES
     COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:AppleClang>:-fexperimental-library>"
@@ -206,6 +211,7 @@ set_target_properties(splat_transform_core PROPERTIES
     COMPILE_DEFINITIONS "VK_NO_PROTOTYPES;VMA_STATIC_VULKAN_FUNCTIONS=0;VMA_DYNAMIC_VULKAN_FUNCTIONS=1;$<$<PLATFORM_ID:Windows>:NOMINMAX;WIN32_LEAN_AND_MEAN;UNICODE;_UNICODE>"
     INTERFACE_COMPILE_FEATURES cxx_std_20
     INTERFACE_COMPILE_DEFINITIONS "$<$<PLATFORM_ID:Windows>:NOMINMAX;WIN32_LEAN_AND_MEAN;UNICODE;_UNICODE>"
+    VERIFY_INTERFACE_HEADER_SETS ON
 )
 target_compile_definitions(splat_transform_core
     PUBLIC "$<$<PLATFORM_ID:Windows>:_WIN32_WINNT=0x0A00;WINVER=0x0A00>"
@@ -237,7 +243,7 @@ install(TARGETS splat-transform RUNTIME DESTINATION .)
 
 find_program(CLANG_FORMAT NAMES clang-format-21 clang-format)
 if(CLANG_FORMAT)
-    file(GLOB_RECURSE PROJECT_CPP_FILES CONFIGURE_DEPENDS include/*.h src/*.cpp src/*.h tests/*.cpp shaders/*.hlsl shaders/*.hlsli)
+    file(GLOB_RECURSE PROJECT_CPP_FILES CONFIGURE_DEPENDS include/*.h src/*.cpp src/*.h src/*.inl tests/*.cpp shaders/*.hlsl shaders/*.hlsli)
     add_custom_target(format COMMAND "${CLANG_FORMAT}" --style=file -i ${PROJECT_CPP_FILES} VERBATIM)
     add_custom_target(check-format COMMAND "${CLANG_FORMAT}" --style=file --dry-run --Werror ${PROJECT_CPP_FILES} VERBATIM)
 endif()
@@ -285,7 +291,7 @@ if(BUILD_TESTING)
     add_test(NAME geometry_contracts COMMAND splat_transform_geometry_tests)
     add_executable(splat_transform_tests)
     target_sources(splat_transform_tests PRIVATE tests/core_tests.cpp)
-    set_target_properties(splat_transform_tests PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_include_directories(splat_transform_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(splat_transform_tests PRIVATE splat_transform_core)
     add_test(NAME core COMMAND splat_transform_tests)
     add_executable(splat_transform_sog_tests)
@@ -295,7 +301,7 @@ if(BUILD_TESTING)
     set_tests_properties(sog_contracts PROPERTIES TIMEOUT 120)
     add_executable(splat_transform_pipeline_tests)
     target_sources(splat_transform_pipeline_tests PRIVATE tests/pipeline_tests.cpp)
-    set_target_properties(splat_transform_pipeline_tests PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_include_directories(splat_transform_pipeline_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(splat_transform_pipeline_tests PRIVATE splat_transform_core)
     add_test(NAME pipeline_contracts COMMAND splat_transform_pipeline_tests)
     add_executable(splat_transform_data_task_tests)
@@ -316,16 +322,16 @@ if(BUILD_TESTING)
     set_tests_properties(threading_contracts threading_single_worker threading_configured_workers threading_worker_limit PROPERTIES TIMEOUT 30)
     add_executable(splat_transform_shader_tests)
     target_sources(splat_transform_shader_tests PRIVATE tests/shader_tests.cpp)
-    target_include_directories(splat_transform_shader_tests PRIVATE "${SHADER_OUTPUT_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_include_directories(splat_transform_shader_tests PRIVATE "${SHADER_INCLUDE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(splat_transform_shader_tests PRIVATE splat_transform_core)
     add_test(NAME shader_contracts COMMAND splat_transform_shader_tests)
     add_executable(splat_transform_gpu_tests)
     target_sources(splat_transform_gpu_tests PRIVATE tests/gpu_tests.cpp)
-    set_target_properties(splat_transform_gpu_tests PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_include_directories(splat_transform_gpu_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(splat_transform_gpu_tests PRIVATE splat_transform_core)
     add_executable(splat_transform_compute_tests)
     target_sources(splat_transform_compute_tests PRIVATE tests/compute_tests.cpp)
-    target_include_directories(splat_transform_compute_tests PRIVATE "${SHADER_OUTPUT_DIR}")
+    target_include_directories(splat_transform_compute_tests PRIVATE "${SHADER_INCLUDE_DIR}")
     target_link_libraries(splat_transform_compute_tests PRIVATE splat_transform_core)
     if(SPLAT_TRANSFORM_TEST_GPU)
         add_test(NAME sog_gpu_contracts COMMAND splat_transform_sog_tests --gpu)

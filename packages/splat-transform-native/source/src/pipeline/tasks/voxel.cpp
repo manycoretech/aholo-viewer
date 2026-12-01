@@ -1,7 +1,8 @@
-#include "../data_support.h"
 #include <pipeline/tasks/voxel.h>
+#include "pipeline/data_support.h"
 #include <utility/logger.h>
-#include <voxel/grid.h>
+#include <voxel/voxel.h>
+
 namespace splat_transform::pipeline {
 using io::Json;
 namespace {

@@ -25,3 +25,14 @@ BreakAfterOpenBracketIf: true
 BreakBeforeCloseBracketBracedList: true
 BreakBeforeCloseBracketFunction: true
 BreakBeforeCloseBracketIf: true
+IncludeBlocks: Merge
+MainIncludeChar: Any
+IncludeCategories:
+  - Regex: '^"'
+    Priority: 1
+  - Regex: '^<(codec|gpu|io|pipeline|shaders|spatial|splat|utility|voxel)/'
+    Priority: 2
+  - Regex: '^<.*(\.h|\.hpp|/)'
+    Priority: 3
+  - Regex: '^<'
+    Priority: 4

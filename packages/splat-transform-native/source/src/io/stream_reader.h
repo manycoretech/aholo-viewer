@@ -1,8 +1,12 @@
 #pragma once
-#include <functional>
 #include <io/file.h>
-#include <limits>
 #include <utility/thread_pool.h>
+#include <algorithm>
+#include <cstddef>
+#include <filesystem>
+#include <functional>
+#include <limits>
+#include <span>
 
 namespace splat_transform::io {
 // Spans are borrowed until the next read. Callers must join parallel decoding

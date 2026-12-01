@@ -1,3 +1,5 @@
+#include <splat/splat.h>
+#include <utility/parallel.h>
 #include <Eigen/Dense>
 #include <algorithm>
 #include <cassert>
@@ -6,9 +8,7 @@
 #include <numbers>
 #include <numeric>
 #include <ranges>
-#include <splat/splat.h>
 #include <stdexcept>
-#include <utility/parallel.h>
 #include <utility>
 
 namespace splat_transform::splat {

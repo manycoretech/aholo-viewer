@@ -1,16 +1,16 @@
 #include "compute.h"
-#include "candidate_count.h"
-#include "candidate_scatter.h"
-#include "compact.h"
-#include "dilate.h"
-#include "expand.h"
 #include "gpu_workspace.h"
-#include <algorithm>
 #include <gpu/compute.h>
+#include <shaders/candidate_count.h>
+#include <shaders/candidate_scatter.h>
+#include <shaders/compact.h>
+#include <shaders/dilate.h>
+#include <shaders/expand.h>
+#include <shaders/voxelize.h>
+#include <algorithm>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
-#include <voxelize.h>
 
 namespace splat_transform::voxel {
 using enum gpu::BufferAccess;

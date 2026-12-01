@@ -1,6 +1,10 @@
 #pragma once
 #include "backend.h"
 #include "compute.h"
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <vector>
 
 namespace splat_transform::voxel {
 inline constexpr float ALPHA_THRESHOLD = 1.0f / 255;
@@ -18,10 +22,6 @@ struct PreparedData {
 PreparedData prepare(const splat::Splat& data);
 Eigen::AlignedBox3f align_bounds(Eigen::AlignedBox3f bounds, float resolution);
 Grid make_grid(const Eigen::AlignedBox3f& bounds, float resolution);
-Occupancy generate_occupancy(const splat::Splat& data, GridSpec spec);
-std::vector<uint32_t> filter_indices(
-    const splat::Splat& data, const Occupancy& occupancy, float min_contribution, bool cluster
-);
 std::optional<Occupancy> filter_cluster(
     PreparedData& data, const FilterClusterOptions& options, const Eigen::AlignedBox3f& box, const Backend& backend
 );

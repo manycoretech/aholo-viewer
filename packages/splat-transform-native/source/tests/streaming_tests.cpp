@@ -1,13 +1,13 @@
-#include "codec/compression_stream.h"
 #include "io/file_stream.h"
 #include "io/stream_reader.h"
-#include <chrono>
 #include <codec/codec.h>
-#include <cstdint>
+#include <codec/compression_stream.h>
 #include <io/esz.h>
 #include <io/ply.h>
 #include <io/splat.h>
 #include <io/spz.h>
+#include <chrono>
+#include <cstdint>
 #include <iostream>
 #include <numeric>
 

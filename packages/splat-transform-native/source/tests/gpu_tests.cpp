@@ -2,18 +2,19 @@
 #include "spatial/emeans_gpu.h"
 #include "voxel/grid.h"
 #include "voxel/voxelize.h"
+#include <gpu/compute.h>
+#include <gpu/context.h>
+#include <io/file.h>
+#include <pipeline/runner.h>
 #include <algorithm>
 #include <bit>
 #include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <gpu/compute.h>
-#include <gpu/context.h>
 #include <iostream>
 #include <limits>
 #include <numeric>
-#include <pipeline/runner.h>
 
 using namespace splat_transform;
 namespace {

@@ -1,11 +1,13 @@
 #pragma once
+#include <utility/parallel.h>
 #include <Eigen/Core>
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <utility/parallel.h>
+#include <utility>
 #include <vector>
 
 namespace splat_transform::voxel {

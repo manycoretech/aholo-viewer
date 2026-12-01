@@ -1,10 +1,10 @@
+#include <utility/logger.h>
 #include <cstdint>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
 #include <unordered_set>
-#include <utility/logger.h>
 #include <vector>
 
 using namespace splat_transform;

@@ -1,5 +1,5 @@
-#include <gpu/context.h>
 #include <pipeline/runner.h>
+#include <gpu/context.h>
 #include <pipeline/task.h>
 #include <utility/logger.h>
 #include <utility/thread_pool.h>

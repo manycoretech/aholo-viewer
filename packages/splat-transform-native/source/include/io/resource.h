@@ -1,7 +1,11 @@
 #pragma once
 #include <io/file.h>
 #include <io/json.h>
+#include <cstddef>
+#include <filesystem>
 #include <memory>
+#include <span>
+#include <string>
 
 namespace splat_transform::io {
 // Resource paths are relative to metadata, including within ZIP archives.

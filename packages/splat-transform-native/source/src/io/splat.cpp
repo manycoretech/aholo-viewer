@@ -1,9 +1,9 @@
+#include <io/splat.h>
 #include "stream_reader.h"
+#include <io/resource.h>
 #include <cmath>
 #include <cstdint>
 #include <functional>
-#include <io/resource.h>
-#include <io/splat.h>
 #include <numeric>
 
 namespace splat_transform::io {

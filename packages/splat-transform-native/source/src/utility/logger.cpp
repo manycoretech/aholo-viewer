@@ -1,9 +1,10 @@
+#include <utility/logger.h>
 #include <cmath>
 #include <cstdint>
+#include <exception>
 #include <iomanip>
 #include <iostream>
 #include <syncstream>
-#include <utility/logger.h>
 
 namespace splat_transform::utility {
 namespace {
@@ -42,7 +43,7 @@ bool Logger::enabled() {
     std::lock_guard lock(this->mutex_);
     return !this->state_.silent;
 }
-void Logger::write(std::ostream& stream, const std::string& message, bool force) {
+void Logger::write(Stream stream, const std::string& message, bool force) {
     std::string prefix;
     {
         std::lock_guard lock(this->mutex_);
@@ -51,7 +52,7 @@ void Logger::write(std::ostream& stream, const std::string& message, bool force)
         }
         prefix = this->state_.prefix;
     }
-    std::osyncstream output(stream);
+    std::osyncstream output(stream == Stream::Stdout ? std::cout : std::cerr);
     output.rdbuf()->set_emit_on_sync(true);
     if (!prefix.empty()) {
         output << prefix << ' ';

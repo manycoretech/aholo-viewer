@@ -1,12 +1,12 @@
-#include <cmath>
+#include <io/sog.h>
 #include <codec/codec.h>
 #include <codec/quantization.h>
-#include <cstdint>
 #include <io/resource.h>
-#include <io/sog.h>
 #include <spatial/clustering.h>
 #include <utility/logger.h>
 #include <utility/thread_pool.h>
+#include <cmath>
+#include <cstdint>
 
 namespace splat_transform::io {
 namespace {

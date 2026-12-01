@@ -1,9 +1,9 @@
 #include "cluster_gpu.h"
 #include <spatial/clustering.h>
-#include <unordered_set>
 #include <utility/logger.h>
 #include <utility/random.h>
 #include <utility/thread_pool.h>
+#include <unordered_set>
 
 namespace splat_transform::spatial {
 Clustering k_means(FeatureView points, size_t count, size_t iterations) {

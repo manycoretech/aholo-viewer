@@ -1,15 +1,15 @@
 #define VMA_IMPLEMENTATION
 #include "vulkan_context.h"
+#include <gpu/context.h>
+#include <utility/logger.h>
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
-#include <gpu/context.h>
 #include <iomanip>
 #include <limits>
 #include <numeric>
 #include <sstream>
 #include <string_view>
-#include <utility/logger.h>
 #include <utility>
 
 namespace splat_transform::gpu {

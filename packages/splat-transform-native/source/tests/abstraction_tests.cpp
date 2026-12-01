@@ -1,15 +1,15 @@
+#include <io/ksplat.h>
+#include <io/ply.h>
+#include <pipeline/task.h>
+#include <spatial/sh_rotation.h>
+#include <splat/attribute_view.h>
 #include <algorithm>
 #include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <io/ksplat.h>
-#include <io/ply.h>
 #include <iostream>
 #include <numeric>
-#include <pipeline/task.h>
-#include <spatial/sh_rotation.h>
-#include <splat/attribute_view.h>
 
 using namespace splat_transform;
 namespace {

@@ -1,17 +1,17 @@
+#include <splat/splat_lod.h>
+#include <splat/splat.h>
+#include <utility/logger.h>
+#include <utility/thread_pool.h>
 #include <Eigen/Dense>
+#include <nanoflann.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <iterator>
-#include <nanoflann.hpp>
 #include <numbers>
 #include <ranges>
-#include <splat/splat.h>
-#include <splat/splat_lod.h>
 #include <stdexcept>
 #include <tuple>
-#include <utility/logger.h>
-#include <utility/thread_pool.h>
 #include <vector>
 
 namespace splat_transform::splat {

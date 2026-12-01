@@ -1,14 +1,14 @@
+#include <voxel/voxel.h>
 #include "voxelize.h"
+#include <codec/codec.h>
+#include <io/file.h>
+#include <io/json.h>
+#include <utility/logger.h>
 #include <algorithm>
 #include <bit>
 #include <cmath>
-#include <codec/codec.h>
 #include <cstdint>
-#include <io/file.h>
-#include <io/json.h>
 #include <limits>
-#include <utility/logger.h>
-#include <voxel/voxel.h>
 
 namespace splat_transform::voxel {
 namespace {
@@ -283,7 +283,7 @@ CollisionVolume generate_collision(const splat::Splat& input, const Options& opt
         {
             auto raw = voxelize_occupancy(prepared, *backend, bounds, { resolution, cutoff });
             auto filter_time = logger.time("Filter blocks");
-            grid = filter_blocks(raw.grid);
+            grid = filter_blocks(raw.grid());
             // Only the full input can publish a raw occupancy grid to its lineage.
             if (prepared.gaussians.size() == input.size() && bounds.contains(prepared.scene)) {
                 filter_grid.emplace(std::move(raw));
@@ -328,7 +328,9 @@ void write(
     const std::function<void(Occupancy&&)>& cache_grid
 ) {
     auto generated = generate_collision(input, options);
-    const auto& [grid, bounds, spec] = generated.collision;
+    const auto& grid = generated.collision.grid();
+    const auto& bounds = generated.collision.bounds;
+    const auto& spec = generated.collision.spec;
     const auto& tree = generated.tree;
     const float resolution = spec.voxel_resolution;
     auto& logger = utility::logger();

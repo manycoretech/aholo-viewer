@@ -1,6 +1,7 @@
-#include <pipeline/runner.h>
 #include <pipeline/tasks/modify.h>
+#include <pipeline/runner.h>
 #include <utility/logger.h>
+
 namespace splat_transform::pipeline {
 using io::Json;
 void ModifyTask::exec(const Json& config, TaskContext& context) const {

@@ -1,5 +1,5 @@
 Checks: '-*,readability-identifier-naming,readability-braces-around-statements'
-HeaderFilterRegex: 'packages/splat-transform-native/source/(include|src|tests)/'
+HeaderFilterRegex: 'packages[/\\]splat-transform-native[/\\]source[/\\](include|src|tests)[/\\]'
 CheckOptions:
     readability-braces-around-statements.ShortStatementLines: 0
     readability-identifier-naming.NamespaceCase: lower_case

@@ -1,4 +1,5 @@
 #pragma once
+#include <splat/splat.h>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -7,7 +8,6 @@
 #include <filesystem>
 #include <memory>
 #include <span>
-#include <splat/splat.h>
 #include <stdexcept>
 #include <string>
 #include <string_view>

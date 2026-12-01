@@ -1,8 +1,8 @@
-#include "../lod_support.h"
-#include <array>
 #include <pipeline/tasks/split.h>
+#include "pipeline/lod_support.h"
 #include <splat/splat_lod.h>
 #include <utility/logger.h>
+#include <array>
 
 namespace splat_transform::pipeline {
 using io::Json;

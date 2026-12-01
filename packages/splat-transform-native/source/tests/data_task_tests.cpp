@@ -1,15 +1,15 @@
+#include <codec/codec.h>
+#include <pipeline/runner.h>
+#include <pipeline/task.h>
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
-#include <codec/codec.h>
 #include <cstdint>
 #include <iostream>
 #include <limits>
 #include <numeric>
 #include <optional>
-#include <pipeline/runner.h>
-#include <pipeline/task.h>
 
 using namespace splat_transform;
 using io::Json;

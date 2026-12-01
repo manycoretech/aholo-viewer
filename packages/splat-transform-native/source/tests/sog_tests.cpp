@@ -1,17 +1,17 @@
-#include <chrono>
 #include <codec/codec.h>
 #include <codec/quantization.h>
-#include <functional>
 #include <gpu/context.h>
 #include <io/resource.h>
 #include <io/sog.h>
 #include <io/spz.h>
-#include <iostream>
-#include <numeric>
 #include <pipeline/tasks/write.h>
-#include <random>
 #include <spatial/clustering.h>
 #include <utility/random.h>
+#include <chrono>
+#include <functional>
+#include <iostream>
+#include <numeric>
+#include <random>
 
 using namespace splat_transform;
 namespace {

@@ -1,9 +1,9 @@
-#include <algorithm>
-#include <chrono>
-#include <compact.h>
-#include <expand.h>
 #include <gpu/compute.h>
 #include <gpu/context.h>
+#include <shaders/compact.h>
+#include <shaders/expand.h>
+#include <algorithm>
+#include <chrono>
 #include <iostream>
 #include <limits>
 #include <type_traits>

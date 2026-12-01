@@ -1,8 +1,7 @@
 #pragma once
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
-#include <exception>
-#include <iostream>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -51,22 +50,26 @@ public:
     Timer time(std::string label) { return Timer(*this, std::move(label)); }
 
     template<typename... Args>
-    void info(Args&&... args) { this->emit(std::cout, false, std::forward<Args>(args)...); }
+    void info(Args&&... args) { this->emit(Stream::Stdout, false, std::forward<Args>(args)...); }
     template<typename... Args>
-    void warn(Args&&... args) { this->emit(std::cerr, false, std::forward<Args>(args)...); }
+    void warn(Args&&... args) { this->emit(Stream::Stderr, false, std::forward<Args>(args)...); }
     template<typename... Args>
-    void error(Args&&... args) { this->emit(std::cerr, true, std::forward<Args>(args)...); }
+    void error(Args&&... args) { this->emit(Stream::Stderr, true, std::forward<Args>(args)...); }
     template<typename... Args>
     void progress(Args&&... args) {
-        this->emit(std::cout, true, std::forward<Args>(args)...);
+        this->emit(Stream::Stdout, true, std::forward<Args>(args)...);
     }
 
 private:
+    enum class Stream {
+        Stdout,
+        Stderr,
+    };
     State exchange(State state);
     bool enabled();
-    void write(std::ostream& stream, const std::string& message, bool force);
+    void write(Stream stream, const std::string& message, bool force);
     template<typename... Args>
-    void emit(std::ostream& stream, bool force, Args&&... args) {
+    void emit(Stream stream, bool force, Args&&... args) {
         if (!force && !this->enabled()) {
             return;
         }

@@ -1,8 +1,8 @@
+#include <spatial/clustering.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <numeric>
-#include <spatial/clustering.h>
 
 namespace splat_transform::spatial {
 Quantization detail::quantize_values(std::vector<float> values, size_t rows, size_t columns) {

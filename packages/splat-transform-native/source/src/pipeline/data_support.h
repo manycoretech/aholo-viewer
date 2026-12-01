@@ -1,12 +1,14 @@
 #pragma once
+#include <pipeline/context.h>
+#include <utility/string.h>
 #include <Eigen/Core>
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
-#include <pipeline/context.h>
 #include <stdexcept>
+#include <string>
 #include <string_view>
-#include <utility/string.h>
 
 namespace splat_transform::pipeline {
 Eigen::Vector3f read_vector3(const io::Json& value);

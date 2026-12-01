@@ -1,3 +1,6 @@
+#include <pipeline/runner.h>
+#include <spatial/sh_rotation.h>
+#include <utility/logger.h>
 #include <Eigen/Dense>
 #include <algorithm>
 #include <array>
@@ -6,9 +9,6 @@
 #include <limits>
 #include <numeric>
 #include <optional>
-#include <pipeline/runner.h>
-#include <spatial/sh_rotation.h>
-#include <utility/logger.h>
 #include <utility>
 
 namespace splat_transform::pipeline {

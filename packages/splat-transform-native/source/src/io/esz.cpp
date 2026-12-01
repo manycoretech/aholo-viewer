@@ -1,12 +1,12 @@
+#include <io/esz.h>
 #include "stream_reader.h"
 #include <codec/codec.h>
 #include <codec/quantization.h>
-#include <cstdint>
-#include <io/esz.h>
 #include <io/file.h>
 #include <io/json.h>
-#include <limits>
 #include <utility/logger.h>
+#include <cstdint>
+#include <limits>
 
 namespace splat_transform::io {
 namespace {

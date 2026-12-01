@@ -1,7 +1,7 @@
 #include "lod_support.h"
 #include "data_support.h"
-#include <cmath>
 #include <utility/logger.h>
+#include <cmath>
 
 namespace splat_transform::pipeline {
 using io::Json;

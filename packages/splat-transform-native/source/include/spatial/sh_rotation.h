@@ -1,8 +1,8 @@
 #pragma once
-#include <cmath>
-#include <cstdint>
 #include <splat/splat.h>
 #include <unsupported/Eigen/KroneckerProduct>
+#include <cmath>
+#include <cstdint>
 
 // ShCoefficients rotation factors ported from the existing implementation.
 // Original formulas: https://github.com/andrewwillmott/sh-lib

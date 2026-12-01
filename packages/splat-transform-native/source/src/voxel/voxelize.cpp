@@ -1,11 +1,11 @@
 #include "voxelize.h"
+#include <utility/logger.h>
+#include <utility/parallel.h>
 #include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <utility/logger.h>
-#include <utility/parallel.h>
 
 namespace splat_transform::voxel {
 Eigen::Vector3f extents(const splat::Gaussian& gaussian) {
@@ -291,18 +291,18 @@ std::vector<uint32_t> select_component(
 std::vector<uint32_t> filter_indices(
     const splat::Splat& data, const Occupancy& occupancy, float min_contribution, bool cluster
 ) {
-    if (occupancy.grid.masks.empty() || !data.size()) {
+    if (occupancy.grid().masks.empty() || !data.size()) {
         return {};
     }
     if (cluster) {
         const auto component =
-            seed_component(occupancy.grid, occupancy.bounds, occupancy.spec.voxel_resolution, Eigen::Vector3f::Zero());
+            seed_component(occupancy.grid(), occupancy.bounds, occupancy.spec.voxel_resolution, Eigen::Vector3f::Zero());
         return select_component(
             data.gaussians, component, occupancy.bounds, occupancy.spec.voxel_resolution, min_contribution, true
         );
     }
     return select_component(
-        data.gaussians, occupancy.grid, occupancy.bounds, occupancy.spec.voxel_resolution, min_contribution, false
+        data.gaussians, occupancy.grid(), occupancy.bounds, occupancy.spec.voxel_resolution, min_contribution, false
     );
 }
 std::optional<Occupancy> filter_cluster(

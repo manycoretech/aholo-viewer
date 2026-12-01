@@ -1,14 +1,14 @@
+#include <io/ply.h>
 #include "stream_reader.h"
+#include <io/file.h>
+#include <utility/thread_pool.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <io/file.h>
-#include <io/ply.h>
 #include <limits>
 #include <sstream>
 #include <unordered_map>
-#include <utility/thread_pool.h>
 
 namespace splat_transform::io {
 namespace {

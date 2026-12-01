@@ -1,9 +1,10 @@
 #pragma once
+#include <splat/splat.h>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
-#include <splat/splat.h>
 #include <vector>
 
 namespace splat_transform::voxel {
@@ -65,8 +66,31 @@ struct GridSpec {
     float opacity_cutoff;
     bool operator==(const GridSpec&) const = default;
 };
-struct Occupancy;
+class Grid;
+
+struct Occupancy {
+    Occupancy();
+    Occupancy(Grid grid, Eigen::AlignedBox3f bounds, GridSpec spec);
+    ~Occupancy();
+    Occupancy(Occupancy&&) noexcept;
+    Occupancy& operator=(Occupancy&&) noexcept;
+    Occupancy(const Occupancy&) = delete;
+    Occupancy& operator=(const Occupancy&) = delete;
+
+    const Grid& grid() const noexcept { return *this->grid_; }
+    Grid& grid() noexcept { return *this->grid_; }
+    Eigen::AlignedBox3f bounds;
+    GridSpec spec {};
+
+private:
+    std::unique_ptr<Grid> grid_;
+};
+
 bool requires_gpu(BackendType backend);
+Occupancy generate_occupancy(const splat::Splat& data, GridSpec spec);
+std::vector<uint32_t> filter_indices(
+    const splat::Splat& data, const Occupancy& occupancy, float min_contribution, bool cluster
+);
 void write(
     const splat::Splat& data, const std::filesystem::path& directory, const Options& options = {},
     const std::function<void(Occupancy&&)>& cache_grid = {}

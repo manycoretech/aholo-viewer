@@ -1,5 +1,5 @@
-#include <io/file.h>
 #include <io/json.h>
+#include <io/file.h>
 
 namespace splat_transform::io {
 Json read_json(const std::filesystem::path& path) {

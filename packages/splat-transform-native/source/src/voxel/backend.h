@@ -1,8 +1,8 @@
 #pragma once
 #include "grid.h"
+#include <voxel/voxel.h>
 #include <memory>
 #include <string_view>
-#include <voxel/voxel.h>
 
 namespace splat_transform::voxel {
 struct PreparedData;

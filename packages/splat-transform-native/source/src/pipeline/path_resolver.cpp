@@ -1,7 +1,7 @@
-#include <io/file.h>
 #include <pipeline/path_resolver.h>
-#include <string_view>
+#include <io/file.h>
 #include <utility/logger.h>
+#include <string_view>
 
 namespace splat_transform::pipeline {
 PathResolver::PathResolver(const io::Json& config, const std::filesystem::path& pipeline_file)

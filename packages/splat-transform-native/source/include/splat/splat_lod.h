@@ -1,8 +1,8 @@
 #pragma once
-#include <cstdint>
-#include <span>
 #include <splat/splat.h>
 #include <splat/splat_block.h>
+#include <cstdint>
+#include <span>
 #include <vector>
 
 namespace splat_transform::splat::lod {

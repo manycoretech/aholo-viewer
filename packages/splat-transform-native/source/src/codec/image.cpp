@@ -1,9 +1,10 @@
-#include <avif/avif_cxx.h>
 #include <codec/codec.h>
-#include <cstdint>
-#include <memory>
+#include <avif/avif_cxx.h>
 #include <webp/decode.h>
 #include <webp/encode.h>
+#include <cstdint>
+#include <memory>
+#include <stdexcept>
 
 namespace splat_transform::codec {
 Bytes encode_webp(std::span<const std::byte> rgba, uint32_t width, uint32_t height, bool lossless, float quality) {

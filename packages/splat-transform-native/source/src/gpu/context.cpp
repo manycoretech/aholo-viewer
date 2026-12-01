@@ -1,3 +1,4 @@
+#include <gpu/context.h>
 #include "backend.h"
 #include <stdexcept>
 #include <utility>

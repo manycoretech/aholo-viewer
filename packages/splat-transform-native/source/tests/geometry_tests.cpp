@@ -1,12 +1,12 @@
+#include "voxel/voxelize.h"
+#include <io/json.h>
+#include <spatial/sh_rotation.h>
+#include <splat/splat_lod.h>
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <io/json.h>
 #include <iostream>
 #include <limits>
-#include <spatial/sh_rotation.h>
-#include <splat/splat_lod.h>
-#include <voxel/voxelize.h>
 
 using namespace splat_transform;
 namespace {

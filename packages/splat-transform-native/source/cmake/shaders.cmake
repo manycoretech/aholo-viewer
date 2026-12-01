@@ -40,7 +40,7 @@ target_sources(splat_transform_core
     PRIVATE ${COMPUTE_SHADERS} ${SHADER_INCLUDES}
     PRIVATE FILE_SET core_generated_headers
         TYPE HEADERS
-        BASE_DIRS "${SHADER_OUTPUT_DIR}"
+        BASE_DIRS "${SHADER_INCLUDE_DIR}"
         FILES ${GENERATED_SHADER_HEADERS}
 )
 set_source_files_properties(${COMPUTE_SHADERS} ${SHADER_INCLUDES} PROPERTIES HEADER_FILE_ONLY TRUE)

@@ -1,12 +1,12 @@
-#include <chrono>
+#include "voxel/voxelize.h"
 #include <gpu/context.h>
-#include <iostream>
-#include <limits>
 #include <pipeline/runner.h>
 #include <pipeline/tasks/voxel.h>
-#include <sstream>
 #include <voxel/voxel.h>
-#include <voxel/voxelize.h>
+#include <chrono>
+#include <iostream>
+#include <limits>
+#include <sstream>
 
 using namespace splat_transform;
 namespace {

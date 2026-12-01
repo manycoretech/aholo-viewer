@@ -1,10 +1,10 @@
 #include "voxelize.h"
+#include <utility/logger.h>
+#include <utility/parallel.h>
 #include <algorithm>
 #include <bit>
 #include <cstdint>
 #include <cstring>
-#include <utility/logger.h>
-#include <utility/parallel.h>
 
 namespace splat_transform::voxel {
 namespace {

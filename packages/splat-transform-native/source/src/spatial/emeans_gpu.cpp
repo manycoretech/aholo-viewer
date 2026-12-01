@@ -1,14 +1,14 @@
 #include "emeans_gpu.h"
 #include "cluster_gpu.h"
-#include <bit>
-#include <emeans_assign.h>
-#include <emeans_bin.h>
-#include <emeans_offsets.h>
-#include <emeans_reduce.h>
-#include <emeans_split.h>
-#include <emeans_update.h>
-#include <limits>
+#include <shaders/emeans_assign.h>
+#include <shaders/emeans_bin.h>
+#include <shaders/emeans_offsets.h>
+#include <shaders/emeans_reduce.h>
+#include <shaders/emeans_split.h>
+#include <shaders/emeans_update.h>
 #include <utility/logger.h>
+#include <bit>
+#include <limits>
 #include <utility>
 
 namespace splat_transform::spatial {

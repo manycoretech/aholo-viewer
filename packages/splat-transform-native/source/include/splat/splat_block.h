@@ -1,5 +1,6 @@
 #pragma once
 #include <splat/splat.h>
+#include <cstdint>
 #include <vector>
 
 namespace splat_transform::splat::block {

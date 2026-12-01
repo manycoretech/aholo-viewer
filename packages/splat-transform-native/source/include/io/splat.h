@@ -1,6 +1,6 @@
 #pragma once
-#include <cstdint>
 #include <io/file.h>
+#include <cstdint>
 
 namespace splat_transform::io {
 class SplatFile final : public IFile {

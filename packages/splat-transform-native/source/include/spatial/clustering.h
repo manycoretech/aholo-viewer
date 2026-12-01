@@ -1,11 +1,11 @@
 #pragma once
+#include <spatial/features.h>
+#include <splat/attribute_view.h>
 #include <array>
 #include <concepts>
 #include <cstdint>
 #include <functional>
 #include <span>
-#include <spatial/features.h>
-#include <splat/attribute_view.h>
 #include <type_traits>
 #include <utility>
 #include <vector>

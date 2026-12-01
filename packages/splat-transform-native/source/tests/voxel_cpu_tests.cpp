@@ -1,15 +1,15 @@
+#include "voxel/voxelize.h"
+#include <pipeline/runner.h>
+#include <pipeline/tasks/voxel.h>
+#include <utility/thread_pool.h>
+#include <voxel/voxel.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <limits>
-#include <pipeline/runner.h>
-#include <pipeline/tasks/voxel.h>
 #include <sstream>
-#include <utility/thread_pool.h>
-#include <voxel/voxel.h>
-#include <voxel/voxelize.h>
 
 using namespace splat_transform;
 namespace {
@@ -135,8 +135,8 @@ void numerical_contracts() {
     // The origin is in cell 10 at 0.1f resolution, closer to cell 11 than to cell 8.
     const Eigen::AlignedBox3f island_bounds(Eigen::Vector3f(-1.0f, 0, 0), Eigen::Vector3f(0.6f, 0.4f, 0.4f));
     voxel::Occupancy islands { voxel::Grid({ 16, 4, 4 }), island_bounds, { 0.1f, 0.1f } };
-    islands.grid.set({ 8, 0, 0 });
-    islands.grid.set({ 11, 0, 0 });
+    islands.grid().set({ 8, 0, 0 });
+    islands.grid().set({ 11, 0, 0 });
     splat::Splat points(2, 0);
     points.gaussians[0].mean = { -0.15f, 0.05f, 0.05f };
     points.gaussians[1].mean = { 0.15f, 0.05f, 0.05f };

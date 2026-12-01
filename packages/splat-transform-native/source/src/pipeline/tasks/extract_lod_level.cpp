@@ -1,8 +1,8 @@
-#include "../data_support.h"
-#include <algorithm>
 #include <pipeline/tasks/extract_lod_level.h>
-#include <unordered_map>
+#include "pipeline/data_support.h"
 #include <utility/logger.h>
+#include <algorithm>
+#include <unordered_map>
 
 namespace splat_transform::pipeline {
 void ExtractLodLevelTask::exec(const io::Json& config, TaskContext& context) const {

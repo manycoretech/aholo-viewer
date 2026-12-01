@@ -1,14 +1,12 @@
 #pragma once
 #include "brick_map.h"
+#include <voxel/voxel.h>
 #include <Eigen/Core>
 #include <array>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <splat/splat.h>
 #include <vector>
-#include <voxel/voxel.h>
 
 namespace splat_transform::voxel {
 class Backend;
@@ -47,12 +45,6 @@ public:
     std::optional<std::array<Eigen::Vector3i, 2>> extent(bool navigable = false) const;
     uint64_t voxel_count() const;
     std::vector<uint32_t> active_blocks() const;
-};
-
-struct Occupancy {
-    Grid grid;
-    Eigen::AlignedBox3f bounds;
-    GridSpec spec;
 };
 
 Grid unite(const Grid& left, const Grid& right);

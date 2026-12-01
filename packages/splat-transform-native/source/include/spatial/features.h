@@ -1,6 +1,10 @@
 #pragma once
-#include <algorithm>
 #include <splat/splat.h>
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
 
 namespace splat_transform::spatial {
 

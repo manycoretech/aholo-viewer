@@ -1,6 +1,11 @@
 #pragma once
 #include <gpu/compute.h>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
 #include <unordered_map>
+#include <vector>
 
 namespace splat_transform::voxel {
 struct BufferData {

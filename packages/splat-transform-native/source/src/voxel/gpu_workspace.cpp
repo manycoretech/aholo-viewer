@@ -1,8 +1,8 @@
 #include "gpu_workspace.h"
+#include <xxhash.h>
 #include <algorithm>
 #include <numeric>
 #include <utility>
-#include <xxhash.h>
 
 namespace splat_transform::voxel {
 uint64_t pipeline_hash(const gpu::ComputeShader& shader) noexcept {

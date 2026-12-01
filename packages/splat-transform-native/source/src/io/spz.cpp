@@ -1,12 +1,12 @@
-#include "../codec/compression_stream.h"
+#include <io/spz.h>
 #include "file_stream.h"
 #include "stream_reader.h"
-#include <cmath>
 #include <codec/codec.h>
+#include <codec/compression_stream.h>
 #include <codec/quantization.h>
-#include <cstdint>
 #include <io/file.h>
-#include <io/spz.h>
+#include <cmath>
+#include <cstdint>
 #include <optional>
 
 namespace splat_transform::io {

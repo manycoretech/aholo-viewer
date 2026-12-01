@@ -1,9 +1,10 @@
 #pragma once
+#include <utility/thread_pool.h>
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
-#include <limits>
-#include <utility/thread_pool.h>
+#include <vector>
 
 namespace splat_transform::threading {
 // Bound the queue to one job per worker. TaskGroup also supports calls made by

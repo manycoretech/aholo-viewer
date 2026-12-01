@@ -1,7 +1,7 @@
 #pragma once
 #include <Eigen/Geometry>
-#include <filesystem>
 #include <nlohmann/json.hpp>
+#include <filesystem>
 
 namespace splat_transform::io {
 using Json = nlohmann::ordered_json;

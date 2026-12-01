@@ -1,16 +1,17 @@
+#include <codec/codec.h>
+#include <io/file.h>
+#include <pipeline/runner.h>
+#include <utility/random.h>
+#include <utility/thread_pool.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <barrier>
 #include <bit>
-#include <codec/codec.h>
 #include <cstdint>
 #include <iostream>
 #include <latch>
-#include <pipeline/runner.h>
 #include <string_view>
-#include <utility/random.h>
-#include <utility/thread_pool.h>
 
 using namespace splat_transform;
 

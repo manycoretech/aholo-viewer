@@ -1,14 +1,17 @@
 #pragma once
-#include <cstdint>
 #include <io/file.h>
 #include <io/json.h>
-#include <memory>
 #include <pipeline/path_resolver.h>
+#include <voxel/voxel.h>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <span>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <variant>
 #include <vector>
-#include <voxel/voxel.h>
 
 namespace splat_transform::pipeline {
 using SplatPtr = std::shared_ptr<splat::Splat>;
@@ -48,7 +51,10 @@ private:
         size_t root_lineage_id;
         uint64_t geometry_hash;
     };
-    struct CachedVoxelGrid;
+    struct CachedVoxelGrid {
+        size_t lineage;
+        voxel::Occupancy occupancy;
+    };
     void update_lod_metadata();
     std::unordered_map<std::string, Entry> resources_;
     std::unordered_set<std::string> releases_;

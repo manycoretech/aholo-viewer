@@ -1,18 +1,18 @@
 #include "spatial/cluster_schedule.h"
 #include "spatial/emeans_gpu.h"
 #include "voxel/grid.h"
-#include <chrono>
-#include <cmath>
-#include <cstdint>
 #include <gpu/compute.h>
 #include <io/file.h>
 #include <io/spz.h>
-#include <iostream>
-#include <numeric>
 #include <pipeline/runner.h>
 #include <pipeline/tasks/write.h>
-#include <random>
 #include <voxel/voxel.h>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <numeric>
+#include <random>
 
 using namespace splat_transform;
 namespace {

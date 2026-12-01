@@ -1,7 +1,8 @@
 #pragma once
-#include <io/file.h>
 #include <io/json.h>
 #include <pipeline/path_resolver.h>
+#include <splat/splat.h>
+#include <filesystem>
 
 namespace splat_transform::pipeline {
 void run(const io::Json& pipeline, const std::filesystem::path& pipeline_file = {});
