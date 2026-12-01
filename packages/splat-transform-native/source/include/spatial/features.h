@@ -9,7 +9,8 @@ namespace splat_transform::spatial {
 class FeatureView {
 public:
     explicit FeatureView(const splat::Splat& points, uint32_t max_sh_degree = splat::MAX_SH_DEGREE)
-        : gaussians_(points.gaussians), dimensions_(splat::SH_COUNTS.at(std::min(points.sh_degree, max_sh_degree))) {
+        : gaussians_(points.gaussians),
+          dimensions_(splat::SH_COUNTS[std::min({ points.sh_degree, max_sh_degree, splat::MAX_SH_DEGREE })]) {
         const auto coefficients = this->dimensions_ / 3;
         for (size_t c = 0; c < 3; ++c) {
             for (size_t j = 0; j < coefficients; ++j) {

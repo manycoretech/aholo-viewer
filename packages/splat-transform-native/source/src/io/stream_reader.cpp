@@ -119,9 +119,6 @@ void StreamReader::fill(size_t minimum) {
     while (this->end_ < minimum) {
         const size_t capacity = std::min(this->buffer_.size() - this->end_, this->remaining_ - this->end_);
         const size_t count = capacity ? this->read_(std::span(this->buffer_).subspan(this->end_, capacity)) : 0;
-        if (count > capacity) {
-            throw std::runtime_error("Invalid input stream read length");
-        }
         this->end_ += count;
         if (!count) {
             this->remaining_ = this->end_;

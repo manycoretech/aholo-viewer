@@ -311,10 +311,6 @@ std::optional<Occupancy> filter_cluster(
     auto& logger = utility::logger();
     const float resolution = options.voxel_resolution, cutoff = options.opacity_cutoff,
                 contribution = options.min_contribution;
-    if (!(resolution > 0) || !std::isfinite(resolution) || !std::isfinite(cutoff) || cutoff < 0 || cutoff > 1 ||
-        !std::isfinite(contribution) || contribution < 0) {
-        throw std::runtime_error("Invalid filterCluster options");
-    }
     const auto count = prepared.gaussians.size();
     if (!count) {
         return {};

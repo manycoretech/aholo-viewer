@@ -17,6 +17,12 @@ void pack_cluster_points(
     const gpu::Buffer& upload, FeatureView points, std::span<const uint32_t> order, size_t start, size_t count,
     size_t stride, std::span<const float> weights = {}
 );
+inline void drain_quietly(gpu::Queue& queue) noexcept {
+    try {
+        queue.wait_cpu();
+    } catch (...) {
+    }
+}
 
 class ClusterSession {
 public:

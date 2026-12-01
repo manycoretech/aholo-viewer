@@ -4,6 +4,7 @@
 
 namespace splat_transform::pipeline {
 float number(const io::Json& config, const char* key, float fallback);
+size_t max_chunk_count(const io::Json& config);
 splat::block::SplitNormal split_normal(const io::Json& config);
 size_t target_count(const splat::Splat& splat, const io::Json& config, float ratio, float count);
 } // namespace splat_transform::pipeline

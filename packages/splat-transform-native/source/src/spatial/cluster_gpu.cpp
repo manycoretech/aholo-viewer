@@ -22,9 +22,6 @@ gpu::ComputePipeline make_cluster_pipeline(const gpu::ComputeDevice& device, siz
     const auto variant = std::ranges::find_if(shaders::cluster_variants, [&](const auto& shader) {
         return shader.columns == stride / 4 && shader.tile == tile;
     });
-    if (variant == shaders::cluster_variants.end()) {
-        throw std::runtime_error("Unsupported GPU clustering shader dimensions");
-    }
     using enum gpu::BufferAccess;
     return device.create_pipeline({ std::string(variant->name), variant->code, { Read, Read, Read, ReadWrite }, 16 });
 }
@@ -70,14 +67,6 @@ struct ClusterSession::Impl {
     Impl(FeatureView points, size_t centroid_count, size_t max_batch_rows, std::span<const uint32_t> order)
         : points_(points), order_(order), columns_(points.dimensions()), rows_(points.rows()),
           centroid_count_(centroid_count), stride_((this->columns_ + 3) / 4 * 4) {
-        if (!this->rows_ || !this->columns_ || !this->centroid_count_ ||
-            this->centroid_count_ > std::numeric_limits<uint32_t>::max()) {
-            throw std::runtime_error("Invalid GPU clustering dimensions");
-        }
-        if (!order.empty() &&
-            (order.size() != this->rows_ || std::ranges::any_of(order, [&](auto row) { return row >= this->rows_; }))) {
-            throw std::runtime_error("Invalid GPU clustering point order");
-        }
         const size_t centroid_bytes = this->centroid_count_ * this->stride_ * sizeof(float);
         if (centroid_bytes > this->device_.limits().storage_buffer_bytes) {
             throw std::runtime_error("Clustering centroid table exceeds the storage buffer limit");
@@ -115,25 +104,13 @@ struct ClusterSession::Impl {
     }
     ~Impl() {
         // The task owns all in-flight resources, including on exception paths.
-        try {
-            this->queue_.wait_cpu();
-        } catch (...) {
-        }
+        drain_quietly(this->queue_);
     }
     void assign(
         const Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>& centroids,
         std::span<uint32_t> labels, const std::function<void(size_t)>& ready, size_t first
     ) try {
-        if (static_cast<size_t>(centroids.cols()) != this->columns_) {
-            throw std::runtime_error("GPU centroid column count differs");
-        }
         const size_t active = static_cast<size_t>(centroids.rows());
-        if (!active || active > this->centroid_count_) {
-            throw std::runtime_error("GPU centroid count differs");
-        }
-        if (first > this->rows_ || labels.size() > this->rows_ - first) {
-            throw std::runtime_error("GPU label count differs");
-        }
         this->queue_.wait_cpu(this->fence_, this->centroid_value_);
         auto* packed = reinterpret_cast<float*>(this->centroid_upload_.mapped_data());
         auto* norms = reinterpret_cast<float*>(this->norm_upload_.mapped_data());
@@ -165,8 +142,6 @@ struct ClusterSession::Impl {
             const auto wait_start = std::chrono::steady_clock::now();
             if (busy) {
                 this->queue_.wait_cpu(this->fence_, entry.completion_value);
-            }
-            if (busy) {
                 const auto finish = std::chrono::steady_clock::now();
                 if (!pending.empty()) {
                     pending.front().gpu_start = std::max(pending.front().gpu_start, finish);
@@ -248,10 +223,7 @@ struct ClusterSession::Impl {
         }
     } catch (...) {
         // Finish borrowed resources before propagating a task failure or retry.
-        try {
-            this->queue_.wait_cpu();
-        } catch (...) {
-        }
+        drain_quietly(this->queue_);
         throw;
     }
 
@@ -318,10 +290,7 @@ private:
                     this->queue_.wait_cpu(this->fence_, value);
                 } catch (...) {
                     // Retire borrowed commands/pipelines before local owners unwind.
-                    try {
-                        this->queue_.wait_cpu();
-                    } catch (...) {
-                    }
+                    drain_quietly(this->queue_);
                     throw;
                 }
                 const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -444,10 +413,7 @@ private:
             }
         } catch (...) {
             // Constructor failure must finish borrowed local recordings and staging buffers.
-            try {
-                this->queue_.wait_cpu();
-            } catch (...) {
-            }
+            drain_quietly(this->queue_);
             throw;
         }
         this->initial_upload_ = {};

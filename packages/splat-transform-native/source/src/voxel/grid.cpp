@@ -80,9 +80,6 @@ std::vector<uint32_t> Grid::active_blocks() const {
     return output;
 }
 Grid unite(const Grid& left, const Grid& right) {
-    if (left.size != right.size) {
-        throw std::runtime_error("Voxel grid dimensions do not match");
-    }
     Grid output(left.size);
     if (left.masks.background() || right.masks.background()) {
         output.masks.invert();
@@ -282,9 +279,6 @@ void navigate(
         auto elapsed = logger.time("Carve nav");
         const int32_t rx = static_cast<int32_t>(std::ceil(options.capsule_radius / resolution)),
                       ry = static_cast<int32_t>(std::ceil(options.capsule_height * 0.5f / resolution));
-        if (options.capsule_radius < 0) {
-            throw std::runtime_error("navCapsule.radius must be nonnegative");
-        }
         auto seed = seed_cell();
         if (!grid.contains(seed)) {
             logger.warn(

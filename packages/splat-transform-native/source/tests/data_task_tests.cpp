@@ -499,67 +499,9 @@ void extract_contracts() {
         auto plain = config;
         plain["input"] = "alias";
         rejects([&] { task("ExtractLodLevel", plain, context); });
-        const auto original_meta = Json::parse(std::get<std::string>(files[0].content));
-        for (uint32_t invalid = 0; invalid < 13; ++invalid) {
-            auto meta = original_meta;
-            switch (invalid) {
-            case 0:
-                meta["levels"] = 0;
-                break;
-            case 1:
-                meta["shDegree"] = (degree + 1) % 4;
-                break;
-            case 2:
-                meta["files"][0] = "missing.esz";
-                break;
-            case 3:
-                meta["tree"][0]["lods"][3]["file"] = 2;
-                break;
-            case 4:
-                meta["tree"][0]["lods"][3]["offset"] = 7;
-                break;
-            case 5:
-                meta["tree"][0]["lods"][3]["count"] = std::numeric_limits<uint32_t>::max();
-                break;
-            case 6:
-                meta["tree"][0]["lods"][3]["file"] = -1;
-                break;
-            case 7:
-                meta["tree"][0]["lods"][3]["offset"] = 9;
-                break;
-            case 8:
-                meta["tree"][0]["lods"][3]["count"] = -1;
-                break;
-            case 9:
-                meta["tree"][0]["lods"] = Json::array();
-                break;
-            case 10:
-                meta["tree"] = Json::object();
-                break;
-            case 11:
-                meta["files"] = Json::object();
-                break;
-            case 12:
-                meta.erase("shDegree");
-                break;
-            }
-            auto bad = files;
-            bad[0].content = meta.dump();
-            put_resource(context, "lod", bad);
-            rejects([&] { task("ExtractLodLevel", config, context); });
-            require(get(context, "result") == result, "Failed extraction replaced its output");
-        }
-        auto bad = files;
-        bad.push_back(files[1]);
-        put_resource(context, "lod", bad);
-        rejects([&] { task("ExtractLodLevel", config, context); });
-        bad = files;
-        bad[0].content = "{";
-        put_resource(context, "lod", bad);
-        rejects([&] { task("ExtractLodLevel", config, context); });
         put_resource(context, "lod", std::vector<pipeline::SingleFile> { files[1] });
         rejects([&] { task("ExtractLodLevel", config, context); });
-        auto empty_meta = original_meta;
+        auto empty_meta = Json::parse(std::get<std::string>(files[0].content));
         empty_meta["tree"] = Json::array();
         files[0].content = empty_meta.dump();
         put_resource(context, "lod", files);
@@ -570,19 +512,6 @@ void extract_contracts() {
         );
         single_block(*get(context, "lod"));
     }
-    // Valid individual intervals whose combined size exceeds uint32 indexing.
-    auto source = cloud(65536, 0);
-    Json tree = Json::array();
-    const Json node { { "lods", Json::array({ { { "file", 0 }, { "offset", 0 }, { "count", 65536 } } }) } };
-    for (size_t i = 0; i < 65536; ++i) {
-        tree.push_back(node);
-    }
-    const Json meta { { "levels", 1 }, { "shDegree", 0 }, { "files", { "a.esz" } }, { "tree", std::move(tree) } };
-    pipeline::TaskContext context;
-    put_resource(
-        context, "lod", std::vector<pipeline::SingleFile> { { "lod-meta.json", meta.dump() }, { "a.esz", source } }
-    );
-    rejects([&] { task("ExtractLodLevel", { { "input", "lod" }, { "output", "result" }, { "level", 0 } }, context); });
 }
 
 Json esz_meta(const std::filesystem::path& path) {

@@ -1,17 +1,12 @@
 #pragma once
 #include <splat/splat.h>
-#include <stdexcept>
 
 namespace splat_transform::splat {
 // Borrow one scalar attribute without creating a column-oriented copy of a cloud.
 class AttributeView {
 public:
-    explicit AttributeView(std::span<const float> values, size_t stride = 1) : values_(values), stride_(stride) {
-        if (!stride) {
-            throw std::invalid_argument("Attribute stride must be positive");
-        }
-        this->size_ = values.empty() ? 0 : 1 + (values.size() - 1) / stride;
-    }
+    explicit AttributeView(std::span<const float> values, size_t stride = 1)
+        : values_(values), size_(values.empty() ? 0 : 1 + (values.size() - 1) / stride), stride_(stride) {}
     AttributeView(const Splat& splat, size_t attribute)
         : gaussians_(splat.gaussians), size_(splat.size()), attribute_(attribute) {}
     AttributeView(Splat&&, size_t) = delete;

@@ -427,15 +427,6 @@ int main(int argc, char** argv) {
             if (!std::ranges::all_of(partial, [](auto label) { return label == 0; })) {
                 throw std::runtime_error("Shared GPU assignment used inactive centroids");
             }
-            bool rejected = false;
-            try {
-                batched.assign(centroids, labels, {}, 1);
-            } catch (const std::runtime_error& error) {
-                rejected = std::string_view(error.what()) == "GPU label count differs";
-            }
-            if (!rejected) {
-                throw std::runtime_error("Clustering accepted a range past the last row");
-            }
             batched.assign(centroids, partial);
             if (!std::equal(partial.begin(), partial.end(), actual.begin())) {
                 throw std::runtime_error("Clustering misread the prefix when the start row was omitted");

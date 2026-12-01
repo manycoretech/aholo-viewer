@@ -157,6 +157,32 @@ float fallback_resolution(float current, float count, float target) {
     const float next = align(current * std::cbrt(count / target));
     return next > current ? next : align(current + 0.01f);
 }
+void validate_grid_spec(GridSpec spec, const char* message) {
+    if (!(spec.voxel_resolution > 0) || !std::isfinite(spec.voxel_resolution) || !std::isfinite(spec.opacity_cutoff) ||
+        spec.opacity_cutoff < 0 || spec.opacity_cutoff > 1) {
+        throw std::runtime_error(message);
+    }
+}
+void validate_options(const Options& options) {
+    validate_grid_spec({ options.voxel_resolution, options.opacity_cutoff }, "Invalid voxel resolution or opacityCutoff");
+    if (options.filter_cluster) {
+        validate_grid_spec(
+            { options.filter_cluster->voxel_resolution, options.filter_cluster->opacity_cutoff },
+            "Invalid filterCluster options"
+        );
+        if (!(options.filter_cluster->min_contribution >= 0) || !std::isfinite(options.filter_cluster->min_contribution)) {
+            throw std::runtime_error("Invalid filterCluster options");
+        }
+    }
+    const auto& nav = options.navigation;
+    if (!(nav.floor_dilation >= 0) || !std::isfinite(nav.floor_dilation) || !(nav.exterior_radius >= 0) ||
+        !std::isfinite(nav.exterior_radius)) {
+        throw std::runtime_error("Navigation dilation must be nonnegative");
+    }
+    if (!(nav.capsule_radius >= 0) || !std::isfinite(nav.capsule_radius) || !std::isfinite(nav.capsule_height)) {
+        throw std::runtime_error("navCapsule.radius must be nonnegative");
+    }
+}
 Occupancy voxelize_occupancy(
     const PreparedData& data, const Backend& backend, const Eigen::AlignedBox3f& bounds, GridSpec spec
 ) {
@@ -165,6 +191,7 @@ Occupancy voxelize_occupancy(
 }
 } // namespace
 Occupancy generate_occupancy(const splat::Splat& data, GridSpec spec) {
+    validate_grid_spec(spec, "Invalid voxel resolution or opacityCutoff");
     auto prepared = prepare(data);
     if (prepared.gaussians.empty() || !prepared.scene.min().allFinite() || !prepared.scene.max().allFinite()) {
         return { Grid {},
@@ -183,14 +210,12 @@ struct CollisionVolume {
 };
 
 CollisionVolume generate_collision(const splat::Splat& input, const Options& options) {
+    validate_options(options);
     auto& logger = utility::logger();
     const auto backend = resolve_backend(options.backend);
     float resolution = options.voxel_resolution;
     const auto requested_resolution = resolution;
     const float cutoff = options.opacity_cutoff;
-    if (!(resolution > 0) || !std::isfinite(resolution) || !std::isfinite(cutoff) || cutoff < 0 || cutoff > 1) {
-        throw std::runtime_error("Invalid voxel resolution or opacityCutoff");
-    }
     // Voxelization needs geometry and opacity only. Retain one packed buffer
     // through bounds resolution and filtering; never clone the source's SH data.
     auto bounds_time = logger.time("Voxel bounding/extents");
@@ -214,9 +239,6 @@ CollisionVolume generate_collision(const splat::Splat& input, const Options& opt
         utility::fixed(prepared.scene.max()[1]), ',', utility::fixed(prepared.scene.max()[2]), ')'
     );
     const auto& navigation = options.navigation;
-    if (navigation.floor_dilation < 0 || navigation.exterior_radius < 0) {
-        throw std::runtime_error("Navigation dilation must be nonnegative");
-    }
     const bool has_exterior = navigation.exterior_radius != 0 && navigation.seed.has_value();
     auto resolve_bounds = [&] {
         const float exterior_pad =
@@ -234,7 +256,7 @@ CollisionVolume generate_collision(const splat::Splat& input, const Options& opt
         }
         return align_bounds(bounds, resolution);
     };
-    for (int32_t attempt = 0; attempt <= 4; ++attempt) {
+    for (int32_t attempt = 0;; ++attempt) {
         auto bounds = resolve_bounds();
         for (int32_t grid_attempt = 0; grid_attempt < 4; ++grid_attempt) {
             float count = 1;
@@ -298,7 +320,6 @@ CollisionVolume generate_collision(const splat::Splat& input, const Options& opt
         return { { std::move(grid), bounds, { resolution, cutoff } }, prepared.scene, std::move(tree),
             std::move(filter_grids) };
     }
-    throw std::logic_error("Voxel generation exhausted its attempts");
 }
 } // namespace
 

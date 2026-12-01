@@ -18,10 +18,21 @@ namespace splat_transform::io {
 using Bytes = std::vector<std::byte>;
 using Archive = std::unordered_map<std::string, Bytes>;
 
+template<typename T>
+T decode_scalar(const std::byte* source, bool little_endian = true) noexcept {
+    std::array<std::byte, sizeof(T)> bytes;
+    std::copy_n(source, sizeof(T), bytes.begin());
+    if (little_endian != (std::endian::native == std::endian::little)) {
+        std::ranges::reverse(bytes);
+    }
+    return std::bit_cast<T>(bytes);
+}
+
 class ByteReader {
 public:
     explicit ByteReader(std::span<const std::byte> bytes) : bytes_(bytes) {}
-    size_t remaining() const { return this->bytes_.size() - this->offset_; }
+    size_t remaining() const noexcept { return this->bytes_.size() - this->offset_; }
+    std::span<const std::byte> remaining_bytes() const noexcept { return this->bytes_.subspan(this->offset_); }
     std::span<const std::byte> take(size_t count) {
         if (count > this->remaining()) {
             throw std::runtime_error("Truncated input at byte " + std::to_string(this->offset_));
@@ -32,20 +43,14 @@ public:
     }
     template<typename T>
     T read(bool little_endian = true) {
-        auto input = this->take(sizeof(T));
-        std::array<std::byte, sizeof(T)> bytes;
-        std::ranges::copy(input, bytes.begin());
-        if (little_endian != (std::endian::native == std::endian::little)) {
-            std::ranges::reverse(bytes);
-        }
-        return std::bit_cast<T>(bytes);
+        return decode_scalar<T>(this->take(sizeof(T)).data(), little_endian);
     }
     template<typename T>
     T read_at(size_t offset, bool little_endian = true) const {
-        if (offset > this->bytes_.size()) {
+        if (offset > this->bytes_.size() || sizeof(T) > this->bytes_.size() - offset) {
             throw std::runtime_error("Invalid binary offset");
         }
-        return ByteReader(this->bytes_.subspan(offset)).read<T>(little_endian);
+        return decode_scalar<T>(this->bytes_.data() + offset, little_endian);
     }
 
 private:

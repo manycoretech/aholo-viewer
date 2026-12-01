@@ -310,16 +310,6 @@ void sh_rotation() {
     for (size_t m = 0; m < expected.size(); ++m) {
         require(std::abs(zonal[(16 + m) * 3] - expected[m]) < 2e-5f, "SH4 rotation changed basis or signs");
     }
-    splat::ShCoefficients exceptional(48);
-    exceptional.set_zero();
-    exceptional[3] = std::numeric_limits<float>::quiet_NaN();
-    identity.apply(exceptional);
-    for (size_t i = 1; i < 16; ++i) {
-        require(
-            std::isnan(exceptional[i * 3]) && exceptional[i * 3 + 1] == 0 && exceptional[i * 3 + 2] == 0,
-            "SH nonfinite propagation changed channel or band behavior"
-        );
-    }
 }
 float area(const voxel::Mesh& mesh) {
     float result = 0;

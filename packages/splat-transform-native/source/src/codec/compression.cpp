@@ -112,24 +112,24 @@ ZSTD_threadPool* zstd_pool() {
     }
     return pool.get();
 }
+size_t check_zstd(size_t status) {
+    if (ZSTD_isError(status)) {
+        throw std::runtime_error(ZSTD_getErrorName(status));
+    }
+    return status;
+}
 auto zstd_context(size_t size, int32_t level) {
     auto context = std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)>(ZSTD_createCCtx(), ZSTD_freeCCtx);
     if (!context) {
         throw std::bad_alloc();
     }
     auto parameter = [&](ZSTD_cParameter key, int32_t value) {
-        const auto status = ZSTD_CCtx_setParameter(context.get(), key, value);
-        if (ZSTD_isError(status)) {
-            throw std::runtime_error(ZSTD_getErrorName(status));
-        }
+        check_zstd(ZSTD_CCtx_setParameter(context.get(), key, value));
     };
     parameter(ZSTD_c_compressionLevel, level);
     const auto workers = compression_workers(size, 4 * 1024 * 1024);
     if (workers > 1) {
-        const auto status = ZSTD_CCtx_refThreadPool(context.get(), zstd_pool());
-        if (ZSTD_isError(status)) {
-            throw std::runtime_error(ZSTD_getErrorName(status));
-        }
+        check_zstd(ZSTD_CCtx_refThreadPool(context.get(), zstd_pool()));
         parameter(ZSTD_c_nbWorkers, workers);
         parameter(ZSTD_c_jobSize, 4 * 1024 * 1024);
     }
@@ -172,11 +172,7 @@ Bytes gunzip(std::span<const std::byte> data) { return process_gzip(data, false,
 Bytes zstd_compress(std::span<const std::byte> data, int32_t level) {
     auto context = zstd_context(data.size(), level);
     Bytes result(ZSTD_compressBound(data.size()));
-    const auto size = ZSTD_compress2(context.get(), result.data(), result.size(), data.data(), data.size());
-    if (ZSTD_isError(size)) {
-        throw std::runtime_error(ZSTD_getErrorName(size));
-    }
-    result.resize(size);
+    result.resize(check_zstd(ZSTD_compress2(context.get(), result.data(), result.size(), data.data(), data.size())));
     return result;
 }
 void gzip_stream(size_t size, const ReadRange& read, const WriteChunk& write, int32_t level) {
@@ -248,10 +244,7 @@ void gzip_stream(size_t size, const ReadRange& read, const WriteChunk& write, in
 }
 void zstd_stream(size_t size, const ReadRange& read, const WriteChunk& write, int32_t level) {
     auto context = zstd_context(size, level);
-    const auto pledged = ZSTD_CCtx_setPledgedSrcSize(context.get(), size);
-    if (ZSTD_isError(pledged)) {
-        throw std::runtime_error(ZSTD_getErrorName(pledged));
-    }
+    check_zstd(ZSTD_CCtx_setPledgedSrcSize(context.get(), size));
     Bytes input(std::min(size, static_cast<size_t>(8 * 1024 * 1024)));
     Bytes output(ZSTD_CStreamOutSize());
     size_t offset = 0;
@@ -264,10 +257,7 @@ void zstd_stream(size_t size, const ReadRange& read, const WriteChunk& write, in
         size_t remaining;
         do {
             ZSTD_outBuffer out { output.data(), output.size(), 0 };
-            remaining = ZSTD_compressStream2(context.get(), &out, &in, directive);
-            if (ZSTD_isError(remaining)) {
-                throw std::runtime_error(ZSTD_getErrorName(remaining));
-            }
+            remaining = check_zstd(ZSTD_compressStream2(context.get(), &out, &in, directive));
             write(std::span(output).first(out.pos));
         } while (in.pos < in.size || (directive == ZSTD_e_end && remaining));
     } while (offset < size);
@@ -277,20 +267,15 @@ Bytes zstd_decompress(std::span<const std::byte> data) {
     if (!stream) {
         throw std::bad_alloc();
     }
-    auto status = ZSTD_initDStream(stream.get());
-    if (ZSTD_isError(status)) {
-        throw std::runtime_error(ZSTD_getErrorName(status));
-    }
+    check_zstd(ZSTD_initDStream(stream.get()));
     Bytes result;
     std::vector<std::byte> chunk(ZSTD_DStreamOutSize());
     ZSTD_inBuffer input { data.data(), data.size(), 0 };
+    size_t status = 0;
     do {
         ZSTD_outBuffer output { chunk.data(), chunk.size(), 0 };
         const auto previous = input.pos;
-        status = ZSTD_decompressStream(stream.get(), &output, &input);
-        if (ZSTD_isError(status)) {
-            throw std::runtime_error(ZSTD_getErrorName(status));
-        }
+        status = check_zstd(ZSTD_decompressStream(stream.get(), &output, &input));
         result.insert(result.end(), chunk.begin(), chunk.begin() + output.pos);
         if (status && input.pos == previous && !output.pos) {
             throw std::runtime_error("Truncated zstd stream");

@@ -11,9 +11,6 @@ void FlexLodTask::exec(const Json& config, TaskContext& context) const {
     logger.info("loaded -> \"", config.at("input").get<std::string>(), '"');
     const auto target = target_count(data, config, 0.3f, std::numeric_limits<float>::infinity());
     auto bytes = io::read_bytes(context.paths.resolve(config.at("scorePath").get<std::string>()));
-    if (bytes.size() < data.size() * 4) {
-        throw std::runtime_error("Score file is too short");
-    }
     io::ByteReader reader(bytes);
     std::vector<float> scores(data.size());
     for (auto& value : scores) {

@@ -20,8 +20,10 @@ splat::Splat LccFile::read(const FileInput& source) const {
     if (has_sh) {
         sh_bytes = resources.read("shcoef.bin");
     }
-    const ByteReader index_reader(index), sh_reader(sh_bytes);
-    splat::Splat result(meta.at("splats").at(0).get<size_t>(), source.retained_degree(has_sh ? this->max_sh_degree() : 0));
+    const ByteReader index_reader(index);
+    splat::Splat result(
+        meta.at("splats").at(0).get<size_t>(), std::min(has_sh ? this->max_sh_degree() : 0u, source.max_sh_degree)
+    );
     Json attributes = Json::object();
     for (const auto& attr : meta.at("attributes")) {
         attributes[attr.at("name").get<std::string>()] = attr;
@@ -30,20 +32,35 @@ splat::Splat LccFile::read(const FileInput& source) const {
     if (!levels) {
         throw std::runtime_error("Invalid LCC level count");
     }
+    const size_t sh_coefficients = result.sh_count() / 3;
+    std::array<float, 3> scale_min {}, scale_max {}, sh_min {}, sh_max {};
+    if (result.size()) {
+        const auto& scale = attributes.at("scale");
+        scale_min = scale.at("min").get<std::array<float, 3>>();
+        scale_max = scale.at("max").get<std::array<float, 3>>();
+        if (sh_coefficients) {
+            const auto& sh_attr = attributes.at("shcoef");
+            sh_min = sh_attr.at("min").get<std::array<float, 3>>();
+            sh_max = sh_attr.at("max").get<std::array<float, 3>>();
+        }
+    }
     const size_t stride = 4 + 16 * levels;
     size_t output = 0;
     for (size_t offset = 0; offset + stride <= index.size(); offset += stride) {
         const auto points = index_reader.read_at<uint32_t>(offset + 4);
         const auto start = index_reader.read_at<uint64_t>(offset + 8);
+        if (points > result.size() - output) {
+            throw std::runtime_error("LCC point count mismatch");
+        }
+        const size_t base = static_cast<size_t>(start);
+        if (base > data_bytes.size() || points > (data_bytes.size() - base) / 32) {
+            throw std::runtime_error("Truncated LCC record");
+        }
+        if (points && sh_coefficients && (base > sh_bytes.size() / 2 || points > (sh_bytes.size() - base * 2) / 64)) {
+            throw std::runtime_error("Invalid binary offset");
+        }
         for (size_t i = 0; i < points; ++i, ++output) {
-            if (output >= result.size()) {
-                throw std::runtime_error("LCC point count mismatch");
-            }
-            const auto record_offset = static_cast<size_t>(start) + i * 32;
-            if (record_offset > data_bytes.size() || 32 > data_bytes.size() - record_offset) {
-                throw std::runtime_error("Truncated LCC record");
-            }
-            ByteReader reader(std::span(data_bytes).subspan(record_offset, 32));
+            ByteReader reader(std::span(data_bytes).subspan(base + i * 32, 32));
             for (size_t c = 0; c < 3; ++c) {
                 result.gaussians[output].attribute(c) = reader.read<float>();
             }
@@ -53,9 +70,7 @@ splat::Splat LccFile::read(const FileInput& source) const {
             }
             for (size_t c = 0; c < 3; ++c) {
                 const float t = reader.read<uint16_t>() / 65535.0f;
-                const auto& scale = attributes.at("scale");
-                result.gaussians[output].attribute(splat::ScaleX + c) =
-                    ((1 - t) * scale.at("min").at(c).get<float>() + t * scale.at("max").at(c).get<float>());
+                result.gaussians[output].attribute(splat::ScaleX + c) = (1 - t) * scale_min[c] + t * scale_max[c];
             }
             auto packed = reader.read<uint32_t>();
             const auto largest = packed >> 30;
@@ -73,15 +88,13 @@ splat::Splat LccFile::read(const FileInput& source) const {
                 result.gaussians[output].attribute(splat::QuatX + c) = static_cast<float>(q[c]);
             }
             result.gaussians[output].rotation.normalize();
-            for (size_t coefficient = 0; coefficient < result.sh_count() / 3; ++coefficient) {
-                const auto packed_sh =
-                    sh_reader.read_at<uint32_t>(static_cast<size_t>(start) * 2 + i * 64 + coefficient * 4);
+            for (size_t coefficient = 0; coefficient < sh_coefficients; ++coefficient) {
+                const auto packed_sh = decode_scalar<uint32_t>(sh_bytes.data() + base * 2 + i * 64 + coefficient * 4);
                 const std::array<float, 3> v { (packed_sh & 2047) / 2047.0f, ((packed_sh >> 11) & 1023) / 1023.0f,
                     ((packed_sh >> 21) & 2047) / 2047.0f };
                 for (size_t c = 0; c < 3; ++c) {
-                    const auto& attr = attributes.at("shcoef");
                     result.gaussians[output].attribute(splat::ShOffset + coefficient * 3 + c) =
-                        ((1 - v[c]) * attr.at("min").at(c).get<float>() + v[c] * attr.at("max").at(c).get<float>());
+                        (1 - v[c]) * sh_min[c] + v[c] * sh_max[c];
                 }
             }
         }

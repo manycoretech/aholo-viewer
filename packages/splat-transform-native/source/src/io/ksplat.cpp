@@ -42,24 +42,24 @@ splat::Splat KsplatFile::read(const FileInput& source) const {
             range = compression == 0 ? 1 : 32767;
         }
         const auto full_count = header.read_at<uint32_t>(32), partial_count = header.read_at<uint32_t>(36);
-        const size_t sh_count = splat::SH_COUNTS.at(header.read_at<uint16_t>(40));
+        const size_t sh_count = splat::SH_COUNTS[header.read_at<uint16_t>(40)];
         const size_t scalar_bytes = compression == 0 ? 4 : 2;
         const size_t sh_bytes = compression == 0 ? 4 : compression == 1 ? 2
                                                                         : 1;
         const size_t stride = scalar_bytes * 10 + 4 + sh_count * sh_bytes;
         const size_t bucket_base = section_base + static_cast<size_t>(partial_count) * 4;
         const size_t data_base = bucket_base + static_cast<size_t>(bucket_storage) * bucket_count;
+        if (n > count - output) {
+            throw std::runtime_error("KSPLAT count mismatch");
+        }
+        if (data_base > bytes.size() || n > (bytes.size() - data_base) / stride) {
+            throw std::runtime_error("Truncated KSPLAT record");
+        }
         size_t partial = full_count, partial_start = static_cast<size_t>(full_count) * bucket_size;
         for (size_t i = 0; i < n; ++i, ++output) {
-            if (output >= count) {
-                throw std::runtime_error("KSPLAT count mismatch");
-            }
             size_t bucket = 0;
             if (compression) {
                 if (i < static_cast<size_t>(full_count) * bucket_size) {
-                    if (!bucket_size) {
-                        throw std::runtime_error("Invalid KSPLAT bucket size");
-                    }
                     bucket = i / bucket_size;
                 } else {
                     while (partial < static_cast<size_t>(full_count) + partial_count) {
@@ -76,11 +76,7 @@ splat::Splat KsplatFile::read(const FileInput& source) const {
                     }
                 }
             }
-            const auto record_offset = data_base + i * stride;
-            if (record_offset > bytes.size() || stride > bytes.size() - record_offset) {
-                throw std::runtime_error("Truncated KSPLAT record");
-            }
-            ByteReader reader(bytes.subspan(record_offset, stride));
+            ByteReader reader(bytes.subspan(data_base + i * stride, stride));
             for (size_t axis = 0; axis < 3; ++axis) {
                 result.gaussians[output].attribute(axis) =
                     compression == 0

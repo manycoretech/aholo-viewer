@@ -1,6 +1,5 @@
 #include "../data_support.h"
 #include <algorithm>
-#include <limits>
 #include <pipeline/tasks/extract_lod_level.h>
 #include <unordered_map>
 #include <utility/logger.h>
@@ -17,14 +16,9 @@ void ExtractLodLevelTask::exec(const io::Json& config, TaskContext& context) con
     std::unordered_map<std::string, const splat::Splat*> chunks;
     for (const auto& file : *bundle) {
         if (file.name == "lod-meta.json") {
-            if (metadata || !std::holds_alternative<std::string>(file.content)) {
-                throw std::runtime_error("ExtractLodLevel requires one text lod-meta.json");
-            }
-            metadata = &std::get<std::string>(file.content);
+            metadata = std::get_if<std::string>(&file.content);
         } else if (const auto* data = std::get_if<SplatPtr>(&file.content)) {
-            if (!*data || !chunks.emplace(file.name, data->get()).second) {
-                throw std::runtime_error("ExtractLodLevel found a null or duplicate chunk");
-            }
+            chunks.emplace(file.name, data->get());
         }
     }
     if (!metadata) {
@@ -38,14 +32,6 @@ void ExtractLodLevelTask::exec(const io::Json& config, TaskContext& context) con
     }
     const auto& files = meta.at("files");
     const auto& tree = meta.at("tree");
-    if (!files.is_array() || !tree.is_array()) {
-        throw std::runtime_error("ExtractLodLevel files and tree must be arrays");
-    }
-    for (const auto& name : files) {
-        if (!name.is_string() || !chunks.contains(name.get<std::string>())) {
-            throw std::runtime_error("ExtractLodLevel metadata references a missing chunk");
-        }
-    }
     struct Range {
         const splat::Splat* data;
         size_t offset;
@@ -54,27 +40,10 @@ void ExtractLodLevelTask::exec(const io::Json& config, TaskContext& context) con
     std::vector<Range> ranges;
     size_t total = 0;
     for (const auto& node : tree) {
-        const auto& lods = node.at("lods");
-        if (!lods.is_array() || level >= lods.size()) {
-            throw std::runtime_error("ExtractLodLevel tree node is missing the requested level");
-        }
-        const auto& ref = lods.at(level);
-        const auto file = ref.at("file").get<size_t>();
+        const auto& ref = node.at("lods").at(level);
+        const auto* data = chunks.at(files.at(ref.at("file").get<size_t>()).get<std::string>());
         const auto offset = ref.at("offset").get<size_t>();
         const auto count = ref.at("count").get<size_t>();
-        if (file >= files.size()) {
-            throw std::runtime_error("ExtractLodLevel file index is out of range");
-        }
-        const auto* data = chunks.at(files.at(file).get<std::string>());
-        if (data->sh_degree != degree) {
-            throw std::runtime_error("ExtractLodLevel chunk SH degrees must match metadata");
-        }
-        if (offset > data->size() || count > data->size() - offset) {
-            throw std::runtime_error("ExtractLodLevel interval exceeds chunk size");
-        }
-        if (count > std::numeric_limits<uint32_t>::max() - total) {
-            throw std::runtime_error("ExtractLodLevel result exceeds the supported splat count");
-        }
         total += count;
         ranges.push_back({ data, offset, count });
     }

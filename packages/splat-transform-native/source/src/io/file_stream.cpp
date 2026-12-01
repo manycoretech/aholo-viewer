@@ -34,14 +34,13 @@ auto blocking_file_operation(F&& operation) {
 }
 } // namespace
 struct FileStream::Impl {
-    Access access;
     size_t length = 0, offset = 0;
     std::fstream fallback;
 #if defined(BOOST_ASIO_HAS_FILE)
     std::unique_ptr<boost::asio::io_context> context;
     std::unique_ptr<boost::asio::random_access_file> native;
 #endif
-    Impl(const std::filesystem::path& path, Access mode, Backend backend) : access(mode) {
+    Impl(const std::filesystem::path& path, Access mode, Backend backend) {
 #if defined(BOOST_ASIO_HAS_FILE)
         if (backend == Backend::Automatic) {
             try {
@@ -76,11 +75,9 @@ struct FileStream::Impl {
                                              boost::asio::file_base::truncate
                 );
 #endif
-                const auto size = this->native->size();
-                if (size > std::numeric_limits<size_t>::max()) {
-                    throw std::runtime_error("Invalid input length");
+                if (mode == Access::Read) {
+                    this->length = static_cast<size_t>(this->native->size());
                 }
-                this->length = static_cast<size_t>(size);
                 return;
             } catch (const boost::system::system_error&) {
                 // io_uring may be disabled by the kernel or sandbox even when
@@ -97,11 +94,7 @@ struct FileStream::Impl {
             throw std::runtime_error("Cannot open input/output file: " + path.string());
         }
         if (mode == Access::Read) {
-            const auto size = std::filesystem::file_size(path);
-            if (size > std::numeric_limits<size_t>::max()) {
-                throw std::runtime_error("Invalid input length");
-            }
-            this->length = static_cast<size_t>(size);
+            this->length = static_cast<size_t>(std::filesystem::file_size(path));
         }
     }
 };
@@ -117,9 +110,6 @@ bool FileStream::uses_native_backend() const noexcept {
 #endif
 }
 size_t FileStream::read(std::span<std::byte> target) {
-    if (this->impl_->access != Access::Read) {
-        throw std::runtime_error("File is not readable");
-    }
     if (target.empty() || this->impl_->offset == this->impl_->length) {
         return 0;
     }
@@ -151,9 +141,6 @@ size_t FileStream::read(std::span<std::byte> target) {
     return count;
 }
 void FileStream::write(std::span<const std::byte> bytes) {
-    if (this->impl_->access != Access::Write) {
-        throw std::runtime_error("File is not writable");
-    }
     if (bytes.empty()) {
         return;
     }
@@ -178,9 +165,6 @@ void FileStream::write(std::span<const std::byte> bytes) {
     this->impl_->length = std::max(this->impl_->length, this->impl_->offset);
 }
 void FileStream::seek(size_t offset) {
-    if (this->impl_->access != Access::Write) {
-        throw std::runtime_error("File is not writable");
-    }
 #if defined(BOOST_ASIO_HAS_FILE)
     if (!this->impl_->native)
 #endif

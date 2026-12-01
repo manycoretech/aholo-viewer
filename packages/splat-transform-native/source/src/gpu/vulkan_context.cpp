@@ -108,10 +108,6 @@ Device::Device(uint32_t index) : instance_(create_instance(this->context_)) {
     if (!timeline.timelineSemaphore) {
         throw std::runtime_error("Selected Vulkan device does not support the timelineSemaphore feature");
     }
-    const auto timeline_properties =
-        this->physical_.getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceTimelineSemaphoreProperties>();
-    this->timeline_max_difference_ =
-        timeline_properties.get<vk::PhysicalDeviceTimelineSemaphoreProperties>().maxTimelineSemaphoreValueDifference;
     vk::DeviceCreateInfo info;
     info.setQueueCreateInfos(queue_info).setPEnabledExtensionNames(extensions).setPNext(&timeline);
     this->device_ = this->physical_.createDevice(info);
@@ -198,12 +194,7 @@ Buffer::Buffer(VmaAllocator allocator, size_t size, BufferMemory memory, bool wi
     }
 }
 Buffer::~Buffer() { vmaDestroyBuffer(this->allocator_, this->buffer_, this->allocation_); }
-std::byte* Buffer::mapped_data() {
-    if (!this->info_.pMappedData) {
-        throw std::runtime_error("Vulkan buffer is not mapped");
-    }
-    return static_cast<std::byte*>(this->info_.pMappedData);
-}
+std::byte* Buffer::mapped_data() { return static_cast<std::byte*>(this->info_.pMappedData); }
 void Buffer::flush() {
     if (vmaFlushAllocation(this->allocator_, this->allocation_, 0, VK_WHOLE_SIZE) != VK_SUCCESS) {
         throw std::runtime_error("Vulkan upload flush failed");
@@ -219,14 +210,8 @@ std::unique_ptr<detail::BackendBuffer> Device::create_buffer(size_t size, Buffer
 }
 std::unique_ptr<detail::BackendPipeline> Device::create_pipeline(const ComputeShader& description) try {
     const auto code = description.code.bytes;
-    if (code.size() < 20 || code.size() % 4) {
-        throw std::runtime_error("Invalid SPIR-V size for " + description.name);
-    }
     std::vector<uint32_t> words(code.size() / 4);
     std::memcpy(words.data(), code.data(), code.size());
-    if (words.front() != 0x07230203) {
-        throw std::runtime_error("Invalid SPIR-V magic for " + description.name);
-    }
     auto pipeline = std::make_unique<Pipeline>();
     std::vector<vk::DescriptorSetLayoutBinding> bindings;
     for (uint32_t i = 0; i < description.bindings.size(); ++i) {
@@ -398,13 +383,8 @@ class Queue final : public detail::BackendQueue {
 public:
     explicit Queue(Device& device) : context_(device) {}
     void submit(detail::BackendCommands& commands, detail::BackendFence& fence, uint64_t value) override {
-        auto& timeline = static_cast<Fence&>(fence);
-        const auto completed = timeline.completed_value();
-        if (value <= completed || value - completed > this->context_.timeline_max_difference_) {
-            throw std::runtime_error("Vulkan fence signal value exceeds the timeline semaphore value range");
-        }
         const auto command = static_cast<Commands&>(commands).handle();
-        const auto semaphore = timeline.handle();
+        const auto semaphore = static_cast<Fence&>(fence).handle();
         vk::TimelineSemaphoreSubmitInfo values;
         values.setSignalSemaphoreValues(value);
         vk::SubmitInfo submit;

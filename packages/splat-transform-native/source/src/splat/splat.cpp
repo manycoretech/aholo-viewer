@@ -166,8 +166,9 @@ Splat::Splat(size_t count, uint32_t degree) : sh_degree(degree) {
         throw std::runtime_error("Unsupported splat size or SH degree");
     }
     this->gaussians.resize(count);
+    const size_t sh_size = this->sh_count() + 3;
     for (auto& gaussian : this->gaussians) {
-        gaussian.sh = ShCoefficients(this->sh_count() + 3);
+        gaussian.sh = ShCoefficients(sh_size);
     }
 }
 
@@ -233,11 +234,12 @@ Splat combine(std::vector<Splat>&& source, bool minimum_sh) {
     Splat output;
     output.sh_degree = source.empty() ? 0 : degree;
     output.gaussians.reserve(count);
+    const size_t sh_size = output.sh_count() + 3;
     for (auto& part : source) {
         output.block_offsets.push_back(output.size());
         output.block_counts.push_back(part.size());
         for (auto& gaussian : part.gaussians) {
-            gaussian.sh.resize(output.sh_count() + 3);
+            gaussian.sh.resize(sh_size);
             output.gaussians.push_back(std::move(gaussian));
         }
         std::vector<Gaussian>().swap(part.gaussians);

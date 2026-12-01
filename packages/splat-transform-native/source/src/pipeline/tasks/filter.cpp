@@ -19,28 +19,14 @@ enum class FilterMode {
 constexpr std::array<std::string_view, 4> names { "box", "sphere", "cluster", "floaters" };
 
 FilterMode filter_mode(const Json& config) {
-    const auto& value = config.at("mode");
-    if (value.is_string()) {
-        const auto name = utility::lower(value.get<std::string>());
-        const auto found = std::ranges::find(names, name);
-        if (found != names.end()) {
-            return static_cast<FilterMode>(found - names.begin());
-        }
-    } else if (value.is_number()) {
-        const auto index = value.get<size_t>();
-        if (index < names.size()) {
-            return static_cast<FilterMode>(index);
-        }
-    }
-    throw std::runtime_error("Filter mode must be box, sphere, cluster, floaters, or 0 through 3");
+    return parse_enum<FilterMode>(
+        config.at("mode"), names, "Filter mode must be box, sphere, cluster, floaters, or 0 through 3"
+    );
 }
 const Json& options(const Json& config, FilterMode p) {
     static const Json empty = Json::object();
     auto found = config.find(names[static_cast<size_t>(p)]);
-    if (found == config.end() || found->is_null()) {
-        return empty;
-    }
-    if (!found->is_object()) {
+    if (found == config.end() || !found->is_object()) {
         return empty;
     }
     return *found;

@@ -55,9 +55,6 @@ void dispatch(
 } // namespace
 
 EmeansWorkspace EmeansWorkspace::plan(size_t rows, size_t columns, size_t capacity, size_t max_chunk_rows, ClusterLimits limits) {
-    if (!rows || !max_chunk_rows || !columns || columns > splat::SH_COUNTS.back() || !capacity || capacity > 262144) {
-        throw std::invalid_argument("Invalid e-means GPU workspace dimensions");
-    }
     const size_t stride = (columns + 3) / 4 * 4;
     const size_t row_bytes = (stride + 1) * sizeof(float);
     const size_t chunk_rows = std::min({ rows, max_chunk_rows, limits.storage_buffer_bytes / row_bytes, limits.workgroups * 128 });
@@ -105,9 +102,6 @@ EmeansWorkspace EmeansWorkspace::for_device(FeatureView points, size_t capacity,
 }
 
 void EmeansDispatchSize::reset(uint32_t entries, size_t stride, size_t chunk_rows) {
-    if (!entries || !stride || !chunk_rows) {
-        throw std::invalid_argument("Invalid e-means dispatch dimensions");
-    }
     // Start conservatively before throughput is known; once calibrated, scale up to four chunks by measured duration.
     constexpr uint64_t COLD_SH_TERMS = uint64_t { 1 } << 34;
     constexpr double TARGET_MS = 48.0;
@@ -133,9 +127,6 @@ void EmeansDispatchSize::observe(
     using namespace std::chrono_literals;
     constexpr auto GROW_BELOW = 36ms, SHRINK_AT = 250ms, URGENT_AT = 1000ms;
     constexpr double TARGET_MS = 48.0;
-    if (!submitted_rows || !this->terms_per_row_) {
-        return;
-    }
     const uint32_t used = (std::max(GROUP_ROWS, submitted_rows) + GROUP_ROWS - 1) / GROUP_ROWS * GROUP_ROWS;
     if (blocked >= URGENT_AT) {
         this->rows_ = std::min(this->rows_, std::max(GROUP_ROWS, used / 4 / GROUP_ROWS * GROUP_ROWS));
@@ -251,9 +242,6 @@ struct EmeansGpu::Impl {
     )
         : order(permutation), columns(points.dimensions()), stride(work.stride), capacity(work.capacity),
           chunk_rows(work.chunk_rows) {
-        if (this->order.size() != points.rows() || weights.size() != this->order.size()) {
-            throw std::invalid_argument("Invalid e-means GPU input");
-        }
         const size_t row_bytes = (this->stride + 1) * sizeof(float);
         auto storage = [&](size_t bytes) { return this->device.create_buffer(bytes, Device, true); };
         this->centers = storage(work.center_bytes);
@@ -327,26 +315,19 @@ struct EmeansGpu::Impl {
                 }
                 first += chunk.rows;
             }
-            if (this->pending.value) {
-                this->wait(this->pending);
-                this->pending = {};
-            }
+            this->wait(this->pending);
+            this->pending = {};
         } catch (...) {
-            try {
-                this->queue.wait_cpu();
-            } catch (...) {
-            }
+            drain_quietly(this->queue);
             this->pending = {};
             throw;
         }
     }
 
     ~Impl() {
-        if (this->pending.value) {
-            try {
-                this->wait(this->pending);
-            } catch (...) {
-            }
+        try {
+            this->wait(this->pending);
+        } catch (...) {
         }
     }
 
@@ -379,10 +360,7 @@ struct EmeansGpu::Impl {
                 );
             }
             // Drain borrowed resources if possible, preserving the original fence error after device loss.
-            try {
-                this->queue.wait_cpu();
-            } catch (...) {
-            }
+            drain_quietly(this->queue);
             throw;
         }
     }
@@ -435,10 +413,6 @@ struct EmeansGpu::Impl {
     }
 
     void begin(const Centers& seeds) {
-        if (this->active || seeds.cols() != static_cast<Eigen::Index>(this->columns) || seeds.rows() <= 0 ||
-            static_cast<size_t>(seeds.rows()) > this->capacity) {
-            throw std::invalid_argument("Invalid e-means seeds");
-        }
         this->active = static_cast<uint32_t>(seeds.rows());
         this->dispatch_size.reset(this->active, this->stride, this->chunk_rows);
         auto* packed = reinterpret_cast<float*>(this->upload.mapped_data());
@@ -459,9 +433,7 @@ struct EmeansGpu::Impl {
             this->submit(false);
         }
         while (count) {
-            const uint32_t budget = this->dispatch_size.rows();
-            const uint32_t room = budget > this->charged_rows ? budget - this->charged_rows : budget;
-            const uint32_t rows = std::min(count, room);
+            const uint32_t rows = std::min(count, this->dispatch_size.rows() - this->charged_rows);
             dispatch_cluster(this->commands, this->assignment, chunk.assignment, rows, this->active, offset, offset);
             this->recorded_rows += rows;
             this->charged_rows += (rows + 127) / 128 * 128;
@@ -474,10 +446,6 @@ struct EmeansGpu::Impl {
     }
 
     void batch(size_t first, size_t count, float alpha, bool last) {
-        if (!this->active || first >= this->order.size() || !count || count > this->order.size() ||
-            !(alpha > 0 && alpha <= 1)) {
-            throw std::invalid_argument("Invalid e-means batch");
-        }
         this->commands.fill(this->sums, 0, this->active * (this->stride + 1) * sizeof(float));
         const auto groups_y = 1 + (this->active - 1) / this->device.limits().workgroup_count[0];
         const auto groups_x = 1 + (this->active - 1) / groups_y;
@@ -514,9 +482,6 @@ struct EmeansGpu::Impl {
     }
 
     void read_usage(std::span<float> usage) {
-        if (!this->active || usage.size() != this->active) {
-            throw std::invalid_argument("Invalid e-means usage size");
-        }
         this->commands.copy(this->state, this->readback, usage.size_bytes(), usage.size_bytes());
         this->sync();
         this->readback.read_into(std::as_writable_bytes(usage));
@@ -525,9 +490,6 @@ struct EmeansGpu::Impl {
     void split(std::span<const Split> splits) {
         if (splits.empty()) {
             return;
-        }
-        if (splits.size() > this->active / 2) {
-            throw std::invalid_argument("Invalid e-means split count");
         }
         this->upload.upload(std::as_bytes(splits));
         this->commands.copy(this->upload, this->pairs, splits.size_bytes());
@@ -539,9 +501,6 @@ struct EmeansGpu::Impl {
     }
 
     Clustering finish() {
-        if (!this->active) {
-            throw std::logic_error("Missing e-means training pass");
-        }
         this->update_centers(Finish, 0);
         std::vector<float> packed(this->active * this->stride);
         auto center_bytes = std::as_writable_bytes(std::span(packed));
@@ -560,7 +519,7 @@ struct EmeansGpu::Impl {
                 window_rows += chunk.rows;
             }
             this->sync();
-            if (!point_offset && !center_bytes.empty()) {
+            if (!center_bytes.empty()) {
                 this->readback.read_into(center_bytes);
                 for (size_t entry = 0; entry < this->active; ++entry) {
                     std::copy_n(packed.data() + entry * this->stride, this->columns, result.centroids.row(entry).data());

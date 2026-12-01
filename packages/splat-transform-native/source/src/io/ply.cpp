@@ -57,6 +57,11 @@ T read_scalar(Reader& reader, const std::string& type, bool little) {
 }
 const std::array<std::string, 14> FIELDS { "x", "y", "z", "scale_0", "scale_1", "scale_2", "rot_1", "rot_2", "rot_3",
     "rot_0", "f_dc_0", "f_dc_1", "f_dc_2", "opacity" };
+constexpr std::array<std::string_view, 18> CHUNK_FIELDS { "min_x", "max_x", "min_y", "max_y", "min_z", "max_z",
+    "min_scale_x", "max_scale_x", "min_scale_y", "max_scale_y", "min_scale_z", "max_scale_z", "min_r", "max_r", "min_g",
+    "max_g", "min_b", "max_b" };
+constexpr std::array<std::string_view, 4> PACKED_FIELDS { "packed_position", "packed_rotation", "packed_scale",
+    "packed_color" };
 // Resolve the common native-endian float layout once, then decode directly
 // into canonical Gaussians without per-value type/name/attribute dispatch.
 template<typename Reader>
@@ -64,7 +69,7 @@ void read_float_vertices(
     const Element& element, std::span<const int32_t> bindings, Reader& reader, splat::Splat& result, size_t batch_bytes
 ) {
     const size_t stride = element.properties.size() * sizeof(float);
-    if (element.count > result.size() || !stride || element.count > reader.remaining() / stride) {
+    if (element.count > reader.remaining() / stride) {
         throw std::runtime_error("Truncated PLY vertex data or element count mismatch");
     }
     constexpr size_t MISSING = std::numeric_limits<size_t>::max();
@@ -124,8 +129,16 @@ void read_float_vertices(
         first += count;
     }
 }
-bool next_line(std::istream& stream, std::string& line) {
-    return static_cast<bool>(std::getline(stream, line)) && !stream.eof();
+bool next_line(ByteReader& stream, std::string& line) {
+    const auto remaining = stream.remaining_bytes();
+    const auto newline = std::ranges::find(remaining, std::byte { '\n' });
+    if (newline == remaining.end()) {
+        return false;
+    }
+    const size_t length = static_cast<size_t>(newline - remaining.begin());
+    line.assign(reinterpret_cast<const char*>(remaining.data()), length);
+    stream.take(length + 1);
+    return true;
 }
 bool next_line(StreamReader& stream, std::string& line) {
     line.clear();
@@ -205,20 +218,43 @@ splat::Splat read_ply(const Header& header, Reader& reader, uint32_t max_sh_degr
         throw std::runtime_error("Unsupported PLY ShCoefficients coefficient count");
     }
     splat::Splat result(count, std::min(max_sh_degree, static_cast<uint32_t>(degree_it - splat::SH_COUNTS.begin())));
-    std::vector<std::unordered_map<std::string, float>> chunks;
+    std::vector<std::array<float, 18>> chunks;
     for (const auto& element : elements) {
+        if ((element.name == "vertex" || element.name == "sh") && element.count > result.size()) {
+            throw std::runtime_error("PLY element count mismatch");
+        }
         std::vector<int32_t> bindings;
+        bindings.reserve(element.properties.size());
         for (const auto& property : element.properties) {
-            auto found = std::find(FIELDS.begin(), FIELDS.end(), property.name);
-            int32_t column = found == FIELDS.end() ? -1 : static_cast<int32_t>(found - FIELDS.begin());
-            if (property.name.starts_with("f_rest_") && sh_count) {
-                size_t original = std::stoul(property.name.substr(7));
-                column =
-                    static_cast<int32_t>(splat::ShOffset + (original % (sh_count / 3)) * 3 + original / (sh_count / 3));
+            int32_t column = -1;
+            if (element.name == "chunk") {
+                const auto found = std::ranges::find(CHUNK_FIELDS, property.name);
+                column = found == CHUNK_FIELDS.end() ? -1 : static_cast<int32_t>(found - CHUNK_FIELDS.begin());
+            } else if (compressed && element.name == "vertex") {
+                const auto found = std::ranges::find(PACKED_FIELDS, property.name);
+                column = found == PACKED_FIELDS.end() ? -1 : static_cast<int32_t>(found - PACKED_FIELDS.begin());
+            } else {
+                const auto found = std::find(FIELDS.begin(), FIELDS.end(), property.name);
+                column = found == FIELDS.end() ? -1 : static_cast<int32_t>(found - FIELDS.begin());
+                if (property.name.starts_with("f_rest_") && sh_count) {
+                    const size_t original = std::stoul(property.name.substr(7));
+                    column = static_cast<int32_t>(
+                        splat::ShOffset + (original % (sh_count / 3)) * 3 + original / (sh_count / 3)
+                    );
+                }
             }
             bindings.push_back(column);
         }
-        if (!compressed && element.name == "vertex") {
+        if (compressed && element.name == "chunk") {
+            for (int32_t c = 0; c < static_cast<int32_t>(CHUNK_FIELDS.size()); ++c) {
+                if (std::ranges::find(bindings, c) == bindings.end()) {
+                    throw std::runtime_error("Missing PLY chunk property: " + std::string(CHUNK_FIELDS[c]));
+                }
+            }
+            chunks.reserve(chunks.size() + element.count);
+        } else if (compressed && element.name == "vertex" && element.count && ((element.count - 1) >> 8) >= chunks.size()) {
+            throw std::runtime_error("PLY chunk index out of range");
+        } else if (!compressed && element.name == "vertex") {
             for (int32_t c = 0; c < 14; ++c) {
                 if (std::find(bindings.begin(), bindings.end(), c) == bindings.end()) {
                     throw std::runtime_error("Missing PLY property: " + FIELDS[c]);
@@ -234,33 +270,23 @@ splat::Splat read_ply(const Header& header, Reader& reader, uint32_t max_sh_degr
         }
         for (size_t i = 0; i < element.count; ++i) {
             std::array<uint32_t, 4> packed {};
-            std::unordered_map<std::string, float> chunk;
+            std::array<float, 18> chunk {};
             for (size_t p = 0; p < element.properties.size(); ++p) {
                 const auto& property = element.properties[p];
+                const int32_t c = bindings[p];
                 if (compressed && element.name == "vertex") {
                     const auto value = read_scalar<uint32_t>(reader, property.type, little);
-                    if (property.name == "packed_position") {
-                        packed[0] = value;
-                    }
-                    if (property.name == "packed_rotation") {
-                        packed[1] = value;
-                    }
-                    if (property.name == "packed_scale") {
-                        packed[2] = value;
-                    }
-                    if (property.name == "packed_color") {
-                        packed[3] = value;
+                    if (c >= 0) {
+                        packed[static_cast<size_t>(c)] = value;
                     }
                     continue;
                 }
                 float value = read_scalar<float>(reader, property.type, little);
-                const int32_t c = bindings[p];
                 if (element.name == "chunk") {
-                    chunk[property.name] = value;
-                } else if ((element.name == "vertex" || element.name == "sh") && c >= 0) {
-                    if (i >= result.size()) {
-                        throw std::runtime_error("PLY element count mismatch");
+                    if (c >= 0) {
+                        chunk[static_cast<size_t>(c)] = value;
                     }
+                } else if ((element.name == "vertex" || element.name == "sh") && c >= 0) {
                     if (compressed) {
                         value = value * 8 / 255 - 4;
                     } else if (c >= splat::ScaleX && c <= splat::ScaleZ) {
@@ -276,23 +302,22 @@ splat::Splat read_ply(const Header& header, Reader& reader, uint32_t max_sh_degr
                 }
             }
             if (element.name == "chunk") {
-                chunks.push_back(std::move(chunk));
+                chunks.push_back(chunk);
             } else if (compressed && element.name == "vertex") {
-                const auto& limits = chunks.at(i >> 8);
-                const std::array<std::string, 3> xyz { "x", "y", "z" }, rgb { "r", "g", "b" };
+                const auto& limits = chunks[i >> 8];
+                const auto mix = [&](size_t field, float t) {
+                    return limits[field] + t * (limits[field + 1] - limits[field]);
+                };
                 for (size_t axis = 0; axis < 3; ++axis) {
                     const uint32_t shift = axis == 0 ? 21 : axis == 1 ? 11
                                                                       : 0;
                     const uint32_t mask = axis == 1 ? 1023 : 2047;
-                    auto mix = [&](const std::string& field, float t) {
-                        return limits.at("min_" + field) + t * (limits.at("max_" + field) - limits.at("min_" + field));
-                    };
                     result.gaussians[i].attribute(splat::X + axis) =
-                        mix(xyz[axis], static_cast<float>((packed[0] >> shift) & mask) / mask);
+                        mix(axis * 2, static_cast<float>((packed[0] >> shift) & mask) / mask);
                     result.gaussians[i].attribute(splat::ScaleX + axis) =
-                        std::exp(mix("scale_" + xyz[axis], static_cast<float>((packed[2] >> shift) & mask) / mask));
+                        std::exp(mix(6 + axis * 2, static_cast<float>((packed[2] >> shift) & mask) / mask));
                     result.gaussians[i].attribute(splat::Red + axis) =
-                        mix(rgb[axis], static_cast<float>((packed[3] >> (24 - 8 * axis)) & 255) / 255);
+                        mix(12 + axis * 2, static_cast<float>((packed[3] >> (24 - 8 * axis)) & 255) / 255);
                 }
                 const float a = (static_cast<float>((packed[1] >> 20) & 1023) / 1023 - 0.5f) * std::sqrt(2.0f);
                 const float b = (static_cast<float>((packed[1] >> 10) & 1023) / 1023 - 0.5f) * std::sqrt(2.0f);
@@ -316,20 +341,8 @@ splat::Splat read_ply(const Header& header, Reader& reader, uint32_t max_sh_degr
 }
 } // namespace
 splat::Splat PlyFile::read(const FileInput& source) const {
-    const auto bytes = source.bytes;
-    std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-    auto header_end = text.find("end_header\n");
-    size_t terminator = 11;
-    if (header_end == std::string_view::npos) {
-        header_end = text.find("end_header\r\n");
-        terminator = 12;
-    }
-    if (header_end == std::string_view::npos) {
-        throw std::runtime_error("Missing PLY header terminator");
-    }
-    std::istringstream stream(std::string(text.substr(0, header_end + terminator)));
-    const auto header = read_header(stream);
-    ByteReader reader(bytes.subspan(header_end + terminator));
+    ByteReader reader(source.bytes);
+    const auto header = read_header(reader);
     return read_ply(header, reader, source.max_sh_degree, std::numeric_limits<size_t>::max());
 }
 splat::Splat PlyFile::read(const std::filesystem::path& path, uint32_t max_sh_degree) const {

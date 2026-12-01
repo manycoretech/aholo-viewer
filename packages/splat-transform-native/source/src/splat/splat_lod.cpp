@@ -117,15 +117,14 @@ static void build_cache(const splat::Splat& splat, std::vector<GaussianCache>& c
         auto t = rotation.transpose();
         Eigen::Vector3d scale = gaussian.scale.cast<double>();
         Eigen::Vector3d v = scale.cwiseMax(1e-12f).cwiseSquare() + vector_eps;
-        Eigen::Vector3d safe_v = v.cwiseMax(1e-30);
 
         caches.push_back(
             GaussianCache { .rotation = rotation,
                 .rotation_transpose = t,
                 .sigma = sigma_from_rotation_variances(rotation, v),
                 .variances = v,
-                .inv_diag = vector_one.array() / safe_v.array(),
-                .log_det = safe_v.array().log().sum(),
+                .inv_diag = vector_one.array() / v.array(),
+                .log_det = v.array().log().sum(),
                 .mass = TWO_PI_POW_1_5 * gaussian.opacity * scale.prod() + 1e-12 }
         );
     }
@@ -189,9 +188,7 @@ static double compute_edge_cost(
     auto& cache_j = caches[j];
     auto wi = cache_i.mass;
     auto wj = cache_j.mass;
-    auto w = wi + wj;
-    auto w_safe = w > 0 ? w : 1;
-    auto pi = wi / w_safe;
+    auto pi = wi / (wi + wj);
     pi = std::max(1e-12, std::min(1.0 - 1e-12, pi));
     auto pj = 1 - pi;
     auto log_pi = std::log(pi);
@@ -222,8 +219,8 @@ static double compute_edge_cost(
     auto ep_neg_log_q = 0.5 * (3.0 * LOG_2PI + log_det_m + 3.0);
 
     // Sample from each component separately with same z-vectors
-    Eigen::Vector3d std_i = cache_i.variances.cwiseMax(0).cwiseSqrt();
-    Eigen::Vector3d std_j = cache_j.variances.cwiseMax(0).cwiseSqrt();
+    Eigen::Vector3d std_i = cache_i.variances.cwiseSqrt();
+    Eigen::Vector3d std_j = cache_j.variances.cwiseSqrt();
 
     auto sum_log_p_on_i = 0.0;
     auto sum_log_p_on_j = 0.0;
@@ -290,7 +287,7 @@ Splat reduce_gaussians(size_t id, const Splat& input, size_t target_count, float
         return g.validate(OPACITY_PRUNE_THRESHOLD);
     });
 
-    while (current.gaussians.size() > target_count && current.gaussians.size() > 0 && step < max_step) {
+    while (current.gaussians.size() > target_count && step < max_step) {
         GaussianCloud cloud(current);
         KDTree tree(
             3, cloud,
@@ -303,8 +300,6 @@ Splat reduce_gaussians(size_t id, const Splat& input, size_t target_count, float
             std::min<uint32_t>(std::max<uint32_t>(1, knn_k), std::max<uint32_t>(1, current.gaussians.size() - 1));
         size_t query_count = static_cast<size_t>(std::min<size_t>(current.gaussians.size(), k_eff + 1));
         auto max_pairs = current.gaussians.size() - target_count;
-
-        assert(max_pairs > 0);
 
         Splat generated;
         generated.sh_degree = input.sh_degree;

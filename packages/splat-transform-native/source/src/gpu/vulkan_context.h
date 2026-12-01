@@ -55,7 +55,6 @@ private:
     vk::PhysicalDeviceLimits limits_;
     uint32_t family_ = 0;
     size_t storage_limit_ = 0;
-    uint64_t timeline_max_difference_ = 0;
     bool memory_budget_ = false;
 };
 } // namespace splat_transform::gpu::vulkan

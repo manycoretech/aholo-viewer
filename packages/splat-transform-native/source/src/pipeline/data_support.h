@@ -1,9 +1,31 @@
 #pragma once
 #include <Eigen/Core>
+#include <algorithm>
+#include <array>
+#include <cstdint>
 #include <pipeline/context.h>
+#include <stdexcept>
+#include <string_view>
+#include <utility/string.h>
 
 namespace splat_transform::pipeline {
 Eigen::Vector3f read_vector3(const io::Json& value);
 const splat::Splat& plain_splat(const Resource& resource);
 void single_block(splat::Splat& data);
+
+template<typename Enum, size_t Count>
+Enum parse_enum(const io::Json& value, const std::array<std::string_view, Count>& names, const char* message) {
+    if (value.is_string()) {
+        const auto found = std::ranges::find(names, utility::lower(value.get<std::string>()));
+        if (found != names.end()) {
+            return static_cast<Enum>(found - names.begin());
+        }
+    } else if (value.is_number_integer()) {
+        const auto index = value.get<int64_t>();
+        if (index >= 0 && static_cast<size_t>(index) < names.size()) {
+            return static_cast<Enum>(index);
+        }
+    }
+    throw std::runtime_error(message);
+}
 } // namespace splat_transform::pipeline

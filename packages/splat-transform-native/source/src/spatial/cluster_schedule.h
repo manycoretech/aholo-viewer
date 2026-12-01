@@ -29,9 +29,6 @@ inline size_t lloyd_submission_rows(size_t current, size_t sample_rows, double s
 inline ClusterSchedule cluster_schedule(
     size_t rows, size_t centroids, size_t stride, ClusterLimits limits, size_t max_batch_rows = 0
 ) {
-    if (!rows || !centroids || !stride) {
-        throw std::runtime_error("Invalid GPU clustering dimensions");
-    }
     const size_t fixed = centroids * (stride + 1) * sizeof(float);
     if (limits.memory_bytes <= fixed + 128 * (stride + 1) * sizeof(float)) {
         throw std::runtime_error("Insufficient GPU memory budget for clustering centroids and one batch");

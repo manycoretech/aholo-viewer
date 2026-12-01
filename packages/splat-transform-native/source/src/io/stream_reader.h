@@ -20,7 +20,7 @@ public:
     void skip(size_t count);
     void require_end();
     template<typename T>
-    T read(bool little = true) { return ByteReader(this->take(sizeof(T))).read<T>(little); }
+    T read(bool little = true) { return decode_scalar<T>(this->take(sizeof(T)).data(), little); }
 
 private:
     void fill(size_t minimum);

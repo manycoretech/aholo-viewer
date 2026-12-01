@@ -2,7 +2,6 @@
 #include <cmath>
 #include <cstdint>
 #include <splat/splat.h>
-#include <stdexcept>
 #include <unsupported/Eigen/KroneckerProduct>
 
 // ShCoefficients rotation factors ported from the existing implementation.
@@ -104,20 +103,6 @@ public:
     void apply(splat::ShCoefficients& sh) const {
         const size_t count = sh.size() > 3 ? (sh.size() - 3) / 3 : 0;
         if (count == 0) {
-            return;
-        }
-        if (count != 3 && count != 8 && count != 15 && count != 24) {
-            throw std::runtime_error("Unsupported SH coefficient count");
-        }
-        if (!Eigen::Map<const Eigen::VectorXf>(sh.data() + 3, count * 3).allFinite()) {
-            // The former dense product also propagated 0 * NaN/Inf across bands.
-            Eigen::Matrix<float, 24, 24> factors = Eigen::Matrix<float, 24, 24>::Zero();
-            factors.topLeftCorner<3, 3>() = this->sh1_;
-            factors.block<5, 5>(3, 3) = this->sh2_;
-            factors.block<7, 7>(8, 8) = this->sh3_;
-            factors.bottomRightCorner<9, 9>() = this->sh4_;
-            Eigen::Map<Eigen::Matrix<float, Eigen::Dynamic, 3, Eigen::RowMajor>> coefficients(sh.data() + 3, count, 3);
-            coefficients = (factors.topLeftCorner(count, count) * coefficients).eval();
             return;
         }
         rotate_band<3>(sh, 1, this->sh1_);

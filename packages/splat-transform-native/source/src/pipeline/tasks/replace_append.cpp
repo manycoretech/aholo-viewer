@@ -1,5 +1,4 @@
 #include "../data_support.h"
-#include <limits>
 #include <pipeline/tasks/replace_append.h>
 #include <utility/logger.h>
 
@@ -17,9 +16,6 @@ void ReplaceAppendTask::exec(const io::Json& config, TaskContext& context) const
     }
     const auto appended = patch.size() - indices.size();
     const auto source_count = source.size();
-    if (appended > std::numeric_limits<uint32_t>::max() - source_count) {
-        throw std::runtime_error("ReplaceAppend result exceeds the supported splat count");
-    }
     auto result = std::make_shared<splat::Splat>();
     result->sh_degree = source.sh_degree;
     result->gaussians.reserve(source_count + appended);

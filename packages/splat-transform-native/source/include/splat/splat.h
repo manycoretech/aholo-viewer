@@ -121,8 +121,8 @@ struct Splat {
     Splat() = default;
     Splat(size_t count, uint32_t sh_degree);
     size_t size() const noexcept { return this->gaussians.size(); }
-    size_t sh_count() const { return SH_COUNTS.at(this->sh_degree); }
-    size_t attribute_count() const { return ShOffset + this->sh_count(); }
+    size_t sh_count() const noexcept { return SH_COUNTS[this->sh_degree]; }
+    size_t attribute_count() const noexcept { return ShOffset + this->sh_count(); }
     void limit_sh_degree(uint32_t maximum);
     Splat select(std::span<const uint32_t> indices) const&;
     Splat select(std::span<const uint32_t> indices) &&;

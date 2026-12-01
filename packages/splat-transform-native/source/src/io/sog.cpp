@@ -74,53 +74,73 @@ splat::Splat SogFile::read(const FileInput& source) const {
             throw std::runtime_error("Invalid SOG texture dimensions");
         }
     }
-    const auto& means = meta.at("means");
-    const auto& scales = meta.at("scales");
-    const auto& colors = meta.at("sh0");
-    for (size_t i = 0; i < count; ++i) {
-        for (size_t c = 0; c < 3; ++c) {
-            const float min = means.at("mins").at(c).get<float>(), max = means.at("maxs").at(c).get<float>();
-            const uint32_t value = std::to_integer<uint32_t>(images[0].rgba[i * 4 + c]) |
-                                   (std::to_integer<uint32_t>(images[1].rgba[i * 4 + c]) << 8);
-            output.gaussians[i].attribute(c) = codec::signed_exp(min + (max - min) / 65535 * value);
-            const auto scale = std::to_integer<uint8_t>(images[2].rgba[i * 4 + c]);
-            const auto color = std::to_integer<uint8_t>(images[4].rgba[i * 4 + c]);
-            float decoded_scale, decoded_color;
-            if (version == 1) {
-                decoded_scale =
-                    scales.at("mins").at(c).get<float>() +
-                    (scales.at("maxs").at(c).get<float>() - scales.at("mins").at(c).get<float>()) / 255 * scale;
-                decoded_color =
-                    colors.at("mins").at(c).get<float>() +
-                    (colors.at("maxs").at(c).get<float>() - colors.at("mins").at(c).get<float>()) / 255 * color;
-            } else {
-                decoded_scale = scales.at("codebook").at(scale).get<float>();
-                decoded_color = colors.at("codebook").at(color).get<float>();
-            }
-            output.gaussians[i].attribute(splat::ScaleX + c) = std::exp(decoded_scale);
-            output.gaussians[i].attribute(splat::Red + c) = (splat::SH_C0 * decoded_color + 0.5f);
-        }
-        if (version == 3) {
-            output.gaussians[i].rotation = codec::decode_exp_quaternion(std::span(images[3].rgba).subspan(i * 4, 3));
-        } else {
-            output.gaussians[i].rotation = codec::decode_quaternion(std::span(images[3].rgba).subspan(i * 4, 4));
-        }
-        output.gaussians[i].rotation.normalize();
-        const auto alpha = images[4].rgba[i * 4 + 3];
-        float opacity = version == 3 ? codec::decode_sog_opacity(alpha) : std::to_integer<uint8_t>(alpha) / 255.0f;
+    if (count) {
+        const auto& means = meta.at("means");
+        const auto& scales = meta.at("scales");
+        const auto& colors = meta.at("sh0");
+        const auto mean_min = means.at("mins").get<std::array<float, 3>>();
+        const auto mean_max = means.at("maxs").get<std::array<float, 3>>();
+        std::array<float, 3> scale_min {}, scale_max {};
+        std::array<float, 4> color_min {}, color_max {};
+        std::array<float, 256> scale_codebook {}, color_codebook {};
         if (version == 1) {
-            opacity =
-                1 / (1 + std::exp(-(
-                             colors.at("mins").at(3).get<float>() +
-                             (colors.at("maxs").at(3).get<float>() - colors.at("mins").at(3).get<float>()) * opacity
-                         )));
+            scale_min = scales.at("mins").get<std::array<float, 3>>();
+            scale_max = scales.at("maxs").get<std::array<float, 3>>();
+            color_min = colors.at("mins").get<std::array<float, 4>>();
+            color_max = colors.at("maxs").get<std::array<float, 4>>();
+        } else {
+            scale_codebook = scales.at("codebook").get<std::array<float, 256>>();
+            color_codebook = colors.at("codebook").get<std::array<float, 256>>();
         }
-        output.gaussians[i].attribute(splat::Alpha) = opacity;
+        for (size_t i = 0; i < count; ++i) {
+            for (size_t c = 0; c < 3; ++c) {
+                const uint32_t value = std::to_integer<uint32_t>(images[0].rgba[i * 4 + c]) |
+                                       (std::to_integer<uint32_t>(images[1].rgba[i * 4 + c]) << 8);
+                output.gaussians[i].attribute(c) =
+                    codec::signed_exp(mean_min[c] + (mean_max[c] - mean_min[c]) / 65535 * value);
+                const auto scale = std::to_integer<uint8_t>(images[2].rgba[i * 4 + c]);
+                const auto color = std::to_integer<uint8_t>(images[4].rgba[i * 4 + c]);
+                float decoded_scale, decoded_color;
+                if (version == 1) {
+                    decoded_scale = scale_min[c] + (scale_max[c] - scale_min[c]) / 255 * scale;
+                    decoded_color = color_min[c] + (color_max[c] - color_min[c]) / 255 * color;
+                } else {
+                    decoded_scale = scale_codebook[scale];
+                    decoded_color = color_codebook[color];
+                }
+                output.gaussians[i].attribute(splat::ScaleX + c) = std::exp(decoded_scale);
+                output.gaussians[i].attribute(splat::Red + c) = (splat::SH_C0 * decoded_color + 0.5f);
+            }
+            if (version == 3) {
+                output.gaussians[i].rotation =
+                    codec::decode_exp_quaternion(std::span(images[3].rgba).subspan(i * 4, 3));
+            } else {
+                output.gaussians[i].rotation = codec::decode_quaternion(std::span(images[3].rgba).subspan(i * 4, 4));
+            }
+            output.gaussians[i].rotation.normalize();
+            const auto alpha = images[4].rgba[i * 4 + 3];
+            float opacity = version == 3 ? codec::decode_sog_opacity(alpha) : std::to_integer<uint8_t>(alpha) / 255.0f;
+            if (version == 1) {
+                opacity = 1 / (1 + std::exp(-(color_min[3] + (color_max[3] - color_min[3]) * opacity)));
+            }
+            output.gaussians[i].attribute(splat::Alpha) = opacity;
+        }
     }
     if (has_sh) {
         const auto& sh = meta.at("shN");
-        const size_t coefficients = splat::SH_COUNTS.at(degree) / 3;
+        const size_t coefficients = splat::SH_COUNTS[degree] / 3;
+        const size_t retained = output.sh_count() / 3;
         const size_t palette_count = version == 1 ? images[5].rgba.size() / (15 * 4) : sh.at("count").get<size_t>();
+        float sh_min = 0, sh_scale = 0;
+        std::array<float, 256> sh_codebook {};
+        if (count && retained) {
+            if (version == 1) {
+                sh_min = sh.at("mins").get<float>();
+                sh_scale = (sh.at("maxs").get<float>() - sh_min) / 255;
+            } else {
+                sh_codebook = sh.at("codebook").get<std::array<float, 256>>();
+            }
+        }
         for (size_t i = 0; i < count; ++i) {
             const size_t label = std::to_integer<uint32_t>(images[6].rgba[i * 4]) |
                                  (std::to_integer<uint32_t>(images[6].rgba[i * 4 + 1]) << 8) |
@@ -131,14 +151,11 @@ splat::Splat SogFile::read(const FileInput& source) const {
                 coefficients * 4 > images[5].rgba.size() - offset) {
                 throw std::runtime_error("Invalid SOG label");
             }
-            for (size_t j = 0; j < output.sh_count() / 3; ++j) {
+            for (size_t j = 0; j < retained; ++j) {
                 for (size_t c = 0; c < 3; ++c) {
                     const auto encoded = std::to_integer<uint8_t>(images[5].rgba[offset + j * 4 + c]);
-                    output.gaussians[i].attribute(splat::ShOffset + j * 3 + c) = static_cast<float>(
-                        version == 1 ? sh.at("mins").get<float>() +
-                                           (sh.at("maxs").get<float>() - sh.at("mins").get<float>()) / 255 * encoded
-                                     : sh.at("codebook").at(encoded).get<float>()
-                    );
+                    output.gaussians[i].attribute(splat::ShOffset + j * 3 + c) =
+                        version == 1 ? sh_min + sh_scale * encoded : sh_codebook[encoded];
                 }
             }
         }
@@ -149,7 +166,7 @@ Bytes SogFile::write(const splat::Splat& data, std::span<const uint32_t> indices
     std::byte maximum_opacity {};
     if (this->version_ == 3) {
         for (const auto index : indices) {
-            maximum_opacity = std::max(maximum_opacity, codec::encode_sog_opacity(data.gaussians.at(index).opacity));
+            maximum_opacity = std::max(maximum_opacity, codec::encode_sog_opacity(data.gaussians[index].opacity));
         }
     }
     const auto [width, height] = codec::texture_size(indices.size());

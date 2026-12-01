@@ -29,20 +29,25 @@ splat::Splat Lcc2File::read(const FileInput& source) const {
     }
     const auto& root = meta.at("root");
     const auto& files = root.contains("splatFiles") ? root.at("splatFiles") : root.at("files");
-    std::vector<std::pair<std::string, std::vector<Json>>> selected;
+    struct Selected {
+        std::string name;
+        std::string resolved;
+        std::vector<Json> refs;
+    };
+    std::vector<Selected> selected;
     auto add = [&](const Json& ref) {
         auto name = files.at(ref.at("name").get<size_t>()).get<std::string>();
         if (!root.contains("splatFiles") && !utility::lower(std::as_const(name)).ends_with(extension)) {
             name += extension;
         }
-        const auto resolved = resources.resolve(name);
+        auto resolved = resources.resolve(name);
         auto found = std::find_if(selected.begin(), selected.end(), [&](const auto& value) {
-            return resources.resolve(value.first) == resolved;
+            return value.resolved == resolved;
         });
         if (found == selected.end()) {
-            selected.emplace_back(name, std::vector<Json> { ref });
+            selected.push_back({ std::move(name), std::move(resolved), { ref } });
         } else {
-            found->second.push_back(ref);
+            found->refs.push_back(ref);
         }
     };
     const auto env = root.value("data", Json::object()).value("env", Json());
@@ -65,10 +70,10 @@ splat::Splat Lcc2File::read(const FileInput& source) const {
         add(env);
     }
     std::vector<splat::Splat> parts;
-    for (const auto& [name, refs] : selected) {
+    for (const auto& [name, resolved, refs] : selected) {
         const auto input = resources.read(name);
         auto format = create_file(extension);
-        auto part = format->read({ utf8_path(resources.resolve(name)), input, source.max_sh_degree });
+        auto part = format->read({ utf8_path(resolved), input, source.max_sh_degree });
         std::vector<std::pair<size_t, size_t>> ranges;
         for (const auto& ref : refs) {
             const auto start = ref.value("start", static_cast<int64_t>(0));

@@ -26,9 +26,6 @@ std::vector<uint32_t> VoxelSession::voxelize(
     if (batches.empty()) {
         return {};
     }
-    if (!max_blocks) {
-        throw std::runtime_error("Voxel dispatch must contain at least one block");
-    }
     struct Parameters {
         float resolution;
         float cutoff;
@@ -73,9 +70,6 @@ std::vector<uint32_t> VoxelSession::voxelize(
             static_cast<size_t>(device.limits().workgroup_count[2]) }
     );
     const size_t block_limit = std::min<size_t>(storage / (64 * 4), device.limits().workgroup_count[0]);
-    if (!point_limit || !block_limit) {
-        throw std::runtime_error("GPU limits cannot hold one voxel workgroup");
-    }
     // When only the dispatch/output needs splitting, keep the original input
     // buffers resident instead of duplicating candidates into packed arrays.
     if (gaussians.size_bytes() <= storage && indices.size_bytes() <= storage && batch_limit &&
@@ -94,14 +88,8 @@ std::vector<uint32_t> VoxelSession::voxelize(
     std::vector<uint32_t> local_indices;
     std::vector<VoxelBatch> local_batches;
     const auto pack = [&](const VoxelBatch& batch, size_t begin, size_t count) {
-        if (static_cast<uint64_t>(batch.index_offset) + batch.index_count > indices.size()) {
-            throw std::runtime_error("Voxel batch references unavailable candidate indices");
-        }
         for (size_t i = 0; i < count; ++i) {
             const auto index = indices[static_cast<size_t>(batch.index_offset) + begin + i];
-            if (index >= gaussians.size()) {
-                throw std::runtime_error("Voxel candidate references an unavailable Gaussian");
-            }
             local_indices.push_back(static_cast<uint32_t>(packed.size()));
             packed.push_back(gaussians[index]);
         }
@@ -173,15 +161,10 @@ CandidateBins VoxelSession::candidates(
     std::span<const Gaussian> gaussians, std::array<float, 3> origin, float batch_size,
     std::array<uint32_t, 3> dimensions
 ) {
-    const uint64_t plane = static_cast<uint64_t>(dimensions[0]) * dimensions[1];
-    if ((dimensions[2] && plane > std::numeric_limits<uint32_t>::max() / dimensions[2]) ||
-        gaussians.size() > std::numeric_limits<uint32_t>::max()) {
-        throw std::runtime_error("Voxel candidate grid exceeds 32-bit indexing");
-    }
-    const size_t bin_count = static_cast<size_t>(plane * dimensions[2]);
+    const size_t bin_count = static_cast<size_t>(dimensions[0]) * dimensions[1] * dimensions[2];
     CandidateBins output;
-    output.counts.resize(static_cast<size_t>(bin_count));
-    output.offsets.resize(static_cast<size_t>(bin_count));
+    output.counts.resize(bin_count);
+    output.offsets.resize(bin_count);
     if (gaussians.empty() || !bin_count) {
         return output;
     }
@@ -200,9 +183,6 @@ CandidateBins VoxelSession::candidates(
     const size_t point_limit =
         std::min(device.limits().storage_buffer_bytes / sizeof(Gaussian), device.linear_item_limit(128));
     const size_t index_limit = device.limits().storage_buffer_bytes / sizeof(uint32_t);
-    if (!point_limit || !index_limit) {
-        throw std::runtime_error("GPU limits cannot hold one voxel candidate");
-    }
     bool split_full_input = false;
     if (gaussians.size() <= point_limit && bin_count <= index_limit) {
         // Preserve the one-dispatch path on devices with a large buffer range.
@@ -420,9 +400,6 @@ std::vector<uint32_t> VoxelSession::dilate_blocks(
     std::vector<uint32_t> output(source.size());
     for (size_t i = 0; i < blocks.size(); i += 3) {
         const auto index = blocks[i];
-        if (index >= block_count) {
-            throw std::runtime_error("GPU dilation references an unavailable block");
-        }
         if (!(blocks[i + 1] | blocks[i + 2])) {
             continue;
         }

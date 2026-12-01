@@ -18,12 +18,10 @@ Eigen::Matrix4f matrix(const io::Json& value, bool row_major) {
     if (value.is_null()) {
         return result;
     }
-    if (!value.is_array() || value.size() != 16) {
-        throw std::runtime_error("Transform must contain 16 numbers");
-    }
+    const auto elements = value.get<std::array<float, 16>>();
     for (size_t row = 0; row < 4; ++row) {
         for (size_t column = 0; column < 4; ++column) {
-            result(row, column) = value.at(row_major ? row * 4 + column : column * 4 + row).get<float>();
+            result(row, column) = elements[row_major ? row * 4 + column : column * 4 + row];
         }
     }
     return result;
@@ -51,9 +49,6 @@ std::pair<bool, bool> transform(splat::Splat& data, std::span<const uint32_t> in
     const bool rotate = quaternion.coeffs() != Eigen::Quaternionf::Identity().coeffs();
     const bool resize = scale != Eigen::Vector3f::Ones();
     for (auto index : indices) {
-        if (index >= data.size()) {
-            throw std::runtime_error("Transform splat index out of range");
-        }
         auto& gaussian = data.gaussians[index];
         const Eigen::Vector4f center = matrix * gaussian.mean.homogeneous();
         gaussian.mean = center.head<3>() / center.w();

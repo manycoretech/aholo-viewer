@@ -6,6 +6,9 @@
 - Track measured SH throughput across e-means palette trials to target ~48 ms Vulkan submissions (up to four chunks, two submissions in flight) without a static SH-term cap, avoiding compositor preemption slowdowns while scaling across SOG v2 and v3 palettes.
 - Split projected long Lloyd clustering batches toward ~250 ms with reusable per-slice command recordings, runtime slow-wait backoff, and bounded 16,384-point tile-selection warmups while keeping two submissions in flight.
 - Overlap initial resident point uploads with double-buffered staging, parallelize point packing and SH color-error scoring on the shared CPU pool, reuse per-centroid errors when growing palettes, stream e-means labels through a bounded (up to 16 MiB) host readback buffer, and treat Vulkan resource-creation and memory-map exhaustion as recoverable allocation failures.
+- Hoist SOG codebooks and range metadata, compressed PLY chunk field bindings, LCC scale/SH bounds, and KSPLAT section checks out of per-Gaussian decode loops, scan PLY headers directly from `ByteReader`, and decode scalar reads without nested slice checks, cutting 9.84M-point SOG read time by about 44%.
+- Remove per-Gaussian cross-band NaN propagation and SH count checks in `ShRotation`, dead LOD covariance clamps, and repeated Pass 3 voxel range validation on the CPU backend, reducing `Modify` SH3 rotation time by about 10%.
+- Validate voxel options and grid specs upfront before Vulkan backend initialization, and drop redundant internal checks across Vulkan timeline submissions, GPU workspaces, SOG clustering sessions, file streams, and pipeline tasks.
 
 ## 2.6.0
 

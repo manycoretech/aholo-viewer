@@ -124,7 +124,7 @@ public:
         }
     }
     size_t size() const noexcept { return this->futures_.size(); }
-    T get(size_t index) { return this->pool_.get(this->futures_.at(index)); }
+    T get(size_t index) { return this->pool_.get(this->futures_[index]); }
 
 private:
     ThreadPool& pool_;
@@ -135,9 +135,6 @@ template<typename F, typename... Args, typename ReturnType>
     requires std::invocable<std::decay_t<F>, std::decay_t<Args>...>
 std::future<ReturnType> ThreadPool::submit_task(F&& f, Args&&... args) {
     auto* state = this->state_.get();
-    if (state == nullptr || state->stopped.load(std::memory_order_relaxed)) {
-        throw std::runtime_error("Cannot submit tasks to stopped thread pool");
-    }
     auto task = std::make_shared<std::packaged_task<ReturnType()>>(
         [function = std::forward<F>(f), ... arguments = std::forward<Args>(args)]() mutable -> ReturnType {
             return std::invoke(std::move(function), std::move(arguments)...);

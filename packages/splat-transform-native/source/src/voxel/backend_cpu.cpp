@@ -31,11 +31,22 @@ bool voxel_range(
         // Clamp in floating point before converting extreme coordinates.
         minimum[a] = static_cast<int32_t>(std::max(0.0f, low));
         maximum[a] = static_cast<int32_t>(std::min(static_cast<float>(grid.size[a] - 1), high));
-        if (minimum[a] > maximum[a]) {
-            return false;
-        }
     }
     return true;
+}
+
+void batch_voxel_range(
+    const Gaussian& gaussian, const Eigen::AlignedBox3f& bounds, float resolution, const Eigen::Vector3i& origin,
+    const Eigen::Vector3i& grid_size, Eigen::Vector3i& minimum, Eigen::Vector3i& maximum
+) {
+    const auto& g = gaussian.values;
+    for (int32_t a = 0; a < 3; ++a) {
+        const float low = std::floor((g[a] - g[11 + a] - bounds.min()[a]) / resolution);
+        const float high = std::ceil((g[a] + g[11 + a] - bounds.min()[a]) / resolution);
+        const float upper = static_cast<float>(std::min(grid_size[a], origin[a] + BATCH_VOXELS) - 1);
+        minimum[a] = static_cast<int32_t>(std::max(static_cast<float>(origin[a]), low));
+        maximum[a] = static_cast<int32_t>(std::min(upper, high));
+    }
 }
 
 class CpuBackend final : public Backend {
@@ -46,9 +57,6 @@ public:
         const PreparedData& data, const Eigen::AlignedBox3f& bounds, float resolution, float cutoff
     ) const override {
         auto grid = make_grid(bounds, resolution);
-        if (data.gaussians.size() > std::numeric_limits<uint32_t>::max()) {
-            throw std::runtime_error("CPU voxel Gaussian indices exceed 32 bits");
-        }
         Eigen::Vector3i dimensions;
         for (int32_t a = 0; a < 3; ++a) {
             dimensions[a] = (grid.blocks[a] + BATCH_BLOCKS - 1) / BATCH_BLOCKS;
@@ -84,9 +92,6 @@ public:
             if (counts[i]) {
                 active.push_back(static_cast<uint32_t>(i));
             }
-            if (counts[i] > std::vector<uint32_t>().max_size() - offsets[i]) {
-                throw std::runtime_error("CPU voxel candidate buffer exceeds addressable memory");
-            }
             offsets[i + 1] = offsets[i] + counts[i];
         }
         // One packed index array, shared with all evaluation jobs. No per-worker
@@ -119,13 +124,7 @@ public:
                     const auto& gaussian = data.gaussians[indices[candidate]];
                     const auto& g = gaussian.values;
                     Eigen::Vector3i minimum, maximum;
-                    if (!voxel_range(gaussian, grid, bounds, resolution, minimum, maximum)) {
-                        continue;
-                    }
-                    for (int32_t a = 0; a < 3; ++a) {
-                        minimum[a] = std::max(minimum[a], origin[a]);
-                        maximum[a] = std::min(maximum[a], origin[a] + BATCH_VOXELS - 1);
-                    }
+                    batch_voxel_range(gaussian, bounds, resolution, origin, grid.size, minimum, maximum);
                     const float max_distance = -2 * std::log(ALPHA_THRESHOLD / g[3]);
                     const Eigen::Quaternionf inverse_rotation(g[4], -g[5], -g[6], -g[7]);
                     const Eigen::Vector3f inverse_scale =

@@ -13,7 +13,7 @@ Eigen::Vector3f read_vector3(const io::Json& value) {
 }
 const splat::Splat& plain_splat(const Resource& resource) {
     const auto* pointer = std::get_if<SplatPtr>(&resource);
-    if (!pointer || !*pointer) {
+    if (!pointer) {
         throw std::runtime_error("Task requires a plain splat resource");
     }
     return **pointer;

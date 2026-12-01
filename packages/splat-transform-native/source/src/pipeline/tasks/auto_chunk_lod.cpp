@@ -18,10 +18,7 @@ std::vector<SingleFile> chunk_lod(splat::Splat source, const Json& config) {
     );
     const auto levels = config.value("levels", defaults);
     const auto type = config.at("type").get<std::string>();
-    const auto max_count = number(config, "maxChunkCounts", 400000);
-    if (max_count < 1) {
-        throw std::runtime_error("maxChunkCounts must be positive");
-    }
+    const auto max_count = max_chunk_count(config);
     const auto source_count = source.size();
     const auto source_degree = source.sh_degree;
     const auto forward = splat::dense_bounds(source, 0.8f);
@@ -34,7 +31,8 @@ std::vector<SingleFile> chunk_lod(splat::Splat source, const Json& config) {
         parameters.push_back({ level.at("precision").get<float>(), level.value("scaleBoost", 1.0f) });
     }
     auto blocked = splat::lod::generate_blocked_lod(
-        std::move(source), parameters, source_count ? std::min(1.0f, max_count / source_count) : 1, split_normal(config)
+        std::move(source), parameters, source_count ? std::min(1.0f, static_cast<float>(max_count) / source_count) : 1,
+        split_normal(config)
     );
     elapsed.finish();
     struct Layout {

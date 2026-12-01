@@ -19,7 +19,7 @@ namespace {
 void read_attribute(
     StreamReader& input, splat::Splat& result, uint32_t degree, uint32_t version, uint32_t fractional_bits, size_t field
 ) {
-    const size_t sh_count = splat::SH_COUNTS.at(degree);
+    const size_t sh_count = splat::SH_COUNTS[degree];
     const std::array<size_t, 6> strides { version == 1 ? 6u : 9u, 1, 3, 3, version < 3 ? 3u : 4u, sh_count };
     if (!strides[field]) {
         return;
@@ -130,7 +130,7 @@ splat::Splat read_spz_stream(StreamReader& source, uint32_t max_sh_degree) {
         std::array<size_t, 6> compressed_sizes {};
         for (size_t field = 0; field < streams; ++field) {
             const auto compressed = input.read<uint64_t>();
-            if (compressed > std::numeric_limits<size_t>::max() || input.read<uint64_t>() != expected[field]) {
+            if (input.read<uint64_t>() != expected[field]) {
                 throw std::runtime_error("Invalid SPZ stream size");
             }
             compressed_sizes[field] = static_cast<size_t>(compressed);
@@ -168,14 +168,11 @@ public:
     )
         : data_(data), indices_(indices), version_(version), level_(level),
           sh_steps_(codec::sh_quantization_steps(sh_bits)) {
-        if (version != 3 && version != 4) {
-            throw std::runtime_error("Unsupported SPZ output version");
-        }
         if (indices.size() > std::numeric_limits<uint32_t>::max()) {
             throw std::runtime_error("Too many SPZ points");
         }
         const auto degree = std::min(data.sh_degree, spz_max_sh_degree(version));
-        this->strides_.back() = splat::SH_COUNTS.at(degree);
+        this->strides_.back() = splat::SH_COUNTS[degree];
         for (size_t field = 0; field < this->strides_.size(); ++field) {
             this->offsets_[field + 1] = this->offsets_[field] + indices.size() * this->strides_[field];
         }

@@ -12,13 +12,9 @@ namespace splat_transform::io {
 namespace {
 constexpr uint32_t ESZ_MAGIC = 0x262834;
 constexpr float COLOR_SCALE = splat::SH_C0 / 0.15f;
-Bytes segment(StreamReader& reader, bool image) {
+Bytes segment(StreamReader& reader) {
     const auto length = reader.read<uint32_t>();
-    const auto content = reader.take(length);
-    if (image) {
-        return codec::decode_webp(content).rgba;
-    }
-    return Bytes(content.begin(), content.end());
+    return codec::decode_webp(reader.take(length)).rgba;
 }
 void append_segment(Bytes& output, std::span<const std::byte> bytes) {
     if (bytes.size() > std::numeric_limits<uint32_t>::max()) {
@@ -27,8 +23,8 @@ void append_segment(Bytes& output, std::span<const std::byte> bytes) {
     append(output, static_cast<uint32_t>(bytes.size()));
     output.insert(output.end(), bytes.begin(), bytes.end());
 }
-void require_size(const Bytes& bytes, size_t expected, bool exact = false) {
-    if (bytes.size() < expected || (exact && bytes.size() != expected)) {
+void require_size(const Bytes& bytes, size_t expected) {
+    if (bytes.size() < expected) {
         throw std::runtime_error("Invalid ESZ segment size");
     }
 }
@@ -58,10 +54,10 @@ splat::Splat read_esz_stream(StreamReader& source, uint32_t max_sh_degree) {
         throw std::runtime_error("Invalid ESZ SH degree");
     }
     splat::Splat output(meta.at("counts").get<size_t>(), std::min(degree, max_sh_degree));
-    const auto source_sh_count = splat::SH_COUNTS.at(degree);
+    const auto source_sh_count = splat::SH_COUNTS[degree];
     if (layout == "low") {
         {
-            const auto low = segment(reader, true), high = segment(reader, true);
+            const auto low = segment(reader), high = segment(reader);
             require_size(low, output.size() * 4);
             require_size(high, output.size() * 4);
             for (size_t c = 0; c < 3; ++c) {
@@ -77,7 +73,7 @@ splat::Splat read_esz_stream(StreamReader& source, uint32_t max_sh_degree) {
             }
         }
         {
-            const auto scales = segment(reader, true);
+            const auto scales = segment(reader);
             require_size(scales, output.size() * 4);
             parallel_rows(output.size(), [&](size_t first, size_t end) {
                 for (size_t i = first; i < end; ++i) {
@@ -89,7 +85,7 @@ splat::Splat read_esz_stream(StreamReader& source, uint32_t max_sh_degree) {
             });
         }
         {
-            const auto quaternions = segment(reader, true);
+            const auto quaternions = segment(reader);
             require_size(quaternions, output.size() * 4);
             parallel_rows(output.size(), [&](size_t first, size_t end) {
                 for (size_t i = first; i < end; ++i) {
@@ -99,7 +95,7 @@ splat::Splat read_esz_stream(StreamReader& source, uint32_t max_sh_degree) {
             });
         }
         {
-            const auto colors = segment(reader, true);
+            const auto colors = segment(reader);
             require_size(colors, output.size() * 4);
             parallel_rows(output.size(), [&](size_t first, size_t end) {
                 for (size_t i = first; i < end; ++i) {
@@ -113,7 +109,7 @@ splat::Splat read_esz_stream(StreamReader& source, uint32_t max_sh_degree) {
             });
         }
         if (degree) {
-            const auto sh = segment(reader, true);
+            const auto sh = segment(reader);
             const size_t coefficients = source_sh_count / 3;
             require_size(sh, output.size() * coefficients * 4);
             parallel_rows(output.size(), [&](size_t first, size_t end) {

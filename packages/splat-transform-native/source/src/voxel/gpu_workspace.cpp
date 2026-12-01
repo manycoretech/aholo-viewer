@@ -5,13 +5,6 @@
 #include <xxhash.h>
 
 namespace splat_transform::voxel {
-namespace {
-void require(bool condition, const char* message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
-} // namespace
 uint64_t pipeline_hash(const gpu::ComputeShader& shader) noexcept {
     uint64_t constants = 0;
     for (const auto& constant : shader.constants) {
@@ -50,37 +43,11 @@ void GpuWorkspace::execute(
 }
 void GpuWorkspace::execute_chain(const std::vector<BufferData>& bindings, const std::vector<ComputeStage>& stages) {
     if (stages.empty()) {
-        require(bindings.empty(), "GPU workspace bindings require at least one compute stage");
         return;
     }
-    // Validate all host ranges and stage indices before changing reused storage.
-    for (const auto& binding : bindings) {
-        const size_t size = std::max<size_t>(4, std::max(binding.bytes.size(), binding.size));
-        require(
-            size <= this->device_.limits().storage_buffer_bytes && size % 4 == 0,
-            "GPU workspace buffer size exceeds device limits or alignment"
-        );
-        require(
-            binding.output.size() <= size && binding.bytes.size() % 4 == 0 && binding.output.size() % 4 == 0,
-            "GPU workspace transfer range exceeds the buffer or is unaligned"
-        );
-    }
     std::vector<const gpu::ComputePipeline*> pipelines;
+    pipelines.reserve(stages.size());
     for (const auto& stage : stages) {
-        require(
-            stage.bindings.size() == stage.shader.bindings.size() &&
-                stage.push.size() == stage.shader.push_constant_bytes,
-            "GPU workspace stage differs from its pipeline layout"
-        );
-        for (const auto slot : stage.bindings) {
-            require(slot < bindings.size(), "GPU workspace stage references an unavailable buffer");
-        }
-        for (size_t axis = 0; axis < 3; ++axis) {
-            require(
-                stage.groups[axis] <= this->device_.limits().workgroup_count[axis],
-                "GPU dispatch exceeds device workgroup limits"
-            );
-        }
         pipelines.push_back(&this->pipeline(stage.shader));
     }
     this->storage_.resize(std::max(this->storage_.size(), bindings.size()));

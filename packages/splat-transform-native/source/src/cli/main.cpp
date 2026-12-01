@@ -16,10 +16,7 @@ int main(int argc, char** argv) {
         bool list_gpu = false;
         auto* input = app.add_option("pipeline", pipeline_file, "Pipeline JSON file, or '-' to read from stdin")
                           ->type_name("FILE");
-        app.add_flag("--list-gpu", list_gpu, "List GPU devices and API information as JSON")
-            ->excludes(input)
-            ->disable_flag_override()
-            ->multi_option_policy(CLI::MultiOptionPolicy::Throw);
+        app.add_flag("--list-gpu", list_gpu, "List GPU devices and API information as JSON")->excludes(input);
         argv = app.ensure_utf8(argv);
         try {
             app.parse(argc, argv);
