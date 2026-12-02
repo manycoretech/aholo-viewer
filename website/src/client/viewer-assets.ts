@@ -46,20 +46,21 @@ export function fileSources(files: readonly { file: File; path: string }[]): Ass
 }
 
 export function urlSources(text: string): AssetSource[] {
-    return text
-        .split(/[\s,]+/u)
-        .filter(Boolean)
-        .map(value => {
-            const url = new URL(value, window.location.href);
-            if (!['http:', 'https:', 'blob:', 'data:'].includes(url.protocol)) {
-                throw new Error(`Unsupported URL: ${value}`);
-            }
-            return {
-                kind: 'url',
-                name: decodeURIComponent(url.pathname.split('/').pop() || url.hostname),
-                url: url.href,
-            };
-        });
+    const value = text.trim();
+    if (!value) {
+        return [];
+    }
+    const url = new URL(value, window.location.href);
+    if (!['http:', 'https:', 'blob:', 'data:'].includes(url.protocol)) {
+        throw new Error(`Unsupported URL: ${value}`);
+    }
+    return [
+        {
+            kind: 'url',
+            name: decodeURIComponent(url.pathname.split('/').pop() || url.hostname),
+            url: url.href,
+        },
+    ];
 }
 
 export async function droppedFiles(transfer: DataTransfer) {

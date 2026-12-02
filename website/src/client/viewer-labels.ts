@@ -67,6 +67,7 @@ export function getViewerLabels(lang: string) {
               previewing: '对照预览',
 
               urlLabel: 'URL',
+              loadUrl: '载入 URL',
               loadClipboard: '剪贴板 URL',
               removeFile: '删除文件',
               emptyFiles: '尚未导入文件',
@@ -155,6 +156,7 @@ export function getViewerLabels(lang: string) {
               previewing: 'Comparison preview',
 
               urlLabel: 'URL',
+              loadUrl: 'Load URL',
               loadClipboard: 'Clipboard URL',
               removeFile: 'Remove File',
               emptyFiles: 'No imported files',

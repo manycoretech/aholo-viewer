@@ -345,6 +345,7 @@ export function mountViewerPage(root: HTMLElement, { labels }: { labels: ViewerL
         fileInput.disabled = view.contextLost;
         get<HTMLButtonElement>('[data-clipboard-load]').disabled = view.contextLost;
         get<HTMLInputElement>('[data-url-input]').disabled = view.contextLost;
+        get<HTMLButtonElement>('[data-url-submit]').disabled = view.contextLost;
         get<HTMLButtonElement>('[data-clear-scene]').hidden = view.records.length === 0;
         renderFiles(view);
     }
@@ -501,8 +502,14 @@ export function mountViewerPage(root: HTMLElement, { labels }: { labels: ViewerL
         'submit',
         event => {
             event.preventDefault();
+            const input = get<HTMLInputElement>('[data-global-url-input]');
             try {
-                void loadAll(urlSources(get<HTMLInputElement>('[data-global-url-input]').value));
+                const sources = urlSources(input.value);
+                if (!sources.length) {
+                    input.focus();
+                    return;
+                }
+                void loadAll(sources);
             } catch (error) {
                 showError(error);
             }
@@ -515,8 +522,9 @@ export function mountViewerPage(root: HTMLElement, { labels }: { labels: ViewerL
             void navigator.clipboard
                 .readText()
                 .then(text => {
-                    get<HTMLInputElement>('[data-global-url-input]').value = text;
-                    return loadAll(urlSources(text));
+                    const value = text.trim();
+                    get<HTMLInputElement>('[data-global-url-input]').value = value;
+                    return loadAll(urlSources(value));
                 })
                 .catch(showError);
         },
@@ -546,8 +554,14 @@ export function mountViewerPage(root: HTMLElement, { labels }: { labels: ViewerL
         'submit',
         event => {
             event.preventDefault();
+            const input = get<HTMLInputElement>('[data-url-input]');
             try {
-                void load(urlSources(get<HTMLInputElement>('[data-url-input]').value));
+                const sources = urlSources(input.value);
+                if (!sources.length) {
+                    input.focus();
+                    return;
+                }
+                void load(sources);
             } catch (error) {
                 showError(error);
             }
@@ -560,8 +574,9 @@ export function mountViewerPage(root: HTMLElement, { labels }: { labels: ViewerL
             void navigator.clipboard
                 .readText()
                 .then(text => {
-                    get<HTMLInputElement>('[data-url-input]').value = text;
-                    return load(urlSources(text));
+                    const value = text.trim();
+                    get<HTMLInputElement>('[data-url-input]').value = value;
+                    return load(urlSources(value));
                 })
                 .catch(showError);
         },

@@ -215,11 +215,28 @@ const configJson = JSON.stringify({ labels }).replace(/</g, '\\u003c');
             {labels.loadClipboard}
           </button>
         </div>
-        <form class="viewer-url-form" data-global-url-form>
-          <label class="viewer-field viewer-inline-field">
-            <span>{labels.urlLabel}</span>
-            <input type="url" placeholder="https://…" data-global-url-input />
-          </label>
+        <form class="viewer-url-form viewer-url-inline" data-global-url-form>
+          <div class="viewer-url-input-wrap">
+            <label class="viewer-url-prefix" for="viewer-global-url-input">{labels.urlLabel}</label>
+            <input
+              id="viewer-global-url-input"
+              type="url"
+              spellcheck="false"
+              placeholder="https://…"
+              data-global-url-input
+            />
+            <button
+              type="submit"
+              class="viewer-url-submit"
+              data-global-url-submit
+              title={labels.loadUrl}
+              aria-label={labels.loadUrl}
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M3.5 8h9m0 0L9.25 4.75M12.5 8l-3.25 3.25" />
+              </svg>
+            </button>
+          </div>
         </form>
       </div>
     </details>
@@ -481,15 +498,27 @@ const configJson = JSON.stringify({ labels }).replace(/</g, '\\u003c');
               </button>
             </div>
             <form class="viewer-url-form viewer-url-inline" data-url-form>
-              <label class="viewer-url-input-wrap">
-                <span class="viewer-url-prefix">{labels.urlLabel}</span>
-                <input type="text" placeholder="https://…" data-url-input />
-                <button type="submit" class="viewer-url-submit" title={labels.importCurrent} aria-label={labels.importCurrent}>
+              <div class="viewer-url-input-wrap">
+                <label class="viewer-url-prefix" for="viewer-url-input">{labels.urlLabel}</label>
+                <input
+                  id="viewer-url-input"
+                  type="url"
+                  spellcheck="false"
+                  placeholder="https://…"
+                  data-url-input
+                />
+                <button
+                  type="submit"
+                  class="viewer-url-submit"
+                  data-url-submit
+                  title={labels.loadUrl}
+                  aria-label={labels.loadUrl}
+                >
                   <svg viewBox="0 0 16 16" aria-hidden="true">
                     <path d="M3.5 8h9m0 0L9.25 4.75M12.5 8l-3.25 3.25" />
                   </svg>
                 </button>
-              </label>
+              </div>
             </form>
           </div>
         </section>

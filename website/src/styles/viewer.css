@@ -1127,17 +1127,24 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     background: var(--surface-muted);
-    transition: border-color 140ms ease;
+    transition:
+        border-color 140ms ease,
+        background-color 140ms ease;
 }
 .viewer-url-input-wrap:focus-within {
     border-color: var(--text-muted);
     background: var(--surface);
+}
+.viewer-url-input-wrap:has(> input:disabled) {
+    opacity: 0.55;
 }
 .viewer-url-prefix {
     flex: none;
     color: var(--text-muted);
     font: 600 0.625rem var(--font-mono);
     letter-spacing: 0.03em;
+    user-select: none;
+    cursor: text;
 }
 .viewer-url-input-wrap > input {
     flex: 1;
@@ -1149,6 +1156,12 @@
     font-size: 0.75rem;
     outline: none;
 }
+.viewer-controls .viewer-url-input-wrap > input {
+    font-size: 0.6875rem;
+}
+.viewer-shell .viewer-url-input-wrap > input:focus-visible {
+    outline: none;
+}
 .viewer-url-submit {
     display: inline-grid;
     place-items: center;
@@ -1156,16 +1169,32 @@
     height: 24px;
     flex: none;
     padding: 0;
-    border: 0;
+    border: 1px solid var(--border-subtle);
     border-radius: 4px;
     background: var(--surface);
     color: var(--text-soft);
     transition:
         background-color 140ms ease,
+        border-color 140ms ease,
         color 140ms ease;
 }
-.viewer-url-submit:hover {
+.viewer-url-input-wrap:focus-within .viewer-url-submit {
+    border-color: var(--border);
+    background: var(--surface-muted);
+}
+.viewer-url-input-wrap:has(> input:not(:placeholder-shown)) .viewer-url-submit:not(:disabled) {
+    border-color: var(--primary);
     background: var(--primary);
+    color: var(--primary-contrast);
+}
+.viewer-url-submit:not(:disabled):hover {
+    border-color: var(--primary);
+    background: var(--primary);
+    color: var(--primary-contrast);
+}
+.viewer-url-input-wrap:has(> input:not(:placeholder-shown)) .viewer-url-submit:not(:disabled):hover {
+    border-color: var(--primary-hover);
+    background: var(--primary-hover);
     color: var(--primary-contrast);
 }
 .viewer-url-submit svg {

@@ -39,7 +39,7 @@ Select View settings on the left to open the inspector; its top-right icon colla
 | Files, URL, or Clipboard URL in the right Import assets section | Active view            | Append                                  |
 | Drop onto a viewport                                            | View under the pointer | Replace by default; hold Ctrl to append |
 
-Press Enter to confirm a URL. Multiple URLs can be separated by spaces, newlines, or commas. Ctrl changes only drag-and-drop behavior. Changing the view count does not copy models automatically: create the required views before importing through Scene.
+Click the load button or press Enter to confirm a URL. Ctrl changes only drag-and-drop behavior. Changing the view count does not copy models automatically: create the required views before importing through Scene.
 
 ### Supported Resources
 
