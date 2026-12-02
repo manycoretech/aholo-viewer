@@ -58,6 +58,12 @@ The root package coordinates build, check, API generation, and packaging through
     package-utils.mjs
     prepare-egs-types.mjs
     generate-api-docs.mjs
+    bundler/
+      config.mjs
+      declarations.mjs
+      egs-workspace.mjs
+      inline-assets-plugin.mjs
+      worker-host-transforms.mjs
 
   docs/
     architecture.md
@@ -193,10 +199,10 @@ The home page intentionally keeps a darker immersive style around the 3D canvas.
 - Website output: `website/dist/`
 - Astro cache: `website/.astro/`
 - Renderer output: `packages/renderer/dist/`
-    - `index.js`: bundled public runtime.
+    - `index.js`: bundled public ESM runtime. The splat parsing worker, WebGL splat sorting worker, and single-file `sort-wasm/sort.js` module are compiled and embedded as same-origin Blob URLs, removing cross-origin Worker restrictions and bundler `new URL(..., import.meta.url)` asset-rewriting requirements.
+    - `chunks/`: standard code-split ESM chunks (including the lazy-loaded KTX2 Basis transcoder worker payload, which also instantiates as an inline Blob worker).
     - `index.d.ts`: bundled public declarations, including upstream EGS types used by exported symbols.
-    - `splat-worker.js`, `splat-sort-worker.js`, and `transcoder-worker.js` load splats, sort WebGL splats, and transcode textures.
-    - `sort-wasm/sort.js` is the single-file ES module used by both the sorting worker and its pthread helpers. The build copies it to the path resolved against the renderer entry's `import.meta.url`. Blob worker entries inherit the host page's isolation policy and import cross-origin modules from the CDN.
+    - `LICENSE.zstd`: third-party license notice for the embedded libzstd WebAssembly decoder.
 
 Root-level `dist/` and `.astro/` are stale and should not exist after the workspace split.
 

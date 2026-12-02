@@ -13,6 +13,7 @@
     "dev": "pnpm run .renderer:build && pnpm run .docs:api && pnpm run check:content && pnpm run .site:dev",
     "build": "pnpm run build:website",
     "build:renderer": "pnpm run .renderer:build",
+    "build:renderer:runtime": "pnpm run .renderer:build:runtime",
     "build:website": "pnpm run .renderer:build && pnpm run .docs:api && pnpm run .site:build && pnpm run .docs:llm",
     "check": "pnpm run check:style && pnpm run .renderer:check && pnpm run .renderer:build && pnpm run .docs:api && pnpm run check:content && pnpm run .site:check && pnpm run .site:build && pnpm run .docs:llm",
     "check:style": "oxfmt --check && oxlint",
@@ -26,6 +27,7 @@
     ".docs:api": "node scripts/generate-api-docs.mjs",
     ".docs:llm": "node scripts/generate-llm-docs.mjs",
     ".renderer:build": "pnpm --filter @manycore/aholo-viewer run .build",
+    ".renderer:build:runtime": "pnpm --filter @manycore/aholo-viewer run .build:runtime",
     ".renderer:check": "pnpm --filter @manycore/aholo-viewer run .check",
     ".renderer:clean": "pnpm --filter @manycore/aholo-viewer run .clean",
     ".site:dev": "pnpm --filter @manycore/aholo-viewer-website run .dev",
@@ -35,9 +37,11 @@
     ".site:clean": "pnpm --filter @manycore/aholo-viewer-website run .clean"
   },
   "devDependencies": {
+    "@internal/cli": "workspace:*",
     "@internal/utils": "workspace:*",
     "@manycore/aholo-splat-dev-server": "workspace:*",
     "@manycore/aholo-splat-transform": "workspace:*",
+    "@types/node": "^22.20.0",
     "husky": "^9.1.7",
     "lint-staged": "^17.6.2",
     "oxfmt": "^0.80.0",

@@ -1,43 +1,56 @@
-import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { getPnpmCommand, runCommandOrExit, workspaceRoot } from './package-utils.mjs';
+import { isMainModule, readPackageJson, runCommandOrExit, runPnpmOrExit, workspaceRoot } from './package-utils.mjs';
+import {
+    collectConsumedEgsPackages,
+    computeEgsInputFingerprint,
+    getEgsDependencyNames,
+    isEgsTypesUpToDate,
+    writeEgsTypesStamp,
+} from './bundler/egs-workspace.mjs';
 
-const rootDir = workspaceRoot;
-const egsRoot = join(rootDir, 'external/egs-core');
+const egsRoot = join(workspaceRoot, 'external/egs-core');
+const rendererRoot = join(workspaceRoot, 'packages/renderer');
+const stampFilePath = join(workspaceRoot, 'node_modules/.cache/aholo-egs-types-stamp.json');
 
-if (process.env.AHOLO_SKIP_EGS_TYPES === '1') {
-    console.log('[egs-types] Skipping EGS type preparation because AHOLO_SKIP_EGS_TYPES=1.');
-    process.exit(0);
-}
-
-runCommandOrExit(process.execPath, [join(rootDir, 'scripts/ensure-submodules.mjs')], {
-    cwd: rootDir,
-    label: 'node scripts/ensure-submodules.mjs',
-});
-ensureEgsInstall();
-
-runCommandOrExit(getPnpmCommand(), ['run', '--filter=!@internal/*', '-r', '--if-present', 'build:types:release'], {
-    cwd: egsRoot,
-    label: 'pnpm run --filter=!@internal/* -r --if-present build:types:release',
-    shell: process.platform === 'win32',
-});
-
-console.log('[egs-types] Ready.');
-
-function ensureEgsInstall() {
-    const requiredFiles = [
-        join(egsRoot, 'node_modules/@internal/tsconfig/index.json'),
-        join(egsRoot, 'node_modules/typescript/lib/tsc.js'),
-    ];
-
-    if (requiredFiles.every(file => existsSync(file))) {
+export function prepareEgsTypes({
+    skip = process.env.AHOLO_SKIP_EGS_TYPES === '1',
+    force = process.env.AHOLO_FORCE_EGS_TYPES === '1',
+} = {}) {
+    if (skip) {
+        console.log('[egs-types] Skipping EGS type preparation because AHOLO_SKIP_EGS_TYPES=1.');
         return;
     }
 
-    console.log('[egs-types] Installing EGS build dependencies from external/egs-core/pnpm-lock.yaml.');
-    runCommandOrExit(getPnpmCommand(), ['install', '--frozen-lockfile', '--ignore-scripts'], {
-        cwd: egsRoot,
-        label: 'pnpm install --frozen-lockfile --ignore-scripts',
-        shell: process.platform === 'win32',
+    runCommandOrExit(process.execPath, [join(workspaceRoot, 'scripts/ensure-submodules.mjs')], {
+        cwd: workspaceRoot,
+        label: 'node scripts/ensure-submodules.mjs',
     });
+
+    const directPackages = getEgsDependencyNames(readPackageJson(rendererRoot));
+
+    if (directPackages.length === 0) {
+        throw new Error('Unable to discover @qunhe/* dependencies from packages/renderer/package.json.');
+    }
+
+    const consumedPackages = collectConsumedEgsPackages(egsRoot, directPackages);
+    const fingerprint = computeEgsInputFingerprint(workspaceRoot, egsRoot, consumedPackages);
+
+    if (!force && isEgsTypesUpToDate(stampFilePath, consumedPackages, fingerprint)) {
+        console.log('[egs-types] Up to date (skipped).');
+        return;
+    }
+
+    const filterArgs = [...directPackages.map(name => `--filter=${name}...`), '--filter=!@internal/*'];
+
+    runPnpmOrExit(['run', ...filterArgs, '-r', '--if-present', 'build:types:release'], {
+        cwd: workspaceRoot,
+        label: `pnpm run ${filterArgs.join(' ')} -r --if-present build:types:release`,
+    });
+
+    writeEgsTypesStamp(stampFilePath, consumedPackages, fingerprint);
+    console.log('[egs-types] Ready.');
+}
+
+if (isMainModule(import.meta.url)) {
+    prepareEgsTypes();
 }

@@ -45,7 +45,7 @@ const examplesInvalidationRules = {
 };
 const rendererInvalidationRules = {
     includes: ['/packages/renderer/dist/', '/node_modules/@manycore/aholo-viewer/', '@manycore/aholo-viewer'],
-    endsWith: ['/packages/renderer/dist/index.js', '/packages/renderer/dist/splat-worker.js'],
+    endsWith: ['/packages/renderer/dist/index.js'],
 };
 
 const isProd = process.env.NODE_ENV === 'production';
@@ -259,8 +259,8 @@ function egsCoreReloadPlugin() {
         try {
             do {
                 rebuildQueued = false;
-                console.log('[egs-dev] EGS source changed. Rebuilding renderer.');
-                await runWorkspaceScript('.renderer:build');
+                console.log('[egs-dev] EGS source changed. Rebuilding renderer runtime.');
+                await runWorkspaceScript('build:renderer:runtime');
             } while (rebuildQueued);
 
             invalidateRendererModules(server);

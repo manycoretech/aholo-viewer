@@ -126,7 +126,7 @@ VITE v8.0.14  ready in 83 ms
 
 ## WebGL 多线程排序
 
-从 1.16.0 起，WebGL 排序可以通过 `SharedArrayBuffer` 共享点中心和排序结果，并在支持的设备上启用辅助线程。生产环境使用 HTTPS，本地开发可使用 `localhost`。在 Vite 项目中，将以下配置保存为 `vite.config.ts`，让开发服务器返回隔离响应头，并保留 SDK 的 Worker 资源路径。
+从 1.16.0 起，WebGL 排序可以通过 `SharedArrayBuffer` 共享点中心和排序结果，并在支持的设备上启用辅助线程。生产环境使用 HTTPS，本地开发可使用 `localhost`。在 Vite 项目中，将以下配置保存为 `vite.config.ts`，让开发服务器返回隔离响应头。
 
 ```typescript
 import { defineConfig } from 'vite';
@@ -138,7 +138,6 @@ export default defineConfig({
             'Cross-Origin-Embedder-Policy': 'require-corp',
         },
     },
-    optimizeDeps: { exclude: ['@manycore/aholo-viewer'] },
 });
 ```
 
@@ -146,7 +145,7 @@ export default defineConfig({
 
 JS 可以部署在另一个源。CDN 按 JavaScript 模块提供资源，返回允许主站源的 `Access-Control-Allow-Origin`，公开资源也可使用 `*`。跨源样式表和图片使用 `crossorigin="anonymous"` 发起 CORS 请求。在这种部署方式下，隔离头只需随主站 HTML 返回。
 
-直接部署 npm 包时，保留完整的 `dist/` 目录结构，包括 `splat-sort-worker.js` 和内嵌 WASM 的 `sort-wasm/sort.js`。排序 Worker 和跨源辅助线程从主站源的 Blob URL 启动，再导入 CDN 模块。若站点使用 CSP，Worker 策略需允许 `blob:`。
+直接部署 npm 包时，保留完整的 `dist/` 目录结构（包含入口与按需加载的 ESM chunk）。各 Worker 与内嵌 WASM 的排序模块均通过主站同源的 Blob URL 启动，无需额外配置跨源 Worker 或 Vite `optimizeDeps.exclude`。若站点启用 CSP，Worker 与脚本策略需允许 `blob:`。
 
 ## 加载与流式上传
 

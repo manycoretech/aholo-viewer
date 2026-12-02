@@ -126,7 +126,7 @@ press h + enter to show help
 
 ## Multithreaded WebGL Sorting
 
-From 1.16.0, the WebGL sorter can share point centers and sorted indices through `SharedArrayBuffer` and use helper threads on supported devices. Serve the application over HTTPS or use `localhost` for development. In a Vite project, save the following as `vite.config.ts` to set the development headers and preserve the SDK's worker asset paths.
+From 1.16.0, the WebGL sorter can share point centers and sorted indices through `SharedArrayBuffer` and use helper threads on supported devices. Serve the application over HTTPS or use `localhost` for development. In a Vite project, save the following as `vite.config.ts` to set the development headers.
 
 ```typescript
 import { defineConfig } from 'vite';
@@ -138,7 +138,6 @@ export default defineConfig({
             'Cross-Origin-Embedder-Policy': 'require-corp',
         },
     },
-    optimizeDeps: { exclude: ['@manycore/aholo-viewer'] },
 });
 ```
 
@@ -146,7 +145,7 @@ In production, set the same two headers on the **HTML response that hosts the vi
 
 JavaScript assets can live on a separate origin. Serve them as JavaScript modules with `Access-Control-Allow-Origin` set to the host origin or `*` for public assets. Set `crossorigin="anonymous"` on cross-origin stylesheets and images to request them in CORS mode. In this deployment only the host HTML needs the isolation headers.
 
-When serving the npm package directly, preserve the full `dist/` layout, including `splat-sort-worker.js` and `sort-wasm/sort.js`, which embeds the WASM binary. The sorting worker and its cross-origin helpers start from Blob URLs on the host origin and import the CDN modules. If the site uses CSP, its worker policy must allow `blob:`.
+When serving the npm package directly, preserve the full `dist/` layout (including the entry module and lazy-loaded ESM chunks). All workers and the embedded WASM sorting module start from same-origin Blob URLs on the host origin, without extra cross-origin worker config or Vite `optimizeDeps.exclude`. If the site uses CSP, its worker and script policies must allow `blob:`.
 
 ## Loading and Streaming Uploads
 

@@ -194,6 +194,7 @@ catalogs:
       version: 18.2.0
 
 overrides:
+  '@internal/cli': workspace:*
   '@internal/utils': workspace:*
   '@qunhe/egs-typings': workspace:*
   '@qunhe/egs-lib': workspace:*
@@ -218,6 +219,9 @@ importers:
 
   .:
     devDependencies:
+      '@internal/cli':
+        specifier: workspace:*
+        version: link:external/egs-core/tools/cli
       '@internal/utils':
         specifier: workspace:*
         version: link:external/egs-core/tools/utils
@@ -227,6 +231,9 @@ importers:
       '@manycore/aholo-splat-transform':
         specifier: workspace:*
         version: link:packages/splat-transform
+      '@types/node':
+        specifier: ^22.20.0
+        version: 22.20.5
       husky:
         specifier: ^9.1.7
         version: 9.1.7
@@ -389,6 +396,12 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
+
+  external/egs-core/tools/cli:
+    dependencies:
+      yargs:
+        specifier: ^18.2.0
+        version: 18.2.0
 
   external/egs-core/tools/utils:
     dependencies:
@@ -2758,7 +2771,7 @@ packages:
     resolution: {integrity: sha512-Ywn4OnzGukp7CDMrp08RQ50YKmuwG47brZgIVPTvBaaAfQlRlygrRqSrxdCiL9M+LlzLBiJ68IR1QqvzHyjC7g==}
     engines: {node: '>=20.9.0'}
     peerDependencies:
-      '@types/node': '*'
+      '@types/node': ^22.20.0
     peerDependenciesMeta:
       '@types/node':
         optional: true

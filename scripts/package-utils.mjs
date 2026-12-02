@@ -1,9 +1,13 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const workspaceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+export function isMainModule(metaUrl, argv1 = process.argv[1]) {
+    return Boolean(argv1 && metaUrl === pathToFileURL(resolve(argv1)).href);
+}
 
 export function resolvePackageRoot(packageRootArg = process.argv[2]) {
     const packageRoot = resolve(process.cwd(), packageRootArg ?? '.');
@@ -116,6 +120,30 @@ export function readWebsiteLocales() {
 
 export function getPnpmCommand() {
     return process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
+}
+
+export function runPnpmOrExit(args, options = {}) {
+    const label = options.label ?? `pnpm ${args.join(' ')}`;
+    const npmExecPath = process.env.npm_execpath;
+
+    if (npmExecPath && existsSync(npmExecPath)) {
+        const lowerExecPath = npmExecPath.toLowerCase();
+
+        if (lowerExecPath.endsWith('.js') || lowerExecPath.endsWith('.cjs') || lowerExecPath.endsWith('.mjs')) {
+            return runCommandOrExit(process.execPath, [npmExecPath, ...args], { ...options, label, shell: false });
+        }
+
+        if (process.platform !== 'win32' || lowerExecPath.endsWith('.exe')) {
+            return runCommandOrExit(npmExecPath, args, { ...options, label, shell: false });
+        }
+    }
+
+    if (process.platform === 'win32') {
+        const comspec = process.env.ComSpec || 'cmd.exe';
+        return runCommandOrExit(comspec, ['/d', '/s', '/c', 'pnpm.cmd', ...args], { ...options, label, shell: false });
+    }
+
+    return runCommandOrExit('pnpm', args, { ...options, label, shell: false });
 }
 
 export function runCommand(command, args, options = {}) {

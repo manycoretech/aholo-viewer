@@ -22,7 +22,6 @@
     "html5"
   ],
   "type": "module",
-  "sideEffects": false,
   "main": "./dist/index.js",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -38,6 +37,7 @@
   ],
   "scripts": {
     ".build": "pnpm run .egs:types && node ../../scripts/build-package.mjs",
+    ".build:runtime": "node ../../scripts/build-package.mjs --runtime-only",
     ".check": "tsc -p tsconfig.json --noEmit",
     ".clean": "node ../../scripts/clean-package.mjs",
     ".egs:types": "node ../../scripts/prepare-egs-types.mjs"

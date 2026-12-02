@@ -1,0 +1,52 @@
+import { cp, mkdir, rm } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { rollup } from '@internal/utils/dts-rollup.js';
+import { runCommandOrExit, toPosixPath } from '../package-utils.mjs';
+import { getEgsDependencyNames } from './egs-workspace.mjs';
+
+export async function buildPackageDeclarations({
+    packageRoot,
+    packageName,
+    packageJson,
+    packageRequire,
+    declarationOutput,
+}) {
+    const tempTypesDir = resolve(packageRoot, 'build');
+    const bundledPackages = getEgsDependencyNames(packageJson);
+
+    if (bundledPackages.length === 0) {
+        throw new Error(`Unable to discover @qunhe/* dependencies in ${packageName}.`);
+    }
+
+    await mkdir(dirname(declarationOutput), { recursive: true });
+    await rm(tempTypesDir, { recursive: true, force: true });
+    await mkdir(tempTypesDir, { recursive: true });
+
+    try {
+        runCommandOrExit(
+            process.execPath,
+            [
+                packageRequire.resolve('typescript/bin/tsc'),
+                '--emitDeclarationOnly',
+                '--declarationMap',
+                'false',
+                '--outDir',
+                toPosixPath(tempTypesDir),
+            ],
+            {
+                cwd: packageRoot,
+                label: 'tsc --emitDeclarationOnly',
+            },
+        );
+
+        rollup(packageRoot, {
+            extractorConfig: {
+                bundledPackages,
+            },
+        });
+
+        await cp(resolve(tempTypesDir, 'index.d.ts'), declarationOutput, { force: true });
+    } finally {
+        await rm(tempTypesDir, { recursive: true, force: true });
+    }
+}
