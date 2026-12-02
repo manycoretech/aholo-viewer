@@ -149,7 +149,9 @@ const configJson = JSON.stringify({ labels }).replace(/</g, '\\u003c');
           title={labels.singleView}
           aria-label={labels.singleView}
         >
-          <span class="viewer-layout-icon" aria-hidden="true"></span>
+          <svg class="viewer-layout-icon" viewBox="0 0 24 18" aria-hidden="true">
+            <rect class="viewer-layout-pane" x="1.5" y="1.5" width="21" height="15" rx="2.5" />
+          </svg>
         </button>
         <button
           type="button"
@@ -158,7 +160,12 @@ const configJson = JSON.stringify({ labels }).replace(/</g, '\\u003c');
           title={labels.splitView}
           aria-label={labels.splitView}
         >
-          <span class="viewer-layout-icon is-split" aria-hidden="true"></span>
+          <svg class="viewer-layout-icon is-split" viewBox="0 0 24 18" aria-hidden="true">
+            <rect class="viewer-layout-pane is-split-columns" x="1.5" y="1.5" width="9" height="15" rx="2" />
+            <rect class="viewer-layout-pane is-split-columns" x="13.5" y="1.5" width="9" height="15" rx="2" />
+            <rect class="viewer-layout-pane is-split-rows" x="1.5" y="1.5" width="21" height="6" rx="1.75" />
+            <rect class="viewer-layout-pane is-split-rows" x="1.5" y="10.5" width="21" height="6" rx="1.75" />
+          </svg>
         </button>
         <button
           type="button"
@@ -167,7 +174,12 @@ const configJson = JSON.stringify({ labels }).replace(/</g, '\\u003c');
           title={labels.quadView}
           aria-label={labels.quadView}
         >
-          <span class="viewer-layout-icon is-quad" aria-hidden="true"></span>
+          <svg class="viewer-layout-icon is-quad" viewBox="0 0 24 18" aria-hidden="true">
+            <rect class="viewer-layout-pane" x="1.5" y="1.5" width="9" height="6" rx="1.75" />
+            <rect class="viewer-layout-pane" x="13.5" y="1.5" width="9" height="6" rx="1.75" />
+            <rect class="viewer-layout-pane" x="1.5" y="10.5" width="9" height="6" rx="1.75" />
+            <rect class="viewer-layout-pane" x="13.5" y="10.5" width="9" height="6" rx="1.75" />
+          </svg>
         </button>
       </div>
       <button
@@ -342,70 +354,155 @@ const configJson = JSON.stringify({ labels }).replace(/</g, '\\u003c');
     hidden
   ></button>
   <aside id="viewer-inspector" class="viewer-inspector" data-inspector aria-label={labels.viewSettings} inert>
-    <div class="viewer-inspector-toolbar">
-      <h2 data-inspector-view-title>{labels.view} A</h2>
-      <button
-        type="button"
-        class="viewer-icon-button viewer-inspector-close"
-        data-drawer-close
-        title={labels.closeDrawer}
-        aria-label={labels.closeDrawer}
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <rect x="3" y="3" width="18" height="18" rx="2" />
-          <path d="M15 3v18m-7-12 3 3-3 3" />
-        </svg>
-      </button>
-    </div>
-    <div class="viewer-inspector-content">
-      <details class="viewer-panel-section viewer-disclosure viewer-resource-section" data-scene-resources>
-        <summary>
-          <span>{labels.sceneResources}</span>
-          <span class="viewer-asset-summary" data-asset-summary></span>
-        </summary>
-        <div class="viewer-resource-content">
-          <ul class="viewer-file-list" data-file-list></ul>
-          <button type="button" class="viewer-text-button viewer-clear-scene" data-clear-scene hidden>
-            {labels.clearScene}
-          </button>
-          <section class="viewer-asset-import" data-view-import>
-            <h3 title={labels.gltfHint}>{labels.importCurrent}</h3>
-            <div class="viewer-section-body">
-              <div class="viewer-button-row">
-                <label class="viewer-file-button" title={labels.gltfHint}>
-                  <input type="file" accept={ASSET_ACCEPT} multiple data-file-input />
-                  <span>{labels.loadFiles}</span>
-                </label>
-                <button type="button" class="viewer-control-button" data-clipboard-load>
-                  {labels.loadClipboard}
-                </button>
-              </div>
-              <form class="viewer-url-form" data-url-form>
-                <label class="viewer-field viewer-inline-field">
-                  <span>{labels.urlLabel}</span>
-                  <input type="text" placeholder="https://…" data-url-input />
-                </label>
-              </form>
-            </div>
-          </section>
+    <div class="viewer-inspector-header">
+      <div class="viewer-inspector-toolbar">
+        <div class="viewer-inspector-identity">
+          <span class="viewer-view-badge" data-active-view-id>A</span>
+          <h2 data-inspector-view-title>{labels.view} A</h2>
         </div>
-      </details>
-      <section class="viewer-panel-section viewer-render-section" data-render-settings>
-        <header class="viewer-section-heading">
-          <h3>{labels.renderSettings}</h3>
+        <div class="viewer-inspector-views" role="group" aria-label={labels.activeView}>
+          {(['A', 'B', 'C', 'D'] as const).map((id) => (
+            <button
+              type="button"
+              class="viewer-inspector-view-pill"
+              data-select-view={id}
+              aria-pressed={id === 'A'}
+              aria-label={`${labels.view} ${id}`}
+              hidden={id !== 'A'}
+            >
+              {id}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          class="viewer-icon-button viewer-inspector-close"
+          data-drawer-close
+          title={labels.closeDrawer}
+          aria-label={labels.closeDrawer}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <path d="M15 3v18m-7-12 3 3-3 3" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="viewer-inspector-tabs" role="tablist" aria-label={labels.viewSettings}>
+        <button
+          type="button"
+          id="viewer-tab-btn-render"
+          class="viewer-inspector-tab"
+          role="tab"
+          data-inspector-tab="render"
+          aria-selected="true"
+          aria-controls="viewer-tab-render"
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M2.5 4.5h1.75m3 0h6.25M2.5 8h6.25m3 0h1.75M2.5 11.5h2.75m3 0h5.25" />
+            <circle cx="5.75" cy="4.5" r="1.5" />
+            <circle cx="10.25" cy="8" r="1.5" />
+            <circle cx="6.75" cy="11.5" r="1.5" />
+          </svg>
+          <span>{labels.renderSettings}</span>
+        </button>
+        <button
+          type="button"
+          id="viewer-tab-btn-assets"
+          class="viewer-inspector-tab"
+          role="tab"
+          data-inspector-tab="assets"
+          aria-selected="false"
+          aria-controls="viewer-tab-assets"
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M8 2 13.5 5v6L8 14 2.5 11V5L8 2Zm0 6 5.5-3M8 8v6M8 8 2.5 5" />
+          </svg>
+          <span>{labels.sceneResources}</span>
+          <span class="viewer-tab-badge" data-asset-count data-empty="true">0</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="viewer-inspector-content">
+      <section
+        id="viewer-tab-render"
+        class="viewer-inspector-panel viewer-render-panel"
+        role="tabpanel"
+        aria-labelledby="viewer-tab-btn-render"
+        data-inspector-panel="render"
+        data-render-settings
+      >
+        <div class="viewer-render-config" data-config-panel></div>
+        <div class="viewer-render-footer">
           <button
             type="button"
-            class="viewer-reset-button"
+            class="viewer-reset-action"
             data-settings-reset
             title={labels.resetSettings}
-            aria-label={labels.resetSettings}
           >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M3 11a9 9 0 1 1 2.4 6.2M3 4v7h7" />
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M3 9a7 7 0 1 1 1.8 5.7M3 3v6h6" />
             </svg>
+            <span>{labels.resetSettings}</span>
           </button>
-        </header>
-        <div class="viewer-tweakpane viewer-render-config" data-config-panel></div>
+        </div>
+      </section>
+
+      <section
+        id="viewer-tab-assets"
+        class="viewer-inspector-panel viewer-assets-panel"
+        role="tabpanel"
+        aria-labelledby="viewer-tab-btn-assets"
+        data-inspector-panel="assets"
+        data-scene-resources
+        hidden
+      >
+        <section class="vcfg-card viewer-asset-import" data-view-import>
+          <header class="viewer-assets-card-header">
+            <h3 title={labels.gltfHint}>{labels.importCurrent}</h3>
+            <span class="viewer-format-chip">3DGS · GLTF · GLB</span>
+          </header>
+          <div class="viewer-section-body">
+            <div class="viewer-button-row">
+              <label class="viewer-file-button viewer-file-button-primary" title={labels.gltfHint}>
+                <input type="file" accept={ASSET_ACCEPT} multiple data-file-input />
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M8 10.5V3m0 0L5.25 5.75M8 3l2.75 2.75M2.75 10.5v1.75A1.25 1.25 0 0 0 4 13.5h8a1.25 1.25 0 0 0 1.25-1.25V10.5" />
+                </svg>
+                <span>{labels.loadFiles}</span>
+              </label>
+              <button type="button" class="viewer-control-button viewer-action-with-icon" data-clipboard-load>
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <rect x="5" y="2" width="6" height="2.75" rx="1" />
+                  <path d="M5 3.25H3.75A1 1 0 0 0 2.75 4.25v8.5a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1v-8.5a1 1 0 0 0-1-1H11" />
+                </svg>
+                <span>{labels.loadClipboard}</span>
+              </button>
+            </div>
+            <form class="viewer-url-form viewer-url-inline" data-url-form>
+              <label class="viewer-url-input-wrap">
+                <span class="viewer-url-prefix">{labels.urlLabel}</span>
+                <input type="text" placeholder="https://…" data-url-input />
+                <button type="submit" class="viewer-url-submit" title={labels.importCurrent} aria-label={labels.importCurrent}>
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M3.5 8h9m0 0L9.25 4.75M12.5 8l-3.25 3.25" />
+                  </svg>
+                </button>
+              </label>
+            </form>
+          </div>
+        </section>
+
+        <section class="vcfg-card viewer-assets-list-card">
+          <header class="viewer-assets-card-header">
+            <span class="viewer-asset-summary" data-asset-summary></span>
+            <button type="button" class="viewer-text-button viewer-clear-scene" data-clear-scene hidden>
+              {labels.clearScene}
+            </button>
+          </header>
+          <ul class="viewer-file-list" data-file-list></ul>
+        </section>
       </section>
     </div>
     <div class="viewer-notice" data-notice role="status" aria-live="polite" hidden></div>

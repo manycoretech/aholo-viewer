@@ -352,9 +352,12 @@ export function mountViewerPage(root: HTMLElement, { labels }: { labels: ViewerL
     function renderFiles(view: ViewerScene) {
         fileList.replaceChildren();
         const summary = get('[data-asset-summary]');
+        const assetCount = get('[data-asset-count]');
         const ready = view.records.filter(record => record.status === 'ready');
         const count = ready.reduce((total, record) => total + (record.asset?.splatCount ?? 0), 0);
         summary.textContent = `${view.records.length} ${labels.filesCount}${count ? ` · ${count.toLocaleString()} GS` : ''}`;
+        assetCount.textContent = String(view.records.length);
+        assetCount.dataset.empty = String(view.records.length === 0);
         if (!view.records.length) {
             const empty = document.createElement('li');
             empty.className = 'viewer-empty-file';
@@ -416,6 +419,15 @@ export function mountViewerPage(root: HTMLElement, { labels }: { labels: ViewerL
                 item.append(error, retry);
             }
             fileList.append(item);
+        }
+    }
+
+    function setInspectorTab(tab: 'render' | 'assets') {
+        for (const button of root.querySelectorAll<HTMLButtonElement>('[data-inspector-tab]')) {
+            button.setAttribute('aria-selected', String(button.dataset.inspectorTab === tab));
+        }
+        for (const panel of root.querySelectorAll<HTMLElement>('[data-inspector-panel]')) {
+            panel.hidden = panel.dataset.inspectorPanel !== tab;
         }
     }
 
@@ -586,6 +598,8 @@ export function mountViewerPage(root: HTMLElement, { labels }: { labels: ViewerL
             } else if (data.emptyImport) {
                 setActive(data.emptyImport as ViewId);
                 fileInput.click();
+            } else if (data.inspectorTab) {
+                setInspectorTab(data.inspectorTab as 'render' | 'assets');
             } else if ('drawerToggle' in data) {
                 setDrawer(!drawerOpen);
             } else if ('drawerClose' in data || 'drawerBackdrop' in data) {

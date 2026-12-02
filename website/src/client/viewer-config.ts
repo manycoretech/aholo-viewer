@@ -7,8 +7,8 @@ import {
     setViewerConfig,
     type Viewer,
 } from '@manycore/aholo-viewer';
-import { Pane, type BindingParams, type FolderApi } from 'tweakpane';
 import type { ViewerLabels } from './viewer-labels.js';
+
 const { SplatPackType } = SplatLoader;
 const VIEWER_SETTINGS_VERSION = 'v1';
 
@@ -21,6 +21,7 @@ type SplattingPresetId =
     | 'balanced'
     | 'performanceFirst'
     | 'extremePerformance';
+
 export interface ViewerParams {
     splattingPreset: SplattingPresetId;
     pixelRatio: number;
@@ -178,15 +179,83 @@ function applySplattingPreset(params: ViewerParams, preset: SplattingPresetId, k
     }
 }
 
-function createSplattingPresetOptions(labels: ViewerLabels) {
-    return {
-        [labels.presetCustom]: 'custom',
-        [labels.presetMaxQuality]: 'maxQuality',
-        [labels.presetQualityFirst]: 'qualityFirst',
-        [labels.presetBalanced]: 'balanced',
-        [labels.presetPerformanceFirst]: 'performanceFirst',
-        [labels.presetExtremePerformance]: 'extremePerformance',
-    } satisfies Record<string, SplattingPresetId>;
+const SECTION_ICONS = {
+    pack: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.75 13.5 4.8v6.4L8 14.25 2.5 11.2V4.8L8 1.75Zm0 6.25 5.5-3.2M8 8v6.25M8 8 2.5 4.8"/></svg>',
+    raster: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="2" width="4.5" height="4.5" rx="1"/><rect x="2" y="9.5" width="4.5" height="4.5" rx="1"/><circle cx="11.75" cy="11.75" r="2.25"/></svg>',
+    sort: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3v10m0 0-2.25-2.25M5 13l2.25-2.25M11 13V3m0 0L8.75 5.25M11 3l2.25 2.25"/></svg>',
+    composite:
+        '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11M8 5.25l3.75 2.25M8 8.25l4 2.25"/></svg>',
+    highlight:
+        '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.25"/><path d="M8 2v2M8 12v2M2 8h2M12 8h2"/></svg>',
+    lod: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.25 13.75 5.5 8 8.75 2.25 5.5 8 2.25Zm-5.75 6L8 11.5l5.75-3.25m-11.5 2.75L8 14.25 13.75 11"/></svg>',
+    chevron: '<svg class="vcfg-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg>',
+    selectChevron:
+        '<svg class="vcfg-select-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6.25 3.5 3.5 3.5-3.5"/></svg>',
+    info: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 7.25v3.5M8 5.25h.01"/></svg>',
+} as const;
+
+const PACK_TYPE_SHORT_LABELS: Record<SplatPackTypeValue, string> = {
+    [SplatPackType.Raw]: 'Raw',
+    [SplatPackType.Compressed]: 'Compressed',
+    [SplatPackType.SuperCompressed]: 'Super',
+    [SplatPackType.Sog]: 'SOG',
+};
+
+const TONE_MAPPING_OPTIONS: Array<{ label: string; value: ToneMappingValue }> = [
+    { label: 'Linear', value: ToneMapping.Linear },
+    { label: 'Reinhard', value: ToneMapping.Reinhard },
+    { label: 'ACES', value: ToneMapping.ACES },
+    { label: 'ACESFilmic', value: ToneMapping.ACESFilmic },
+    { label: 'Neutral', value: ToneMapping.Neutral },
+];
+
+const TONE_MAPPING_LABELS = new Map(TONE_MAPPING_OPTIONS.map(option => [option.value, option.label]));
+
+type NumericParamKey = Exclude<
+    {
+        [K in keyof ViewerParams]: ViewerParams[K] extends number ? K : never;
+    }[keyof ViewerParams],
+    'splatPackType' | 'toneMapping'
+>;
+
+type BooleanParamKey = {
+    [K in keyof ViewerParams]: ViewerParams[K] extends boolean ? K : never;
+}[keyof ViewerParams];
+
+function el<K extends keyof HTMLElementTagNameMap>(
+    tag: K,
+    className?: string,
+    textContent?: string,
+): HTMLElementTagNameMap[K] {
+    const node = document.createElement(tag);
+    if (className) {
+        node.className = className;
+    }
+    if (textContent !== undefined) {
+        node.textContent = textContent;
+    }
+    return node;
+}
+
+function roundToStep(value: number, step: number) {
+    const decimals = Math.max(0, (String(step).split('.')[1] ?? '').length);
+    return Number(value.toFixed(decimals));
+}
+
+function formatNumberInput(value: number, step: number, format?: (value: number) => string) {
+    if (format) {
+        return format(value);
+    }
+    const decimals = Math.max(0, (String(step).split('.')[1] ?? '').length);
+    if (decimals === 0) {
+        return String(Math.round(value));
+    }
+    return value.toFixed(decimals);
+}
+
+function formatBudgetShort(value: number) {
+    const millions = value / 1_000_000;
+    return `${Number.isInteger(millions) ? millions : millions.toFixed(1)}M`;
 }
 
 export function setupConfigPanel(
@@ -196,164 +265,660 @@ export function setupConfigPanel(
     shouldKeepPrecalculateDisabled: () => boolean,
     onChange: () => void,
 ) {
-    const pane = new Pane({
-        container,
-        expanded: true,
-    });
-    const presetBinding = pane.addBinding(params, 'splattingPreset', {
-        label: labels.preset,
-        options: createSplattingPresetOptions(labels),
-    });
-    presetBinding.element.title = labels.presetPackTypeTip;
-    let isApplyingSplattingPreset = false;
+    const lifetime = new AbortController();
+    const { signal } = lifetime;
+    const syncers: Array<() => void> = [];
+    let isApplyingPreset = false;
+
+    const root = el('div', 'vcfg-root');
+
+    const notifyChange = (key: Exclude<keyof ViewerParams, 'splattingPreset'>) => {
+        if (
+            !isApplyingPreset &&
+            params.splattingPreset !== 'custom' &&
+            Object.hasOwn(VIEWER_SPLATTING_PRESETS.qualityFirst, key)
+        ) {
+            params.splattingPreset = 'custom';
+        }
+        syncAll();
+        onChange();
+    };
+
+    const syncAll = () => {
+        for (const sync of syncers) {
+            sync();
+        }
+    };
+
     const refreshProgrammatic = () => {
-        isApplyingSplattingPreset = true;
-        pane.refresh();
+        isApplyingPreset = true;
+        syncAll();
         queueMicrotask(() => {
-            isApplyingSplattingPreset = false;
+            isApplyingPreset = false;
         });
     };
-    presetBinding.on('change', event => {
-        applySplattingPreset(params, event.value, shouldKeepPrecalculateDisabled());
-        refreshProgrammatic();
-        onChange();
-    });
-    const markCustomPreset = () => {
-        if (isApplyingSplattingPreset || params.splattingPreset === 'custom') {
-            return;
+
+    // --- Helper builders ---
+
+    const createLabelWithTip = (text: string, tip?: string) => {
+        const wrap = el('span', 'vcfg-label');
+        const textNode = el('span', 'vcfg-label-text', text);
+        textNode.title = tip ?? text;
+        wrap.append(textNode);
+        if (tip) {
+            const tipBadge = el('span', 'vcfg-tip');
+            tipBadge.title = tip;
+            tipBadge.innerHTML = SECTION_ICONS.info;
+            wrap.append(tipBadge);
+        }
+        return wrap;
+    };
+
+    const createSliderField = (options: {
+        key: NumericParamKey;
+        label: string;
+        min: number;
+        max: number;
+        step: number;
+        unit?: string;
+        tip?: string;
+        format?: (value: number) => string;
+    }) => {
+        const row = el('div', 'vcfg-slider-row');
+        row.title = options.tip ?? options.label;
+        row.append(createLabelWithTip(options.label, options.tip));
+
+        const controls = el('div', 'vcfg-slider-controls');
+
+        const range = el('input', 'vcfg-range');
+        range.type = 'range';
+        range.min = String(options.min);
+        range.max = String(options.max);
+        range.step = String(options.step);
+        range.setAttribute('aria-label', options.label);
+
+        const numWrap = el('div', 'vcfg-number-wrap');
+        const numInput = el('input', 'vcfg-number-input');
+        numInput.type = 'number';
+        numInput.min = String(options.min);
+        numInput.max = String(options.max);
+        numInput.step = String(options.step);
+        numInput.setAttribute('aria-label', options.label);
+        numWrap.append(numInput);
+        if (options.unit) {
+            numWrap.append(el('span', 'vcfg-unit', options.unit));
         }
 
-        params.splattingPreset = 'custom';
-        presetBinding.refresh();
+        const updateRangeFill = (value: number) => {
+            const span = options.max - options.min;
+            const pct = span > 0 ? Math.min(100, Math.max(0, ((value - options.min) / span) * 100)) : 0;
+            range.style.setProperty('--vcfg-fill', `${pct}%`);
+        };
+
+        const commitValue = (raw: number) => {
+            if (!Number.isFinite(raw)) {
+                return;
+            }
+            const clamped = Math.min(options.max, Math.max(options.min, roundToStep(raw, options.step)));
+            if (clamped === params[options.key]) {
+                sync();
+                return;
+            }
+            params[options.key] = clamped;
+            notifyChange(options.key);
+        };
+
+        range.addEventListener(
+            'input',
+            () => {
+                commitValue(Number(range.value));
+            },
+            { signal },
+        );
+
+        numInput.addEventListener(
+            'change',
+            () => {
+                commitValue(Number(numInput.value));
+            },
+            { signal },
+        );
+
+        const sync = () => {
+            const value = params[options.key];
+            range.value = String(value);
+            if (document.activeElement !== numInput) {
+                numInput.value = formatNumberInput(value, options.step, options.format);
+            }
+            updateRangeFill(value);
+        };
+
+        syncers.push(sync);
+        controls.append(range, numWrap);
+        row.append(controls);
+        return row;
     };
-    const handleSplattingParamChange = () => {
-        markCustomPreset();
-        onChange();
-    };
 
-    const bind = <K extends Exclude<keyof ViewerParams, 'splattingPreset'>>(
-        folder: FolderApi,
-        key: K,
-        options: BindingParams,
-    ) =>
-        folder
-            .addBinding(params, key, options)
-            .on(
-                'change',
-                Object.hasOwn(VIEWER_SPLATTING_PRESETS.qualityFirst, key) ? handleSplattingParamChange : onChange,
-            );
-    bind(pane, 'pixelRatio', {
-        label: 'pixelRatio',
-        max: Math.max(2, window.devicePixelRatio),
-        min: 0.5,
-        step: 0.1,
-    });
+    const createSwitchField = (options: { key: BooleanParamKey; label: string; tip?: string }) => {
+        const row = el('label', 'vcfg-switch-row');
+        if (options.tip) {
+            row.title = options.tip;
+        }
+        row.append(createLabelWithTip(options.label, options.tip));
 
-    const pack = pane.addFolder({ title: labels.packingSettings, expanded: false });
-    const raster = pane.addFolder({ title: labels.rasterSettings, expanded: false });
-    const sort = pane.addFolder({ title: labels.sortSettings, expanded: false });
-    const composite = pane.addFolder({ title: labels.compositeSettings, expanded: false });
-
-    const packing = bind(pack, 'splatPackType', {
-        label: 'packType',
-        options: {
-            Compressed: SplatPackType.Compressed,
-            SuperCompressed: SplatPackType.SuperCompressed,
-            Sog: SplatPackType.Sog,
-        },
-    });
-    packing.element.title = labels.reimportHint;
-    const maxSh = bind(pack, 'maxSh', { label: 'maxShDegree', min: 0, max: 3, step: 1 });
-    maxSh.element.title = labels.reimportHint;
-    bind(pack, 'packHighPrecisionEnabled', { label: 'highPrecisionEnabled' });
-    const repack = bind(pack, 'repackEnabled', { label: 'repackEnabled' });
-    repack.element.title = labels.repackTip;
-    const radial = bind(sort, 'radial', { label: 'radial' });
-    radial.element.title = labels.radialTip;
-    bind(pack, 'precalculateEnabled', { label: 'precalculateEnabled' });
-    bind(pack, 'cameraRelativeEnabled', { label: 'cameraRelativeEnabled' });
-    bind(raster, 'preBlurAmount', { label: 'preBlurAmount', min: 0, max: 1, step: 0.1 });
-    bind(raster, 'blurAmount', { label: 'blurAmount', min: 0, max: 1, step: 0.1 });
-    bind(raster, 'focalAdjustment', { label: 'focalAdjustment', min: 0.5, max: 2, step: 0.1 });
-    bind(raster, 'detailCullingThreshold', { label: 'detailCullingThreshold', min: 0, max: 8, step: 1 });
-    bind(raster, 'detailCullingAlphaEnabled', { label: 'detailCullingAlphaEnabled' });
-    bind(raster, 'maxPixelRadius', { label: 'maxPixelRadius', min: 1, max: 1024, step: 1 });
-    bind(raster, 'maxStdDev', { label: 'maxStdDev', min: 5, max: 8, step: 1 });
-    bind(sort, 'minIntervalMs', { label: 'minIntervalMs', min: 0, max: 160, step: 16 });
-    bind(sort, 'sortSplatDistance', { label: 'sortSplatDistance', min: 0, max: 1, step: 0.01 });
-    bind(sort, 'sortSplatCoorient', {
-        label: 'sortSplatCoorient',
-        min: 0,
-        max: 1,
-        step: 0.000001,
-        format: (value: number) => String(Number(value.toFixed(6))),
-    });
-    bind(sort, 'sortCameraDistance', { label: 'sortCameraDistance', min: 0, max: 1, step: 0.01 });
-    bind(sort, 'sortCameraCoorient', {
-        label: 'sortCameraCoorient',
-        min: 0,
-        max: 1,
-        step: 0.000001,
-        format: (value: number) => String(Number(value.toFixed(6))),
-    });
-    bind(composite, 'compositeEnabled', { label: 'enabled' });
-    bind(composite, 'renderAttachHighPrecisionEnabled', { label: 'highPrecisionEnabled' });
-    bind(composite, 'toneMapping', {
-        label: 'toneMapping',
-        options: {
-            Linear: ToneMapping.Linear,
-            Reinhard: ToneMapping.Reinhard,
-            ACES: ToneMapping.ACES,
-            ACESFilmic: ToneMapping.ACESFilmic,
-            Neutral: ToneMapping.Neutral,
-        },
-    });
-    bind(composite, 'exposure', { label: 'exposure', min: 0.1, max: 4, step: 0.1 });
-
-    const highlight = pane.addFolder({ title: labels.highlightSettings, expanded: false });
-    bind(highlight, 'highlightEnabled', { label: 'enabled' });
-    bind(highlight, 'highlightSize', { label: 'size', min: 1, max: 10, step: 1 });
-    bind(highlight, 'highlightColor', { label: 'color' });
-
-    const lod = pane.addFolder({ title: labels.lodSettings, expanded: false });
-    bind(lod, 'lodMinLevel', { label: 'minLevel', min: 0, max: 4, step: 1 });
-    bind(lod, 'lodMovingMinLevel', { label: 'movingMinLevel', min: 0, max: 4, step: 1 });
-    bind(lod, 'lodMaxBudget', {
-        label: 'maxBudget',
-        min: 1_000_000,
-        max: 40_000_000,
-        step: 100_000,
-    });
-    bind(lod, 'lodPixelLimitEnabled', { label: 'pixelLimitEnabled' });
-    bind(lod, 'lodFrustumCullingEnabled', { label: 'frustumCullingEnabled' });
-    bind(lod, 'lodHysteresisTicks', { label: 'hysteresisTicks', min: 1, max: 10, step: 1 });
-    bind(lod, 'lodSchedulerParallelCounts', {
-        label: 'schedulerParallelCounts',
-        min: 1,
-        max: 16,
-        step: 1,
-    });
-    bind(lod, 'lodSchedulerExistingTaskLimit', {
-        label: 'schedulerExistingTaskLimit',
-        min: 1,
-        max: 128,
-        step: 1,
-    });
-    bind(lod, 'lodSchedulerMinDuration', {
-        label: 'schedulerMinDuration',
-        min: 16,
-        max: 1600,
-        step: 16,
-    });
-
-    for (const input of container.querySelectorAll<HTMLInputElement>('.tp-ckbv_i')) {
+        const input = el('input', 'vcfg-switch');
+        input.type = 'checkbox';
         input.setAttribute('role', 'switch');
-        input.setAttribute('aria-label', input.closest('.tp-lblv')!.querySelector('.tp-lblv_l')!.textContent!);
+        input.setAttribute('aria-label', options.label);
+
+        input.addEventListener(
+            'change',
+            () => {
+                params[options.key] = input.checked;
+                notifyChange(options.key);
+            },
+            { signal },
+        );
+
+        syncers.push(() => {
+            input.checked = params[options.key];
+        });
+
+        row.append(input);
+        return row;
+    };
+
+    const createSegmentedField = <K extends Exclude<keyof ViewerParams, 'splattingPreset'>>(options: {
+        key: K;
+        label: string;
+        tip?: string;
+        choices: Array<{ label: string; value: ViewerParams[K] }>;
+    }) => {
+        const field = el('div', 'vcfg-field vcfg-segmented-field');
+        if (options.tip) {
+            field.title = options.tip;
+        }
+        const header = el('div', 'vcfg-field-header');
+        header.append(createLabelWithTip(options.label, options.tip));
+
+        const group = el('div', 'vcfg-segmented');
+        group.setAttribute('role', 'group');
+        group.setAttribute('aria-label', options.label);
+        group.style.setProperty('--vcfg-cols', String(options.choices.length));
+
+        const buttons = options.choices.map(choice => {
+            const btn = el('button', 'vcfg-segmented-btn', choice.label);
+            btn.type = 'button';
+            btn.addEventListener(
+                'click',
+                () => {
+                    if (params[options.key] === choice.value) {
+                        return;
+                    }
+                    params[options.key] = choice.value;
+                    notifyChange(options.key);
+                },
+                { signal },
+            );
+            group.append(btn);
+            return { btn, value: choice.value };
+        });
+
+        syncers.push(() => {
+            const current = params[options.key];
+            for (const item of buttons) {
+                item.btn.setAttribute('aria-pressed', String(item.value === current));
+            }
+        });
+
+        field.append(header, group);
+        return field;
+    };
+
+    const createSelectField = <K extends Exclude<keyof ViewerParams, 'splattingPreset'>>(options: {
+        key: K;
+        label: string;
+        tip?: string;
+        choices: Array<{ label: string; value: ViewerParams[K] }>;
+        parse: (raw: string) => ViewerParams[K];
+    }) => {
+        const row = el('label', 'vcfg-inline-row');
+        if (options.tip) {
+            row.title = options.tip;
+        }
+        row.append(createLabelWithTip(options.label, options.tip));
+
+        const selectWrap = el('span', 'vcfg-select-wrap');
+        const select = el('select', 'vcfg-select');
+        for (const choice of options.choices) {
+            const opt = el('option', undefined, choice.label);
+            opt.value = String(choice.value);
+            select.append(opt);
+        }
+        selectWrap.append(select);
+        selectWrap.insertAdjacentHTML('beforeend', SECTION_ICONS.selectChevron);
+
+        select.addEventListener(
+            'change',
+            () => {
+                params[options.key] = options.parse(select.value);
+                notifyChange(options.key);
+            },
+            { signal },
+        );
+
+        syncers.push(() => {
+            select.value = String(params[options.key]);
+        });
+
+        row.append(selectWrap);
+        return row;
+    };
+
+    const createColorField = (options: { key: 'highlightColor'; label: string }) => {
+        const row = el('div', 'vcfg-inline-row');
+        row.append(createLabelWithTip(options.label));
+
+        const controls = el('div', 'vcfg-color-controls');
+        const swatchWrap = el('label', 'vcfg-color-swatch');
+        const picker = el('input');
+        picker.type = 'color';
+        picker.setAttribute('aria-label', options.label);
+        swatchWrap.append(picker);
+
+        const hexInput = el('input', 'vcfg-hex-input');
+        hexInput.type = 'text';
+        hexInput.maxLength = 7;
+        hexInput.spellcheck = false;
+        hexInput.setAttribute('aria-label', `${options.label} hex`);
+
+        const commitHex = (raw: string) => {
+            const normalized = raw.trim().startsWith('#') ? raw.trim() : `#${raw.trim()}`;
+            if (!/^#[\da-f]{6}$/iu.test(normalized)) {
+                sync();
+                return;
+            }
+            const lower = normalized.toLowerCase();
+            if (params[options.key] === lower) {
+                sync();
+                return;
+            }
+            params[options.key] = lower;
+            notifyChange(options.key);
+        };
+
+        picker.addEventListener(
+            'input',
+            () => {
+                commitHex(picker.value);
+            },
+            { signal },
+        );
+
+        hexInput.addEventListener(
+            'change',
+            () => {
+                commitHex(hexInput.value);
+            },
+            { signal },
+        );
+
+        const sync = () => {
+            const color = params[options.key];
+            picker.value = color;
+            swatchWrap.style.setProperty('--vcfg-swatch', color);
+            if (document.activeElement !== hexInput) {
+                hexInput.value = color.toUpperCase();
+            }
+        };
+
+        syncers.push(sync);
+        controls.append(swatchWrap, hexInput);
+        row.append(controls);
+        return row;
+    };
+
+    const createAccordionCard = (options: {
+        title: string;
+        icon: string;
+        summary?: () => string;
+        toggleKey?: BooleanParamKey;
+        colorDotKey?: 'highlightColor';
+        expanded?: boolean;
+    }) => {
+        const details = el('details', 'vcfg-card vcfg-group');
+        if (options.expanded) {
+            details.open = true;
+        }
+
+        const summaryEl = el('summary', 'vcfg-group-header');
+        const titleWrap = el('span', 'vcfg-group-title');
+        const iconSpan = el('span', 'vcfg-group-icon');
+        iconSpan.innerHTML = options.icon;
+        titleWrap.append(iconSpan, el('span', undefined, options.title));
+
+        const meta = el('span', 'vcfg-group-meta');
+        if (options.colorDotKey) {
+            const colorKey = options.colorDotKey;
+            const dot = el('span', 'vcfg-color-dot');
+            syncers.push(() => {
+                dot.style.background = params[colorKey];
+                dot.dataset.active = String(options.toggleKey ? params[options.toggleKey] : true);
+            });
+            meta.append(dot);
+        }
+
+        if (options.summary) {
+            const summaryBadge = el('span', 'vcfg-group-badge');
+            const getSummary = options.summary;
+            syncers.push(() => {
+                const text = getSummary();
+                summaryBadge.textContent = text;
+                summaryBadge.hidden = !text;
+            });
+            meta.append(summaryBadge);
+        }
+
+        if (options.toggleKey) {
+            const toggleKey = options.toggleKey;
+            const toggle = el('input', 'vcfg-switch vcfg-header-switch');
+            toggle.type = 'checkbox';
+            toggle.setAttribute('role', 'switch');
+            toggle.setAttribute('aria-label', options.title);
+            toggle.addEventListener(
+                'click',
+                event => {
+                    event.stopPropagation();
+                },
+                { signal },
+            );
+            toggle.addEventListener(
+                'keyup',
+                event => {
+                    if (event.key === ' ' || event.key === 'Enter') {
+                        event.stopPropagation();
+                    }
+                },
+                { signal },
+            );
+            toggle.addEventListener(
+                'change',
+                () => {
+                    params[toggleKey] = toggle.checked;
+                    notifyChange(toggleKey);
+                },
+                { signal },
+            );
+            syncers.push(() => {
+                toggle.checked = params[toggleKey];
+                details.dataset.enabled = String(params[toggleKey]);
+            });
+            meta.append(toggle);
+        }
+
+        meta.insertAdjacentHTML('beforeend', SECTION_ICONS.chevron);
+        summaryEl.append(titleWrap, meta);
+
+        const body = el('div', 'vcfg-group-body');
+        details.append(summaryEl, body);
+        return { details, body };
+    };
+
+    // --- 1. Overview Card: Preset + pixelRatio ---
+    const overviewCard = el('section', 'vcfg-card vcfg-overview-card');
+
+    const presetBlock = el('div', 'vcfg-preset-block');
+    const presetRow = el('label', 'vcfg-inline-row');
+    presetRow.title = labels.presetPackTypeTip;
+    presetRow.append(createLabelWithTip(labels.preset));
+
+    const presetSelectWrap = el('span', 'vcfg-select-wrap');
+    const presetSelect = el('select', 'vcfg-select');
+    presetSelect.setAttribute('aria-label', labels.preset);
+
+    const presetItems: Array<{ id: SplattingPresetId; label: string }> = [
+        { id: 'custom', label: labels.presetCustom },
+        { id: 'maxQuality', label: labels.presetMaxQuality },
+        { id: 'qualityFirst', label: labels.presetQualityFirst },
+        { id: 'balanced', label: labels.presetBalanced },
+        { id: 'performanceFirst', label: labels.presetPerformanceFirst },
+        { id: 'extremePerformance', label: labels.presetExtremePerformance },
+    ];
+
+    for (const item of presetItems) {
+        const opt = el('option', undefined, item.label);
+        opt.value = item.id;
+        presetSelect.append(opt);
     }
+
+    presetSelectWrap.append(presetSelect);
+    presetSelectWrap.insertAdjacentHTML('beforeend', SECTION_ICONS.selectChevron);
+    presetRow.append(presetSelectWrap);
+
+    presetSelect.addEventListener(
+        'change',
+        () => {
+            const nextPreset = presetSelect.value as SplattingPresetId;
+            if (nextPreset === 'custom') {
+                params.splattingPreset = 'custom';
+                onChange();
+                return;
+            }
+            applySplattingPreset(params, nextPreset, shouldKeepPrecalculateDisabled());
+            refreshProgrammatic();
+            onChange();
+        },
+        { signal },
+    );
+
+    syncers.push(() => {
+        presetSelect.value = params.splattingPreset;
+    });
+
+    presetBlock.append(presetRow, el('p', 'vcfg-inline-hint', labels.presetPackTypeTip));
+
+    overviewCard.append(presetBlock);
+    overviewCard.append(el('div', 'vcfg-divider'));
+    overviewCard.append(
+        createSliderField({
+            key: 'pixelRatio',
+            label: 'pixelRatio',
+            min: 0.5,
+            max: Math.max(2, window.devicePixelRatio),
+            step: 0.1,
+            unit: '×',
+        }),
+    );
+
+    root.append(overviewCard);
+
+    // --- 2. Pipeline Accordion Cards ---
+    const groupsContainer = el('div', 'vcfg-groups');
+
+    // Import / Pack
+    const pack = createAccordionCard({
+        title: labels.packingSettings,
+        icon: SECTION_ICONS.pack,
+        summary: () => `${PACK_TYPE_SHORT_LABELS[params.splatPackType]} · SH${params.maxSh}`,
+    });
+    pack.body.append(
+        createSegmentedField({
+            key: 'splatPackType',
+            label: 'packType',
+            tip: labels.reimportHint,
+            choices: [
+                { label: 'Compressed', value: SplatPackType.Compressed },
+                { label: 'Super', value: SplatPackType.SuperCompressed },
+                { label: 'SOG', value: SplatPackType.Sog },
+            ],
+        }),
+        createSegmentedField({
+            key: 'maxSh',
+            label: 'maxShDegree',
+            tip: labels.reimportHint,
+            choices: [
+                { label: '0', value: 0 },
+                { label: '1', value: 1 },
+                { label: '2', value: 2 },
+                { label: '3', value: 3 },
+            ],
+        }),
+        el('p', 'vcfg-inline-hint', labels.reimportHint),
+        el('div', 'vcfg-divider'),
+        createSwitchField({ key: 'packHighPrecisionEnabled', label: 'highPrecisionEnabled' }),
+        createSwitchField({ key: 'repackEnabled', label: 'repackEnabled', tip: labels.repackTip }),
+        createSwitchField({ key: 'precalculateEnabled', label: 'precalculateEnabled' }),
+        createSwitchField({ key: 'cameraRelativeEnabled', label: 'cameraRelativeEnabled' }),
+    );
+    groupsContainer.append(pack.details);
+
+    // Raster
+    const raster = createAccordionCard({
+        title: labels.rasterSettings,
+        icon: SECTION_ICONS.raster,
+        summary: () => `σ ${params.maxStdDev} · Cull ${params.detailCullingThreshold}`,
+    });
+    raster.body.append(
+        createSliderField({ key: 'preBlurAmount', label: 'preBlurAmount', min: 0, max: 1, step: 0.1 }),
+        createSliderField({ key: 'blurAmount', label: 'blurAmount', min: 0, max: 1, step: 0.1 }),
+        createSliderField({ key: 'focalAdjustment', label: 'focalAdjustment', min: 0.5, max: 2, step: 0.1 }),
+        createSliderField({
+            key: 'detailCullingThreshold',
+            label: 'detailCullingThreshold',
+            min: 0,
+            max: 8,
+            step: 1,
+            unit: 'px',
+        }),
+        createSwitchField({ key: 'detailCullingAlphaEnabled', label: 'detailCullingAlphaEnabled' }),
+        createSliderField({
+            key: 'maxPixelRadius',
+            label: 'maxPixelRadius',
+            min: 1,
+            max: 1024,
+            step: 1,
+            unit: 'px',
+        }),
+        createSliderField({ key: 'maxStdDev', label: 'maxStdDev', min: 5, max: 8, step: 1 }),
+    );
+    groupsContainer.append(raster.details);
+
+    // Sort
+    const sort = createAccordionCard({
+        title: labels.sortSettings,
+        icon: SECTION_ICONS.sort,
+        summary: () =>
+            `${params.radial ? 'Radial' : 'Depth'}${params.minIntervalMs > 0 ? ` · ${params.minIntervalMs}ms` : ''}`,
+    });
+    sort.body.append(
+        createSwitchField({ key: 'radial', label: 'radial', tip: labels.radialTip }),
+        createSliderField({ key: 'minIntervalMs', label: 'minIntervalMs', min: 0, max: 160, step: 16, unit: 'ms' }),
+        createSliderField({ key: 'sortSplatDistance', label: 'sortSplatDistance', min: 0, max: 1, step: 0.01 }),
+        createSliderField({
+            key: 'sortSplatCoorient',
+            label: 'sortSplatCoorient',
+            min: 0,
+            max: 1,
+            step: 0.000001,
+            format: value => String(Number(value.toFixed(6))),
+        }),
+        createSliderField({ key: 'sortCameraDistance', label: 'sortCameraDistance', min: 0, max: 1, step: 0.01 }),
+        createSliderField({
+            key: 'sortCameraCoorient',
+            label: 'sortCameraCoorient',
+            min: 0,
+            max: 1,
+            step: 0.000001,
+            format: value => String(Number(value.toFixed(6))),
+        }),
+    );
+    groupsContainer.append(sort.details);
+
+    // Composite
+    const composite = createAccordionCard({
+        title: labels.compositeSettings,
+        icon: SECTION_ICONS.composite,
+        toggleKey: 'compositeEnabled',
+        summary: () => (params.compositeEnabled ? (TONE_MAPPING_LABELS.get(params.toneMapping) ?? '') : ''),
+    });
+    composite.body.append(
+        createSwitchField({ key: 'renderAttachHighPrecisionEnabled', label: 'highPrecisionEnabled' }),
+        createSelectField({
+            key: 'toneMapping',
+            label: 'toneMapping',
+            choices: TONE_MAPPING_OPTIONS,
+            parse: raw => Number(raw) as ToneMappingValue,
+        }),
+        createSliderField({ key: 'exposure', label: 'exposure', min: 0.1, max: 4, step: 0.1 }),
+    );
+    groupsContainer.append(composite.details);
+
+    // HighlightKernel
+    const highlight = createAccordionCard({
+        title: labels.highlightSettings,
+        icon: SECTION_ICONS.highlight,
+        toggleKey: 'highlightEnabled',
+        colorDotKey: 'highlightColor',
+        summary: () => (params.highlightEnabled ? `${params.highlightSize}px` : ''),
+    });
+    highlight.body.append(
+        createSliderField({ key: 'highlightSize', label: 'size', min: 1, max: 10, step: 1, unit: 'px' }),
+        createColorField({ key: 'highlightColor', label: 'color' }),
+    );
+    groupsContainer.append(highlight.details);
+
+    // LOD
+    const lod = createAccordionCard({
+        title: labels.lodSettings,
+        icon: SECTION_ICONS.lod,
+        summary: () => `${formatBudgetShort(params.lodMaxBudget)} · L${params.lodMinLevel}`,
+    });
+    lod.body.append(
+        createSliderField({ key: 'lodMinLevel', label: 'minLevel', min: 0, max: 4, step: 1 }),
+        createSliderField({ key: 'lodMovingMinLevel', label: 'movingMinLevel', min: 0, max: 4, step: 1 }),
+        createSliderField({
+            key: 'lodMaxBudget',
+            label: 'maxBudget',
+            min: 1_000_000,
+            max: 40_000_000,
+            step: 100_000,
+        }),
+        createSwitchField({ key: 'lodPixelLimitEnabled', label: 'pixelLimitEnabled' }),
+        createSwitchField({ key: 'lodFrustumCullingEnabled', label: 'frustumCullingEnabled' }),
+        createSliderField({ key: 'lodHysteresisTicks', label: 'hysteresisTicks', min: 1, max: 10, step: 1 }),
+        createSliderField({
+            key: 'lodSchedulerParallelCounts',
+            label: 'schedulerParallelCounts',
+            min: 1,
+            max: 16,
+            step: 1,
+        }),
+        createSliderField({
+            key: 'lodSchedulerExistingTaskLimit',
+            label: 'schedulerExistingTaskLimit',
+            min: 1,
+            max: 128,
+            step: 1,
+        }),
+        createSliderField({
+            key: 'lodSchedulerMinDuration',
+            label: 'schedulerMinDuration',
+            min: 16,
+            max: 1600,
+            step: 16,
+            unit: 'ms',
+        }),
+    );
+    groupsContainer.append(lod.details);
+
+    root.append(groupsContainer);
+    container.replaceChildren(root);
+    syncAll();
 
     return {
         dispose() {
-            pane.dispose();
+            lifetime.abort();
+            root.remove();
         },
         refreshProgrammatic,
     };
