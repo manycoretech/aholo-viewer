@@ -343,6 +343,68 @@ jobs:
           test -x "$binary"
           printf '%s' '{"version":1,"tasks":[]}' | "$binary" -
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Test E2E verifier
+        run: node --test packages/splat-transform-native/source/tests/e2e/verify.test.mjs
+
+      - name: Install Vulkan runtime (macOS)
+        if: startsWith(matrix.os, 'macos')
+        run: |
+          brew install vulkan-loader molten-vk
+          VK_DRIVER_FILES="$(brew --prefix molten-vk)/etc/vulkan/icd.d/MoltenVK_icd.json"
+          test -s "$(brew --prefix)/lib/libvulkan.dylib"
+          test -s "$VK_DRIVER_FILES"
+          echo "VK_DRIVER_FILES=$VK_DRIVER_FILES" >> "$GITHUB_ENV"
+
+      - name: Cache E2E datasets
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/splat-transform-e2e-data
+          key: splat-transform-e2e-data-${{ hashFiles('packages/splat-transform-native/source/tests/e2e/datasets.json') }}
+          enableCrossOsArchive: true
+
+      - name: Prepare E2E datasets
+        run: node packages/splat-transform-native/source/tests/e2e/run.mjs --download-only --data-dir "${{ runner.temp }}/splat-transform-e2e-data"
+
+      - name: Run E2E tests (Windows)
+        if: startsWith(matrix.os, 'windows')
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node packages/splat-transform-native/source/tests/e2e/run.mjs `
+            --binary "./packages/splat-transform-native/splat-transform-${{ matrix.target }}/${{ matrix.executable }}" `
+            --data-dir "${{ runner.temp }}/splat-transform-e2e-data" `
+            --out-dir "${{ runner.temp }}/splat-transform-e2e-out" `
+            --no-download
+
+      - name: Run E2E tests (macOS)
+        if: startsWith(matrix.os, 'macos')
+        run: |
+          node packages/splat-transform-native/source/tests/e2e/run.mjs \
+            --binary "./packages/splat-transform-native/splat-transform-${{ matrix.target }}/${{ matrix.executable }}" \
+            --data-dir "${{ runner.temp }}/splat-transform-e2e-data" \
+            --out-dir "${{ runner.temp }}/splat-transform-e2e-out" \
+            --no-download \
+            --require-gpu
+
+      - name: Run E2E tests (Linux)
+        if: startsWith(matrix.os, 'ubuntu')
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/work" \
+            -v "${{ runner.temp }}/splat-transform-e2e-data:/e2e-data:ro" \
+            -w /work \
+            aholo-native-linux:22.04 \
+            node packages/splat-transform-native/source/tests/e2e/run.mjs \
+              --binary "./packages/splat-transform-native/splat-transform-${{ matrix.target }}/${{ matrix.executable }}" \
+              --data-dir /e2e-data \
+              --out-dir /tmp/splat-transform-e2e-out \
+              --no-download \
+              --require-gpu
+
       - name: Upload native package
         uses: actions/upload-artifact@v7
         with:

@@ -67,8 +67,12 @@ RUN case "${TARGETARCH}" in \
     && chmod +x /usr/bin/ninja \
     && rm /tmp/ninja.zip
 
-# The regression test suite also uses this image and needs Node.js. Resolve
-# NODE_VERSION through fnm; consumers install their pinned pnpm on demand.
+# Native E2E regression tests also use this image and need Node.js plus a
+# runtime Vulkan loader and software ICD (lavapipe). Keep libvulkan-dev absent
+# so the binary stays free of a dynamic libvulkan NEEDED entry.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libvulkan1 mesa-vulkan-drivers \
+    && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL https://fnm.vercel.app/install | bash -s -- --skip-shell
 ENV FNM_DIR=/root/.local/share/fnm \
     PATH="/root/.local/share/fnm:${PATH}"

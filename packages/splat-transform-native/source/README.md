@@ -226,4 +226,11 @@ ctest --preset x64-windows-static
 
 GPU tests are opt-in and require a working Vulkan device. The e-means tests check nearest-label ties across tiles, weighted EMA updates, splits, wrapping batches and closing means. Run `splat_transform_gpu_tests --large` separately to exercise e-means labels above 65,535, and voxel candidate generation and dilation across the 65535-workgroup X boundary. It requires additional host and device memory. Default CI tests cover formats, task contracts, compression, CPU topology, concurrent first pool access, nested scheduling, task lifetime during exceptions, and the embedded shader modules' storage strides, member offsets, push constants, and shared-memory sizes without initializing Vulkan. Linux also checks that required GLIBC versions do not exceed 2.35 and that the executable has no dynamic libstdc++, libgcc, or Vulkan loader dependency.
 
-CLI regression checks live in the separate [splat-transform-test-suite](https://github.com/manycoretech/splat-transform-test-suite) repository. Its verifier compares the 1.x log format, generated LOD metadata, and output files. The npm wrapper package contains no tests or benchmark harnesses.
+Real-scene native E2E regression tests live under `tests/e2e/` (`datasets.json`, `run.mjs`, `verify.mjs`, `verify.test.mjs`, and `baselines/*.json`) and run in `.github/workflows/build-native.yaml` directly against each built native executable. They exercise `--list-gpu`, `AutoLod`, `AutoChunkLod`, `Split` (default octree split on `bear` and `splitNormal: "Z"` planar split on `xiaozhen`), and a multi-batch (>64 MiB) PLY streaming roundtrip, comparing generated logs, output file counts, and `lod-meta.json` structure and ranges with cross-platform tolerances (1 point or 1% for generated counts and nonzero offsets; `1e-4` absolute or relative for bounding-box coordinates). Run them locally with:
+
+```sh
+node --test tests/e2e/verify.test.mjs
+node tests/e2e/run.mjs
+```
+
+Use `--update-baselines` after intentional output changes and recheck across platforms before adjusting tolerances. The npm wrapper package contains no tests or benchmark harnesses.

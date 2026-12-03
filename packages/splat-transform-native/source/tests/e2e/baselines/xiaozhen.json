@@ -1,0 +1,1483 @@
+{
+  "auto": {
+    "kind": "auto",
+    "read": {
+      "count": 3999275,
+      "sh": 3
+    },
+    "expected": {
+      "count": 1199783,
+      "percent": "30.00%",
+      "ratio": "0.3",
+      "counts": "Infinity"
+    },
+    "result": {
+      "count": 1200589,
+      "percent": 100.07
+    },
+    "write": {
+      "file": "xiaozhen.spz",
+      "count": 1200589,
+      "sh": 3
+    }
+  },
+  "autoChunk": {
+    "kind": "auto-chunk",
+    "read": {
+      "count": 3999275,
+      "sh": 3
+    },
+    "total": {
+      "blocks": 25,
+      "chunkFiles": 71
+    },
+    "levels": [
+      {
+        "level": 0,
+        "target": "100.00%",
+        "count": 3999275,
+        "actual": 100
+      },
+      {
+        "level": 1,
+        "target": "50.00%",
+        "count": 1999648,
+        "actual": 50
+      },
+      {
+        "level": 2,
+        "target": "25.00%",
+        "count": 999837,
+        "actual": 25
+      },
+      {
+        "level": 3,
+        "target": "5.00%",
+        "count": 199985,
+        "actual": 5
+      },
+      {
+        "level": 4,
+        "target": "1.00%",
+        "count": 44071,
+        "actual": 1.1
+      }
+    ],
+    "bundle": {
+      "files": 72
+    },
+    "writes": [
+      {
+        "file": "lod-meta.json",
+        "current": 1,
+        "total": 72
+      },
+      {
+        "file": "chunk_0.spz",
+        "current": 2,
+        "total": 72
+      },
+      {
+        "file": "chunk_1.spz",
+        "current": 3,
+        "total": 72
+      },
+      {
+        "file": "chunk_2.spz",
+        "current": 4,
+        "total": 72
+      },
+      {
+        "file": "chunk_3.spz",
+        "current": 5,
+        "total": 72
+      },
+      {
+        "file": "chunk_4.spz",
+        "current": 6,
+        "total": 72
+      },
+      {
+        "file": "chunk_5.spz",
+        "current": 7,
+        "total": 72
+      },
+      {
+        "file": "chunk_6.spz",
+        "current": 8,
+        "total": 72
+      },
+      {
+        "file": "chunk_7.spz",
+        "current": 9,
+        "total": 72
+      },
+      {
+        "file": "chunk_8.spz",
+        "current": 10,
+        "total": 72
+      },
+      {
+        "file": "chunk_9.spz",
+        "current": 11,
+        "total": 72
+      },
+      {
+        "file": "chunk_10.spz",
+        "current": 12,
+        "total": 72
+      },
+      {
+        "file": "chunk_11.spz",
+        "current": 13,
+        "total": 72
+      },
+      {
+        "file": "chunk_12.spz",
+        "current": 14,
+        "total": 72
+      },
+      {
+        "file": "chunk_13.spz",
+        "current": 15,
+        "total": 72
+      },
+      {
+        "file": "chunk_14.spz",
+        "current": 16,
+        "total": 72
+      },
+      {
+        "file": "chunk_15.spz",
+        "current": 17,
+        "total": 72
+      },
+      {
+        "file": "chunk_16.spz",
+        "current": 18,
+        "total": 72
+      },
+      {
+        "file": "chunk_17.spz",
+        "current": 19,
+        "total": 72
+      },
+      {
+        "file": "chunk_18.spz",
+        "current": 20,
+        "total": 72
+      },
+      {
+        "file": "chunk_19.spz",
+        "current": 21,
+        "total": 72
+      },
+      {
+        "file": "chunk_20.spz",
+        "current": 22,
+        "total": 72
+      },
+      {
+        "file": "chunk_21.spz",
+        "current": 23,
+        "total": 72
+      },
+      {
+        "file": "chunk_22.spz",
+        "current": 24,
+        "total": 72
+      },
+      {
+        "file": "chunk_23.spz",
+        "current": 25,
+        "total": 72
+      },
+      {
+        "file": "chunk_24.spz",
+        "current": 26,
+        "total": 72
+      },
+      {
+        "file": "chunk_25.spz",
+        "current": 27,
+        "total": 72
+      },
+      {
+        "file": "chunk_26.spz",
+        "current": 28,
+        "total": 72
+      },
+      {
+        "file": "chunk_27.spz",
+        "current": 29,
+        "total": 72
+      },
+      {
+        "file": "chunk_28.spz",
+        "current": 30,
+        "total": 72
+      },
+      {
+        "file": "chunk_29.spz",
+        "current": 31,
+        "total": 72
+      },
+      {
+        "file": "chunk_30.spz",
+        "current": 32,
+        "total": 72
+      },
+      {
+        "file": "chunk_31.spz",
+        "current": 33,
+        "total": 72
+      },
+      {
+        "file": "chunk_32.spz",
+        "current": 34,
+        "total": 72
+      },
+      {
+        "file": "chunk_33.spz",
+        "current": 35,
+        "total": 72
+      },
+      {
+        "file": "chunk_34.spz",
+        "current": 36,
+        "total": 72
+      },
+      {
+        "file": "chunk_35.spz",
+        "current": 37,
+        "total": 72
+      },
+      {
+        "file": "chunk_36.spz",
+        "current": 38,
+        "total": 72
+      },
+      {
+        "file": "chunk_37.spz",
+        "current": 39,
+        "total": 72
+      },
+      {
+        "file": "chunk_38.spz",
+        "current": 40,
+        "total": 72
+      },
+      {
+        "file": "chunk_39.spz",
+        "current": 41,
+        "total": 72
+      },
+      {
+        "file": "chunk_40.spz",
+        "current": 42,
+        "total": 72
+      },
+      {
+        "file": "chunk_41.spz",
+        "current": 43,
+        "total": 72
+      },
+      {
+        "file": "chunk_42.spz",
+        "current": 44,
+        "total": 72
+      },
+      {
+        "file": "chunk_43.spz",
+        "current": 45,
+        "total": 72
+      },
+      {
+        "file": "chunk_44.spz",
+        "current": 46,
+        "total": 72
+      },
+      {
+        "file": "chunk_45.spz",
+        "current": 47,
+        "total": 72
+      },
+      {
+        "file": "chunk_46.spz",
+        "current": 48,
+        "total": 72
+      },
+      {
+        "file": "chunk_47.spz",
+        "current": 49,
+        "total": 72
+      },
+      {
+        "file": "chunk_48.spz",
+        "current": 50,
+        "total": 72
+      },
+      {
+        "file": "chunk_49.spz",
+        "current": 51,
+        "total": 72
+      },
+      {
+        "file": "chunk_50.spz",
+        "current": 52,
+        "total": 72
+      },
+      {
+        "file": "chunk_51.spz",
+        "current": 53,
+        "total": 72
+      },
+      {
+        "file": "chunk_52.spz",
+        "current": 54,
+        "total": 72
+      },
+      {
+        "file": "chunk_53.spz",
+        "current": 55,
+        "total": 72
+      },
+      {
+        "file": "chunk_54.spz",
+        "current": 56,
+        "total": 72
+      },
+      {
+        "file": "chunk_55.spz",
+        "current": 57,
+        "total": 72
+      },
+      {
+        "file": "chunk_56.spz",
+        "current": 58,
+        "total": 72
+      },
+      {
+        "file": "chunk_57.spz",
+        "current": 59,
+        "total": 72
+      },
+      {
+        "file": "chunk_58.spz",
+        "current": 60,
+        "total": 72
+      },
+      {
+        "file": "chunk_59.spz",
+        "current": 61,
+        "total": 72
+      },
+      {
+        "file": "chunk_60.spz",
+        "current": 62,
+        "total": 72
+      },
+      {
+        "file": "chunk_61.spz",
+        "current": 63,
+        "total": 72
+      },
+      {
+        "file": "chunk_62.spz",
+        "current": 64,
+        "total": 72
+      },
+      {
+        "file": "chunk_63.spz",
+        "current": 65,
+        "total": 72
+      },
+      {
+        "file": "chunk_64.spz",
+        "current": 66,
+        "total": 72
+      },
+      {
+        "file": "chunk_65.spz",
+        "current": 67,
+        "total": 72
+      },
+      {
+        "file": "chunk_66.spz",
+        "current": 68,
+        "total": 72
+      },
+      {
+        "file": "chunk_67.spz",
+        "current": 69,
+        "total": 72
+      },
+      {
+        "file": "chunk_68.spz",
+        "current": 70,
+        "total": 72
+      },
+      {
+        "file": "chunk_69.spz",
+        "current": 71,
+        "total": 72
+      },
+      {
+        "file": "chunk_70.spz",
+        "current": 72,
+        "total": 72
+      }
+    ]
+  },
+  "split": {
+    "kind": "split",
+    "read": {
+      "count": 3999275,
+      "sh": 3
+    },
+    "blockPrecision": 400000,
+    "bundle": {
+      "files": 25
+    },
+    "writes": [
+      {
+        "file": "block_0.spz",
+        "current": 1,
+        "total": 25
+      },
+      {
+        "file": "block_1.spz",
+        "current": 2,
+        "total": 25
+      },
+      {
+        "file": "block_2.spz",
+        "current": 3,
+        "total": 25
+      },
+      {
+        "file": "block_3.spz",
+        "current": 4,
+        "total": 25
+      },
+      {
+        "file": "block_4.spz",
+        "current": 5,
+        "total": 25
+      },
+      {
+        "file": "block_5.spz",
+        "current": 6,
+        "total": 25
+      },
+      {
+        "file": "block_6.spz",
+        "current": 7,
+        "total": 25
+      },
+      {
+        "file": "block_7.spz",
+        "current": 8,
+        "total": 25
+      },
+      {
+        "file": "block_8.spz",
+        "current": 9,
+        "total": 25
+      },
+      {
+        "file": "block_9.spz",
+        "current": 10,
+        "total": 25
+      },
+      {
+        "file": "block_10.spz",
+        "current": 11,
+        "total": 25
+      },
+      {
+        "file": "block_11.spz",
+        "current": 12,
+        "total": 25
+      },
+      {
+        "file": "block_12.spz",
+        "current": 13,
+        "total": 25
+      },
+      {
+        "file": "block_13.spz",
+        "current": 14,
+        "total": 25
+      },
+      {
+        "file": "block_14.spz",
+        "current": 15,
+        "total": 25
+      },
+      {
+        "file": "block_15.spz",
+        "current": 16,
+        "total": 25
+      },
+      {
+        "file": "block_16.spz",
+        "current": 17,
+        "total": 25
+      },
+      {
+        "file": "block_17.spz",
+        "current": 18,
+        "total": 25
+      },
+      {
+        "file": "block_18.spz",
+        "current": 19,
+        "total": 25
+      },
+      {
+        "file": "block_19.spz",
+        "current": 20,
+        "total": 25
+      },
+      {
+        "file": "block_20.spz",
+        "current": 21,
+        "total": 25
+      },
+      {
+        "file": "block_21.spz",
+        "current": 22,
+        "total": 25
+      },
+      {
+        "file": "block_22.spz",
+        "current": 23,
+        "total": 25
+      },
+      {
+        "file": "block_23.spz",
+        "current": 24,
+        "total": 25
+      },
+      {
+        "file": "block_24.spz",
+        "current": 25,
+        "total": 25
+      }
+    ]
+  },
+  "lodMeta": {
+    "magicCode": 2500660,
+    "type": "lod-splat",
+    "version": "1.0",
+    "counts": 3999275,
+    "shDegree": 3,
+    "levels": 5,
+    "forwardBox": {
+      "min": [-3.1827316284179688, -4.644325256347656, -1.1743755340576172],
+      "max": [3.5665817260742188, 1.6532669067382812, 1.055307388305664]
+    },
+    "files": [
+      "chunk_0.spz",
+      "chunk_1.spz",
+      "chunk_2.spz",
+      "chunk_3.spz",
+      "chunk_4.spz",
+      "chunk_5.spz",
+      "chunk_6.spz",
+      "chunk_7.spz",
+      "chunk_8.spz",
+      "chunk_9.spz",
+      "chunk_10.spz",
+      "chunk_11.spz",
+      "chunk_12.spz",
+      "chunk_13.spz",
+      "chunk_14.spz",
+      "chunk_15.spz",
+      "chunk_16.spz",
+      "chunk_17.spz",
+      "chunk_18.spz",
+      "chunk_19.spz",
+      "chunk_20.spz",
+      "chunk_21.spz",
+      "chunk_22.spz",
+      "chunk_23.spz",
+      "chunk_24.spz",
+      "chunk_25.spz",
+      "chunk_26.spz",
+      "chunk_27.spz",
+      "chunk_28.spz",
+      "chunk_29.spz",
+      "chunk_30.spz",
+      "chunk_31.spz",
+      "chunk_32.spz",
+      "chunk_33.spz",
+      "chunk_34.spz",
+      "chunk_35.spz",
+      "chunk_36.spz",
+      "chunk_37.spz",
+      "chunk_38.spz",
+      "chunk_39.spz",
+      "chunk_40.spz",
+      "chunk_41.spz",
+      "chunk_42.spz",
+      "chunk_43.spz",
+      "chunk_44.spz",
+      "chunk_45.spz",
+      "chunk_46.spz",
+      "chunk_47.spz",
+      "chunk_48.spz",
+      "chunk_49.spz",
+      "chunk_50.spz",
+      "chunk_51.spz",
+      "chunk_52.spz",
+      "chunk_53.spz",
+      "chunk_54.spz",
+      "chunk_55.spz",
+      "chunk_56.spz",
+      "chunk_57.spz",
+      "chunk_58.spz",
+      "chunk_59.spz",
+      "chunk_60.spz",
+      "chunk_61.spz",
+      "chunk_62.spz",
+      "chunk_63.spz",
+      "chunk_64.spz",
+      "chunk_65.spz",
+      "chunk_66.spz",
+      "chunk_67.spz",
+      "chunk_68.spz",
+      "chunk_69.spz",
+      "chunk_70.spz"
+    ],
+    "permanentFiles": [0, 1],
+    "tree": [
+      {
+        "bound": {
+          "min": [-101.75811004638672, -64.66104888916016, -14.39775276184082],
+          "max": [-20.70155143737793, 62.6386833190918, 42.8891487121582]
+        },
+        "lods": [
+          {
+            "file": 2,
+            "offset": 0,
+            "count": 16795
+          },
+          {
+            "file": 3,
+            "offset": 0,
+            "count": 8397
+          },
+          {
+            "file": 4,
+            "offset": 0,
+            "count": 4198
+          },
+          {
+            "file": 0,
+            "offset": 0,
+            "count": 839
+          },
+          {
+            "file": 0,
+            "offset": 0,
+            "count": 839
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [-23.593910217285156, 18.327930450439453, -9.89437484741211],
+          "max": [55.55122375488281, 91.07801818847656, 24.601722717285156]
+        },
+        "lods": [
+          {
+            "file": 5,
+            "offset": 0,
+            "count": 102308
+          },
+          {
+            "file": 6,
+            "offset": 0,
+            "count": 51154
+          },
+          {
+            "file": 7,
+            "offset": 0,
+            "count": 25577
+          },
+          {
+            "file": 1,
+            "offset": 0,
+            "count": 5115
+          },
+          {
+            "file": 0,
+            "offset": 839,
+            "count": 1023
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [-51.61065673828125, -122.84552001953125, -28.895187377929688],
+          "max": [62.151790618896484, -32.921566009521484, 39.9586296081543]
+        },
+        "lods": [
+          {
+            "file": 0,
+            "offset": 1862,
+            "count": 35
+          },
+          {
+            "file": 0,
+            "offset": 1862,
+            "count": 35
+          },
+          {
+            "file": 0,
+            "offset": 1862,
+            "count": 35
+          },
+          {
+            "file": 0,
+            "offset": 1862,
+            "count": 35
+          },
+          {
+            "file": 0,
+            "offset": 1862,
+            "count": 35
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [75.02239990234375, -111.06566619873047, 13.536951065063477],
+          "max": [128.49761962890625, 66.68090057373047, 35.281898498535156]
+        },
+        "lods": [
+          {
+            "file": 0,
+            "offset": 1897,
+            "count": 1
+          },
+          {
+            "file": 0,
+            "offset": 1897,
+            "count": 1
+          },
+          {
+            "file": 0,
+            "offset": 1897,
+            "count": 1
+          },
+          {
+            "file": 0,
+            "offset": 1897,
+            "count": 1
+          },
+          {
+            "file": 0,
+            "offset": 1897,
+            "count": 1
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [-26.02239990234375, -78.50547790527344, -12.197227478027344],
+          "max": [21.79915428161621, -23.89093780517578, 17.706207275390625]
+        },
+        "lods": [
+          {
+            "file": 8,
+            "offset": 0,
+            "count": 15579
+          },
+          {
+            "file": 9,
+            "offset": 0,
+            "count": 7789
+          },
+          {
+            "file": 10,
+            "offset": 0,
+            "count": 3894
+          },
+          {
+            "file": 0,
+            "offset": 1898,
+            "count": 778
+          },
+          {
+            "file": 0,
+            "offset": 1898,
+            "count": 778
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [12.509698867797852, -27.632299423217773, -3.7161664962768555],
+          "max": [43.9035758972168, 24.230091094970703, 15.767443656921387]
+        },
+        "lods": [
+          {
+            "file": 11,
+            "offset": 0,
+            "count": 54661
+          },
+          {
+            "file": 12,
+            "offset": 0,
+            "count": 27330
+          },
+          {
+            "file": 13,
+            "offset": 0,
+            "count": 13665
+          },
+          {
+            "file": 1,
+            "offset": 5115,
+            "count": 2733
+          },
+          {
+            "file": 0,
+            "offset": 2676,
+            "count": 546
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [-24.675899505615234, -30.26551628112793, -8.36812686920166],
+          "max": [-3.165795087814331, 24.377939224243164, 12.394020080566406]
+        },
+        "lods": [
+          {
+            "file": 14,
+            "offset": 0,
+            "count": 274351
+          },
+          {
+            "file": 15,
+            "offset": 0,
+            "count": 137175
+          },
+          {
+            "file": 16,
+            "offset": 0,
+            "count": 68587
+          },
+          {
+            "file": 1,
+            "offset": 7848,
+            "count": 13717
+          },
+          {
+            "file": 0,
+            "offset": 3222,
+            "count": 2743
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [-6.331816673278809, -29.64812660217285, -1.6611123085021973],
+          "max": [16.114795684814453, -12.623119354248047, 6.7115020751953125]
+        },
+        "lods": [
+          {
+            "file": 17,
+            "offset": 0,
+            "count": 11893
+          },
+          {
+            "file": 18,
+            "offset": 0,
+            "count": 5943
+          },
+          {
+            "file": 19,
+            "offset": 0,
+            "count": 2973
+          },
+          {
+            "file": 0,
+            "offset": 5965,
+            "count": 594
+          },
+          {
+            "file": 0,
+            "offset": 5965,
+            "count": 594
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [3.2619831562042236, -15.960529327392578, -1.1521830558776855],
+          "max": [16.26480484008789, 0.07757234573364258, 7.341029167175293]
+        },
+        "lods": [
+          {
+            "file": 20,
+            "offset": 0,
+            "count": 39010
+          },
+          {
+            "file": 21,
+            "offset": 0,
+            "count": 19505
+          },
+          {
+            "file": 22,
+            "offset": 0,
+            "count": 9752
+          },
+          {
+            "file": 0,
+            "offset": 6559,
+            "count": 1950
+          },
+          {
+            "file": 0,
+            "offset": 6559,
+            "count": 1950
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [3.636492967605591, -3.536893367767334, -5.928214073181152],
+          "max": [15.978135108947754, 25.084636688232422, 7.049882888793945]
+        },
+        "lods": [
+          {
+            "file": 23,
+            "offset": 0,
+            "count": 156625
+          },
+          {
+            "file": 24,
+            "offset": 0,
+            "count": 78312
+          },
+          {
+            "file": 25,
+            "offset": 0,
+            "count": 39156
+          },
+          {
+            "file": 1,
+            "offset": 21565,
+            "count": 7831
+          },
+          {
+            "file": 0,
+            "offset": 8509,
+            "count": 1566
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [-5.978425025939941, 8.639036178588867, -4.809810638427734],
+          "max": [7.014845371246338, 24.6716251373291, 4.956615924835205]
+        },
+        "lods": [
+          {
+            "file": 26,
+            "offset": 0,
+            "count": 45675
+          },
+          {
+            "file": 27,
+            "offset": 0,
+            "count": 22837
+          },
+          {
+            "file": 28,
+            "offset": 0,
+            "count": 11418
+          },
+          {
+            "file": 1,
+            "offset": 29396,
+            "count": 2283
+          },
+          {
+            "file": 0,
+            "offset": 10075,
+            "count": 456
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [-5.821754455566406, -15.849822998046875, -5.370244979858398],
+          "max": [5.933220386505127, -7.388306617736816, 3.9872450828552246]
+        },
+        "lods": [
+          {
+            "file": 29,
+            "offset": 0,
+            "count": 54852
+          },
+          {
+            "file": 30,
+            "offset": 0,
+            "count": 27426
+          },
+          {
+            "file": 31,
+            "offset": 0,
+            "count": 13713
+          },
+          {
+            "file": 1,
+            "offset": 31679,
+            "count": 2742
+          },
+          {
+            "file": 0,
+            "offset": 10531,
+            "count": 548
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [-4.876496315002441, -9.273681640625, -4.203584671020508],
+          "max": [0.8527145385742188, -1.9012455940246582, 4.591622829437256]
+        },
+        "lods": [
+          {
+            "file": 32,
+            "offset": 0,
+            "count": 214342
+          },
+          {
+            "file": 33,
+            "offset": 0,
+            "count": 107171
+          },
+          {
+            "file": 34,
+            "offset": 0,
+            "count": 53585
+          },
+          {
+            "file": 1,
+            "offset": 34421,
+            "count": 10717
+          },
+          {
+            "file": 0,
+            "offset": 11079,
+            "count": 2143
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [-4.982092380523682, 3.546046257019043, -3.430643320083618],
+          "max": [5.514623641967773, 11.252178192138672, 5.7206244468688965]
+        },
+        "lods": [
+          {
+            "file": 35,
+            "offset": 0,
+            "count": 375314
+          },
+          {
+            "file": 36,
+            "offset": 0,
+            "count": 187657
+          },
+          {
+            "file": 37,
+            "offset": 0,
+            "count": 93828
+          },
+          {
+            "file": 1,
+            "offset": 45138,
+            "count": 18765
+          },
+          {
+            "file": 0,
+            "offset": 13222,
+            "count": 3753
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [-0.9988735914230347, -9.323029518127441, -3.2117433547973633],
+          "max": [6.484523773193359, -4.408214092254639, 4.302220344543457]
+        },
+        "lods": [
+          {
+            "file": 38,
+            "offset": 0,
+            "count": 18114
+          },
+          {
+            "file": 39,
+            "offset": 0,
+            "count": 9057
+          },
+          {
+            "file": 40,
+            "offset": 0,
+            "count": 4528
+          },
+          {
+            "file": 0,
+            "offset": 16975,
+            "count": 905
+          },
+          {
+            "file": 0,
+            "offset": 16975,
+            "count": 905
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [2.3655898571014404, -5.7435503005981445, -0.47168606519699097],
+          "max": [5.172107219696045, -2.0044400691986084, 4.065301895141602]
+        },
+        "lods": [
+          {
+            "file": 41,
+            "offset": 0,
+            "count": 71390
+          },
+          {
+            "file": 42,
+            "offset": 0,
+            "count": 35695
+          },
+          {
+            "file": 43,
+            "offset": 0,
+            "count": 17847
+          },
+          {
+            "file": 1,
+            "offset": 63903,
+            "count": 3569
+          },
+          {
+            "file": 0,
+            "offset": 17880,
+            "count": 713
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [-4.7769951820373535, -2.4994442462921143, -3.6262848377227783],
+          "max": [0.5095475912094116, 1.1321907043457031, 3.695913314819336]
+        },
+        "lods": [
+          {
+            "file": 44,
+            "offset": 0,
+            "count": 335181
+          },
+          {
+            "file": 45,
+            "offset": 0,
+            "count": 167590
+          },
+          {
+            "file": 46,
+            "offset": 0,
+            "count": 83795
+          },
+          {
+            "file": 1,
+            "offset": 67472,
+            "count": 16759
+          },
+          {
+            "file": 0,
+            "offset": 18593,
+            "count": 3351
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [-4.823421478271484, 0.6976896524429321, -2.8369626998901367],
+          "max": [0.3793148994445801, 4.221927165985107, 4.383734703063965]
+        },
+        "lods": [
+          {
+            "file": 47,
+            "offset": 0,
+            "count": 309284
+          },
+          {
+            "file": 48,
+            "offset": 0,
+            "count": 154642
+          },
+          {
+            "file": 49,
+            "offset": 0,
+            "count": 77321
+          },
+          {
+            "file": 1,
+            "offset": 84231,
+            "count": 15463
+          },
+          {
+            "file": 0,
+            "offset": 21944,
+            "count": 3092
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [2.149414539337158, -2.59273362159729, -3.67874813079834],
+          "max": [5.633985996246338, 4.553369998931885, 4.729930400848389]
+        },
+        "lods": [
+          {
+            "file": 50,
+            "offset": 0,
+            "count": 92898
+          },
+          {
+            "file": 51,
+            "offset": 0,
+            "count": 46449
+          },
+          {
+            "file": 52,
+            "offset": 0,
+            "count": 23224
+          },
+          {
+            "file": 1,
+            "offset": 99694,
+            "count": 4644
+          },
+          {
+            "file": 0,
+            "offset": 25036,
+            "count": 928
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [0.17958171665668488, 0.7787892818450928, -3.107417583465576],
+          "max": [2.752472400665283, 4.286425590515137, 3.3231875896453857]
+        },
+        "lods": [
+          {
+            "file": 53,
+            "offset": 0,
+            "count": 358787
+          },
+          {
+            "file": 54,
+            "offset": 0,
+            "count": 179393
+          },
+          {
+            "file": 55,
+            "offset": 0,
+            "count": 89696
+          },
+          {
+            "file": 1,
+            "offset": 104338,
+            "count": 17939
+          },
+          {
+            "file": 0,
+            "offset": 25964,
+            "count": 3587
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [0.11866027116775513, -5.5542097091674805, -3.2949883937835693],
+          "max": [2.7184557914733887, -3.618116855621338, 2.221252918243408]
+        },
+        "lods": [
+          {
+            "file": 56,
+            "offset": 0,
+            "count": 240336
+          },
+          {
+            "file": 57,
+            "offset": 0,
+            "count": 120168
+          },
+          {
+            "file": 58,
+            "offset": 0,
+            "count": 60084
+          },
+          {
+            "file": 1,
+            "offset": 122277,
+            "count": 12016
+          },
+          {
+            "file": 0,
+            "offset": 29551,
+            "count": 2403
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [0.09137243032455444, -3.9844586849212646, -3.5845847129821777],
+          "max": [2.8059990406036377, -1.9498202800750732, 2.4960012435913086]
+        },
+        "lods": [
+          {
+            "file": 59,
+            "offset": 0,
+            "count": 373656
+          },
+          {
+            "file": 60,
+            "offset": 0,
+            "count": 186828
+          },
+          {
+            "file": 61,
+            "offset": 0,
+            "count": 93414
+          },
+          {
+            "file": 1,
+            "offset": 134293,
+            "count": 18682
+          },
+          {
+            "file": 0,
+            "offset": 31954,
+            "count": 3736
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [0.09924960136413574, -2.3635473251342773, -3.758153200149536],
+          "max": [1.5265792608261108, -0.3742081820964813, 2.184474468231201]
+        },
+        "lods": [
+          {
+            "file": 62,
+            "offset": 0,
+            "count": 230754
+          },
+          {
+            "file": 63,
+            "offset": 0,
+            "count": 115377
+          },
+          {
+            "file": 64,
+            "offset": 0,
+            "count": 57688
+          },
+          {
+            "file": 1,
+            "offset": 152975,
+            "count": 11537
+          },
+          {
+            "file": 0,
+            "offset": 35690,
+            "count": 2307
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [1.344524621963501, -2.3937008380889893, -3.5023698806762695],
+          "max": [2.7575929164886475, 1.0326180458068848, 3.0562949180603027]
+        },
+        "lods": [
+          {
+            "file": 65,
+            "offset": 0,
+            "count": 368606
+          },
+          {
+            "file": 66,
+            "offset": 0,
+            "count": 184303
+          },
+          {
+            "file": 67,
+            "offset": 0,
+            "count": 92151
+          },
+          {
+            "file": 1,
+            "offset": 164512,
+            "count": 18430
+          },
+          {
+            "file": 0,
+            "offset": 37997,
+            "count": 3686
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [0.14810332655906677, -0.7719562649726868, -3.778578996658325],
+          "max": [1.5378915071487427, 1.0328534841537476, 1.954524040222168]
+        },
+        "lods": [
+          {
+            "file": 68,
+            "offset": 0,
+            "count": 238828
+          },
+          {
+            "file": 69,
+            "offset": 0,
+            "count": 119414
+          },
+          {
+            "file": 70,
+            "offset": 0,
+            "count": 59707
+          },
+          {
+            "file": 1,
+            "offset": 182942,
+            "count": 11941
+          },
+          {
+            "file": 0,
+            "offset": 41683,
+            "count": 2388
+          }
+        ]
+      }
+    ]
+  }
+}

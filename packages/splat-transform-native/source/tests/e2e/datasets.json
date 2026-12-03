@@ -1,0 +1,13 @@
+{
+  "scenes": {
+    "bear": {
+      "file": "bear.sog",
+      "url": "https://holo-cos.aholo3d.cn/aholo-opensource/gs_file/bear/bear.3d71a266.sog"
+    },
+    "xiaozhen": {
+      "file": "xiaozhen.spz",
+      "url": "https://holo-cos.aholo3d.cn/aholo-opensource/gs_file/xiaozhen/xiaozhen.c6ca7ccb.spz",
+      "splitNormal": "Z"
+    }
+  }
+}

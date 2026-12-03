@@ -1,0 +1,343 @@
+{
+  "auto": {
+    "kind": "auto",
+    "read": {
+      "count": 970948,
+      "sh": 3
+    },
+    "expected": {
+      "count": 291285,
+      "percent": "30.00%",
+      "ratio": "0.3",
+      "counts": "Infinity"
+    },
+    "result": {
+      "count": 291279,
+      "percent": 100
+    },
+    "write": {
+      "file": "bear.spz",
+      "count": 291279,
+      "sh": 3
+    }
+  },
+  "autoChunk": {
+    "kind": "auto-chunk",
+    "read": {
+      "count": 970948,
+      "sh": 3
+    },
+    "total": {
+      "blocks": 4,
+      "chunkFiles": 14
+    },
+    "levels": [
+      {
+        "level": 0,
+        "target": "100.00%",
+        "count": 970948,
+        "actual": 100
+      },
+      {
+        "level": 1,
+        "target": "50.00%",
+        "count": 485473,
+        "actual": 50
+      },
+      {
+        "level": 2,
+        "target": "25.00%",
+        "count": 242736,
+        "actual": 25
+      },
+      {
+        "level": 3,
+        "target": "5.00%",
+        "count": 48545,
+        "actual": 5
+      },
+      {
+        "level": 4,
+        "target": "1.00%",
+        "count": 9708,
+        "actual": 1
+      }
+    ],
+    "bundle": {
+      "files": 15
+    },
+    "writes": [
+      {
+        "file": "lod-meta.json",
+        "current": 1,
+        "total": 15
+      },
+      {
+        "file": "chunk_0.spz",
+        "current": 2,
+        "total": 15
+      },
+      {
+        "file": "chunk_1.spz",
+        "current": 3,
+        "total": 15
+      },
+      {
+        "file": "chunk_2.spz",
+        "current": 4,
+        "total": 15
+      },
+      {
+        "file": "chunk_3.spz",
+        "current": 5,
+        "total": 15
+      },
+      {
+        "file": "chunk_4.spz",
+        "current": 6,
+        "total": 15
+      },
+      {
+        "file": "chunk_5.spz",
+        "current": 7,
+        "total": 15
+      },
+      {
+        "file": "chunk_6.spz",
+        "current": 8,
+        "total": 15
+      },
+      {
+        "file": "chunk_7.spz",
+        "current": 9,
+        "total": 15
+      },
+      {
+        "file": "chunk_8.spz",
+        "current": 10,
+        "total": 15
+      },
+      {
+        "file": "chunk_9.spz",
+        "current": 11,
+        "total": 15
+      },
+      {
+        "file": "chunk_10.spz",
+        "current": 12,
+        "total": 15
+      },
+      {
+        "file": "chunk_11.spz",
+        "current": 13,
+        "total": 15
+      },
+      {
+        "file": "chunk_12.spz",
+        "current": 14,
+        "total": 15
+      },
+      {
+        "file": "chunk_13.spz",
+        "current": 15,
+        "total": 15
+      }
+    ]
+  },
+  "split": {
+    "kind": "split",
+    "read": {
+      "count": 970948,
+      "sh": 3
+    },
+    "blockPrecision": 400000,
+    "bundle": {
+      "files": 4
+    },
+    "writes": [
+      {
+        "file": "block_0.spz",
+        "current": 1,
+        "total": 4
+      },
+      {
+        "file": "block_1.spz",
+        "current": 2,
+        "total": 4
+      },
+      {
+        "file": "block_2.spz",
+        "current": 3,
+        "total": 4
+      },
+      {
+        "file": "block_3.spz",
+        "current": 4,
+        "total": 4
+      }
+    ]
+  },
+  "lodMeta": {
+    "magicCode": 2500660,
+    "type": "lod-splat",
+    "version": "1.0",
+    "counts": 970948,
+    "shDegree": 3,
+    "levels": 5,
+    "forwardBox": {
+      "min": [-0.11592403054237366, -0.3509231209754944, -0.1627185195684433],
+      "max": [0.1592825949192047, 0.032582372426986694, 0.13833945989608765]
+    },
+    "files": [
+      "chunk_0.spz",
+      "chunk_1.spz",
+      "chunk_2.spz",
+      "chunk_3.spz",
+      "chunk_4.spz",
+      "chunk_5.spz",
+      "chunk_6.spz",
+      "chunk_7.spz",
+      "chunk_8.spz",
+      "chunk_9.spz",
+      "chunk_10.spz",
+      "chunk_11.spz",
+      "chunk_12.spz",
+      "chunk_13.spz"
+    ],
+    "permanentFiles": [1, 0],
+    "tree": [
+      {
+        "bound": {
+          "min": [-0.3615722358226776, -0.3403262794017792, -0.3176194131374359],
+          "max": [-0.025950634852051735, 0.13330504298210144, 0.031033989042043686]
+        },
+        "lods": [
+          {
+            "file": 2,
+            "offset": 0,
+            "count": 214712
+          },
+          {
+            "file": 3,
+            "offset": 0,
+            "count": 107356
+          },
+          {
+            "file": 4,
+            "offset": 0,
+            "count": 53678
+          },
+          {
+            "file": 1,
+            "offset": 0,
+            "count": 10735
+          },
+          {
+            "file": 0,
+            "offset": 0,
+            "count": 2147
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [-0.0781475305557251, -0.43505099415779114, -0.33599376678466797],
+          "max": [0.29540055990219116, 0.1369064450263977, 0.03854748606681824]
+        },
+        "lods": [
+          {
+            "file": 5,
+            "offset": 0,
+            "count": 338235
+          },
+          {
+            "file": 6,
+            "offset": 0,
+            "count": 169117
+          },
+          {
+            "file": 7,
+            "offset": 0,
+            "count": 84558
+          },
+          {
+            "file": 1,
+            "offset": 10735,
+            "count": 16911
+          },
+          {
+            "file": 0,
+            "offset": 2147,
+            "count": 3382
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [-0.3773185908794403, -0.4812833368778229, -0.021740324795246124],
+          "max": [0.189805269241333, 0.026551492512226105, 0.2918822169303894]
+        },
+        "lods": [
+          {
+            "file": 8,
+            "offset": 0,
+            "count": 354689
+          },
+          {
+            "file": 9,
+            "offset": 0,
+            "count": 177344
+          },
+          {
+            "file": 10,
+            "offset": 0,
+            "count": 88672
+          },
+          {
+            "file": 1,
+            "offset": 27646,
+            "count": 17734
+          },
+          {
+            "file": 0,
+            "offset": 5529,
+            "count": 3546
+          }
+        ]
+      },
+      {
+        "bound": {
+          "min": [-0.44149142503738403, -0.0592515803873539, -0.059608593583106995],
+          "max": [0.3238850235939026, 0.20028045773506165, 0.397314190864563]
+        },
+        "lods": [
+          {
+            "file": 11,
+            "offset": 0,
+            "count": 63312
+          },
+          {
+            "file": 12,
+            "offset": 0,
+            "count": 31656
+          },
+          {
+            "file": 13,
+            "offset": 0,
+            "count": 15828
+          },
+          {
+            "file": 1,
+            "offset": 45380,
+            "count": 3165
+          },
+          {
+            "file": 0,
+            "offset": 9075,
+            "count": 633
+          }
+        ]
+      }
+    ]
+  }
+}
