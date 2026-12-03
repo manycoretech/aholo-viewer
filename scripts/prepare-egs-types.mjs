@@ -1,5 +1,7 @@
 import { join } from 'node:path';
-import { isMainModule, readPackageJson, runCommandOrExit, runPnpmOrExit, workspaceRoot } from './package-utils.mjs';
+import { ensureSubmodules } from './ensure-submodules.mjs';
+import { execPnpm, runCli } from './lib/process.mjs';
+import { readPackageJson, workspaceRoot } from './lib/workspace.mjs';
 import {
     collectConsumedEgsPackages,
     computeEgsInputFingerprint,
@@ -12,7 +14,7 @@ const egsRoot = join(workspaceRoot, 'external/egs-core');
 const rendererRoot = join(workspaceRoot, 'packages/renderer');
 const stampFilePath = join(workspaceRoot, 'node_modules/.cache/aholo-egs-types-stamp.json');
 
-export function prepareEgsTypes({
+function prepareEgsTypes({
     skip = process.env.AHOLO_SKIP_EGS_TYPES === '1',
     force = process.env.AHOLO_FORCE_EGS_TYPES === '1',
 } = {}) {
@@ -21,10 +23,7 @@ export function prepareEgsTypes({
         return;
     }
 
-    runCommandOrExit(process.execPath, [join(workspaceRoot, 'scripts/ensure-submodules.mjs')], {
-        cwd: workspaceRoot,
-        label: 'node scripts/ensure-submodules.mjs',
-    });
+    ensureSubmodules();
 
     const directPackages = getEgsDependencyNames(readPackageJson(rendererRoot));
 
@@ -42,15 +41,12 @@ export function prepareEgsTypes({
 
     const filterArgs = [...directPackages.map(name => `--filter=${name}...`), '--filter=!@internal/*'];
 
-    runPnpmOrExit(['run', ...filterArgs, '-r', '--if-present', 'build:types:release'], {
+    execPnpm(['run', ...filterArgs, '-r', '--if-present', 'build:types:release'], {
         cwd: workspaceRoot,
-        label: `pnpm run ${filterArgs.join(' ')} -r --if-present build:types:release`,
     });
 
     writeEgsTypesStamp(stampFilePath, consumedPackages, fingerprint);
     console.log('[egs-types] Ready.');
 }
 
-if (isMainModule(import.meta.url)) {
-    prepareEgsTypes();
-}
+await runCli(() => prepareEgsTypes());

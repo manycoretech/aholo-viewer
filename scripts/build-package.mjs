@@ -3,7 +3,8 @@ import { cp, mkdir, readdir, readFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { isMainModule, readPackageJson, resolvePackagePath, resolvePackageRoot } from './package-utils.mjs';
+import { runCli } from './lib/process.mjs';
+import { readPackageJson, resolvePackageRoot } from './lib/workspace.mjs';
 import { RENDERER_COPIED_FILES, RENDERER_INLINE_ASSETS, RENDERER_WORKERS } from './bundler/config.mjs';
 import { buildPackageDeclarations } from './bundler/declarations.mjs';
 import { createInlineAssetsPlugin, createNodeBuiltinsShimPlugin } from './bundler/inline-assets-plugin.mjs';
@@ -18,9 +19,9 @@ export async function buildPackage({ packageRoot, runtimeOnly = false } = {}) {
         importPackageDependency(packageRequire, packageName, 'typescript'),
     ]);
 
-    const srcEntry = resolvePackagePath(resolvedRoot, 'src/index.ts', 'source entry');
-    const runtimeDir = resolvePackagePath(resolvedRoot, 'dist', 'runtime output');
-    const declarationOutput = resolvePackagePath(resolvedRoot, 'dist/index.d.ts', 'declaration output');
+    const srcEntry = resolve(resolvedRoot, 'src/index.ts');
+    const runtimeDir = resolve(resolvedRoot, 'dist');
+    const declarationOutput = resolve(resolvedRoot, 'dist/index.d.ts');
     const skipDeclarations = runtimeOnly && existsSync(declarationOutput);
 
     if (runtimeOnly && !skipDeclarations) {
@@ -150,6 +151,4 @@ function parseCliArgs(argv) {
     };
 }
 
-if (isMainModule(import.meta.url)) {
-    await buildPackage(parseCliArgs(process.argv.slice(2)));
-}
+await runCli(() => buildPackage(parseCliArgs(process.argv.slice(2))));

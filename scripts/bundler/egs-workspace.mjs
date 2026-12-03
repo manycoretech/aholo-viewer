@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { listFiles, readJsonFile, toPosixPath } from '../package-utils.mjs';
+import { listFiles, readJsonFile, toPosixPath } from '../lib/workspace.mjs';
 import { EGS_PACKAGE_SCOPE } from './config.mjs';
 
 const SKIP_DIRS = ['build', 'dist', 'node_modules'];

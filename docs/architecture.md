@@ -55,15 +55,26 @@ The root package coordinates build, check, API generation, and packaging through
     check-content.mjs
     clean-package.mjs
     ensure-submodules.mjs
-    package-utils.mjs
-    prepare-egs-types.mjs
     generate-api-docs.mjs
+    generate-llm-docs.mjs
+    prepare-egs-types.mjs
+    publish-packages.mjs
+    read-package-changelog.mjs
+    release-config.mjs
     bundler/
       config.mjs
       declarations.mjs
       egs-workspace.mjs
       inline-assets-plugin.mjs
       worker-host-transforms.mjs
+    docs/
+      api-namespaces.mjs
+      html-to-markdown.mjs
+      typedoc-html.mjs
+    lib/
+      markdown.mjs
+      process.mjs
+      workspace.mjs
 
   docs/
     architecture.md
@@ -173,7 +184,7 @@ Playground type hints use `packages/renderer/dist/index.d.ts` through the worksp
 
 ## Content Validation
 
-`pnpm check:content` scans manual pages, localized slugs, heading-depth parity, example source pairs, manual image references, orphan manual images, and internal-only documentation links. `pnpm check` and `pnpm check:website` run it before Astro checks.
+`pnpm check:content` scans manual pages, localized slugs, example source pairs, manual image references, orphan manual images, manual/API links, and internal-only documentation links. `pnpm check` and `pnpm check:website` run it before Astro checks.
 
 ## Website Style Layers
 

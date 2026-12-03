@@ -1,68 +1,63 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { runCommand, runCommandOrExit, workspaceRoot } from './package-utils.mjs';
+import { execCommand, runCli, runCommand } from './lib/process.mjs';
+import { isMainModule, workspaceRoot } from './lib/workspace.mjs';
 
-const rootDir = workspaceRoot;
-
-if (process.env.AHOLO_SKIP_SUBMODULE_UPDATE === '1') {
-    console.log('[submodules] Skipping because AHOLO_SKIP_SUBMODULE_UPDATE=1.');
-    process.exit(0);
-}
-
-if (!existsSync(resolve(rootDir, '.git'))) {
-    console.log('[submodules] Skipping submodule check outside a Git checkout.');
-    process.exit(0);
-}
-
-const unrecordedSubmodules = listUnrecordedSubmoduleCommits();
-
-if (unrecordedSubmodules.length > 0) {
-    console.log('[submodules] Skipping update because these submodules have unrecorded commits:');
-
-    for (const submodule of unrecordedSubmodules) {
-        console.log(`  - ${submodule}`);
+export function ensureSubmodules({ skip = process.env.AHOLO_SKIP_SUBMODULE_UPDATE === '1' } = {}) {
+    if (skip) {
+        console.log('[submodules] Skipping because AHOLO_SKIP_SUBMODULE_UPDATE=1.');
+        return;
     }
 
-    console.log('[submodules] Run git add <path> first if the parent repo should record these commits.');
-    process.exit(0);
-}
-
-runCommandOrExit('git', ['submodule', 'update', '--init', '--recursive'], {
-    cwd: rootDir,
-    env: gitEnv(),
-    label: 'git submodule update --init --recursive',
-});
-
-console.log('[submodules] Ready.');
-
-function listUnrecordedSubmoduleCommits() {
-    return listSubmodulePaths().filter(hasUnrecordedSubmoduleCommit);
-}
-
-function listSubmodulePaths() {
-    if (!existsSync(resolve(rootDir, '.gitmodules'))) {
-        return [];
+    if (!existsSync(resolve(workspaceRoot, '.git')) || !existsSync(resolve(workspaceRoot, '.gitmodules'))) {
+        console.log('[submodules] Skipping submodule check (no Git checkout or .gitmodules).');
+        return;
     }
 
-    const result = runCommandOrExit('git', ['config', '--file', '.gitmodules', '--get-regexp', 'path'], {
-        cwd: rootDir,
+    const env = createGitEnv();
+    const unrecorded = listSubmodulePaths(env).filter(submodulePath =>
+        hasUnrecordedSubmoduleCommit(submodulePath, env),
+    );
+
+    if (unrecorded.length > 0) {
+        console.log('[submodules] Skipping update because these submodules have unrecorded commits:');
+
+        for (const submodule of unrecorded) {
+            console.log(`  - ${submodule}`);
+        }
+
+        console.log('[submodules] Run git add <path> first if the parent repo should record these commits.');
+        return;
+    }
+
+    execCommand('git', ['submodule', 'update', '--init', '--recursive'], {
+        cwd: workspaceRoot,
+        env,
+        label: 'git submodule update --init --recursive',
+    });
+
+    console.log('[submodules] Ready.');
+}
+
+function listSubmodulePaths(env) {
+    const result = execCommand('git', ['config', '--file', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$'], {
+        cwd: workspaceRoot,
         encoding: 'utf8',
-        env: gitEnv(),
-        label: 'git config --file .gitmodules --get-regexp path',
+        env,
         stdio: 'pipe',
     });
 
-    return (result.stdout ?? '')
+    return result.stdout
         .split(/\r?\n/)
         .filter(Boolean)
         .map(line => line.replace(/^submodule\..*\.path\s+/, ''));
 }
 
-function hasUnrecordedSubmoduleCommit(submodulePath) {
+function hasUnrecordedSubmoduleCommit(submodulePath, env) {
     const result = runCommand('git', ['diff', '--quiet', '--ignore-submodules=dirty', '--', submodulePath], {
-        cwd: rootDir,
+        cwd: workspaceRoot,
         encoding: 'utf8',
-        env: gitEnv(),
+        env,
         stdio: 'pipe',
     });
 
@@ -74,20 +69,16 @@ function hasUnrecordedSubmoduleCommit(submodulePath) {
         return true;
     }
 
-    console.error(`[submodules] Unable to inspect submodule status: ${submodulePath}`);
+    const detail = [result.error?.message, result.stderr?.trim()].filter(Boolean).join('\n');
+    const error = new Error(
+        `[submodules] Unable to inspect submodule status: ${submodulePath}${detail ? `\n${detail}` : ''}`,
+    );
 
-    if (result.error) {
-        console.error(result.error);
-    }
-
-    if (result.stderr) {
-        console.error(result.stderr);
-    }
-
-    process.exit(result.status ?? 1);
+    error.exitCode = result.status ?? 1;
+    throw error;
 }
 
-function gitEnv() {
+function createGitEnv() {
     const env = { ...process.env };
     const windowsOpenSsh = 'C:\\Windows\\System32\\OpenSSH\\ssh.exe';
 
@@ -96,4 +87,8 @@ function gitEnv() {
     }
 
     return env;
+}
+
+if (isMainModule(import.meta.url)) {
+    await runCli(() => ensureSubmodules());
 }

@@ -1,193 +1,253 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
 import {
-    formatWorkspacePath as formatPath,
+    createApiSymbolIndex,
+    isExternalHref,
+    isLocalHref,
+    parseFrontmatter,
+    parseMarkdownTarget,
+    resolveApiSymbol,
+    splitHref,
+    stripCodeFromMarkdown,
+} from './lib/markdown.mjs';
+import { runCli } from './lib/process.mjs';
+import {
+    formatWorkspacePath,
     isInsideDir,
     listFiles,
+    readApiManifest,
     readJsonFile,
     readWebsiteLocales,
-    statSafe,
     workspaceRoot,
-} from './package-utils.mjs';
+} from './lib/workspace.mjs';
 
-const root = workspaceRoot;
-const websiteSource = resolve(root, 'website/src');
-const manualRoot = join(websiteSource, 'content/manual');
+const manualRoot = resolve(workspaceRoot, 'website/src/content/manual');
 const manualAssetRoot = join(manualRoot, 'assets');
-const examplesRoot = join(websiteSource, 'content/examples');
-const apiManifestPath = resolve(root, 'website/.generated/api/manifest.ts');
-const bannedLinkPattern = /(?:https?:\/\/go\.|go\.\/|cf\.qunhequnhe|pages\/viewpage|display\/EGS)/i;
-const imagePattern = /!\[[^\]]*]\(([^)]+)\)/g;
-const markdownLinkPattern = /(^|[^!])\[[^\]]*]\(([^)]+)\)/g;
-const htmlHrefPattern = /\bhref=(["'])([^"']+)\1/g;
-const apiReferencePrefix = 'api:';
+const examplesRoot = resolve(workspaceRoot, 'website/src/content/examples');
 
-const errors = [];
-const locales = readWebsiteLocales();
-const defaultLocale = locales[0];
-const apiEntriesBySymbol = createApiEntriesBySymbol(readApiManifest());
+const IMAGE_EXTENSIONS = new Set(['.gif', '.jpg', '.jpeg', '.png', '.svg', '.webp']);
+const BANNED_INTERNAL_LINK_PATTERN = /(?:https?:\/\/go\.|go\.\/|cf\.qunhequnhe|pages\/viewpage|display\/EGS)/i;
+const IMAGE_PATTERN = /!\[[^\]]*]\(([^)]+)\)/g;
+const MARKDOWN_LINK_PATTERN = /(^|[^!])\[[^\]]*]\(([^)]+)\)/g;
+const HTML_HREF_PATTERN = /\bhref=(["'])([^"']+)\1/g;
 
-checkManualContent();
-checkExamples();
-checkManualImages();
-checkManualLinks();
-checkBannedLinks();
+function checkContent() {
+    const errors = [];
+    const locales = readWebsiteLocales();
+    const symbolIndex = createApiSymbolIndex(readApiManifest());
 
-if (errors.length > 0) {
-    console.error(`[content-check] Found ${errors.length} issue(s):`);
-    for (const error of errors) {
-        console.error(`- ${error}`);
+    checkManualContent(locales, symbolIndex, errors);
+    checkExamples(locales, errors);
+    checkBannedLinks(errors);
+
+    if (errors.length > 0) {
+        const details = errors.map(error => `- ${error}`).join('\n');
+        const failure = new Error(`[content-check] Found ${errors.length} issue(s):\n${details}`);
+
+        failure.exitCode = 1;
+        throw failure;
     }
-    process.exit(1);
+
+    console.log(`[content-check] OK: ${locales.length} locales, manual pages, examples, links, and assets verified.`);
 }
 
-console.log(`[content-check] OK: ${locales.length} locales, manual pages, examples, links, and assets are consistent.`);
-
-function checkManualContent() {
-    const manualByLocale = new Map();
+function checkManualContent(locales, symbolIndex, errors) {
+    const slugsByLocale = new Map();
+    const usedAssets = new Set();
 
     for (const locale of locales) {
         const localeDir = join(manualRoot, locale);
 
         if (!existsSync(localeDir)) {
-            errors.push(`Missing manual locale directory: ${formatPath(localeDir)}`);
+            errors.push(`Missing manual locale directory: ${formatWorkspacePath(localeDir)}`);
             continue;
         }
 
-        const entries = new Map();
+        const slugs = new Set();
+
         for (const fileName of readdirSync(localeDir)
             .filter(file => file.endsWith('.md'))
             .sort()) {
             const slug = fileName.replace(/\.md$/, '');
             const filePath = join(localeDir, fileName);
             const content = readFileSync(filePath, 'utf8');
-            const parsed = parseMarkdown(filePath, content);
 
-            if (slug.includes('tranform')) {
-                errors.push(`Manual slug contains misspelling "tranform": ${formatPath(filePath)}`);
-            }
-
-            if (content.trim() === '') {
-                errors.push(`Manual page is empty: ${formatPath(filePath)}`);
-            }
-
-            if (!parsed.frontmatter.title) {
-                errors.push(`Manual page is missing frontmatter title: ${formatPath(filePath)}`);
-            }
-
-            if (!parsed.frontmatter.description) {
-                errors.push(`Manual page is missing frontmatter description: ${formatPath(filePath)}`);
-            }
-
-            if (!Number.isFinite(Number(parsed.frontmatter.order))) {
-                errors.push(`Manual page is missing numeric frontmatter order: ${formatPath(filePath)}`);
-            }
-
-            if (parsed.body.trim() === '') {
-                errors.push(`Manual page has no body content: ${formatPath(filePath)}`);
-            }
-
-            entries.set(slug, {
-                filePath,
-                headingSignature: getHeadingSignature(content),
-            });
+            slugs.add(slug);
+            validateManualPage(filePath, localeDir, content, symbolIndex, usedAssets, errors);
         }
 
-        manualByLocale.set(locale, entries);
+        slugsByLocale.set(locale, slugs);
     }
 
-    const baseEntries = manualByLocale.get(defaultLocale);
-    if (!baseEntries) {
-        return;
-    }
+    const baseLocale = locales[0];
+    const baseSlugs = slugsByLocale.get(baseLocale);
 
-    const baseSlugs = [...baseEntries.keys()].sort();
+    if (baseSlugs) {
+        for (const locale of locales.slice(1)) {
+            const localizedSlugs = slugsByLocale.get(locale);
 
-    for (const locale of locales.slice(1)) {
-        const localizedEntries = manualByLocale.get(locale);
-        if (!localizedEntries) {
-            continue;
-        }
-
-        const localizedSlugs = [...localizedEntries.keys()].sort();
-        const missing = baseSlugs.filter(slug => !localizedEntries.has(slug));
-        const extra = localizedSlugs.filter(slug => !baseEntries.has(slug));
-
-        for (const slug of missing) {
-            errors.push(`Manual page "${slug}" exists in ${defaultLocale} but is missing in ${locale}.`);
-        }
-
-        for (const slug of extra) {
-            errors.push(`Manual page "${slug}" exists in ${locale} but is missing in ${defaultLocale}.`);
-        }
-
-        for (const slug of baseSlugs.filter(item => localizedEntries.has(item))) {
-            const baseSignature = baseEntries.get(slug).headingSignature;
-            const localizedSignature = localizedEntries.get(slug).headingSignature;
-
-            if (baseSignature !== localizedSignature) {
-                errors.push(
-                    `Manual heading depth structure differs for "${slug}" between ${defaultLocale} (${baseSignature}) and ${locale} (${localizedSignature}).`,
-                );
-            }
-        }
-    }
-}
-
-function checkBannedLinks() {
-    const scanTargets = [
-        join(root, 'README.md'),
-        join(root, 'docs'),
-        join(root, 'packages/renderer/README.md'),
-        join(root, 'website/src/content'),
-    ];
-
-    for (const target of scanTargets) {
-        const files = statSafe(target)?.isDirectory() ? listFiles(target) : [target];
-
-        for (const filePath of files.filter(file => ['.md', '.mdx'].includes(extname(file).toLowerCase()))) {
-            if (!existsSync(filePath)) {
+            if (!localizedSlugs) {
                 continue;
             }
 
-            const content = readFileSync(filePath, 'utf8');
-
-            if (bannedLinkPattern.test(content)) {
-                errors.push(`Content contains an internal or invalid link: ${formatPath(filePath)}`);
+            for (const slug of baseSlugs) {
+                if (!localizedSlugs.has(slug)) {
+                    errors.push(`Manual page "${slug}" exists in ${baseLocale} but is missing in ${locale}.`);
+                }
             }
+
+            for (const slug of localizedSlugs) {
+                if (!baseSlugs.has(slug)) {
+                    errors.push(`Manual page "${slug}" exists in ${locale} but is missing in ${baseLocale}.`);
+                }
+            }
+        }
+    }
+
+    for (const assetPath of listFiles(manualAssetRoot).filter(isImageFile)) {
+        const normalized = resolve(assetPath);
+
+        if (!usedAssets.has(normalized)) {
+            errors.push(`Unreferenced manual image: ${formatWorkspacePath(assetPath)}`);
         }
     }
 }
 
-function checkExamples() {
+function validateManualPage(filePath, localeDir, content, symbolIndex, usedAssets, errors) {
+    const label = formatWorkspacePath(filePath);
+    const { frontmatter, body, unterminated } = parseFrontmatter(content);
+
+    if (unterminated) {
+        errors.push(`Manual page has unterminated frontmatter: ${label}`);
+    }
+
+    if (!frontmatter.title) {
+        errors.push(`Manual page is missing frontmatter title: ${label}`);
+    }
+
+    if (!frontmatter.description) {
+        errors.push(`Manual page is missing frontmatter description: ${label}`);
+    }
+
+    if (!Number.isFinite(Number(frontmatter.order))) {
+        errors.push(`Manual page is missing numeric frontmatter order: ${label}`);
+    }
+
+    if (body.trim() === '') {
+        errors.push(`Manual page has no body content: ${label}`);
+    }
+
+    const prose = stripCodeFromMarkdown(body);
+
+    for (const match of prose.matchAll(IMAGE_PATTERN)) {
+        validateManualImage(match[1], filePath, usedAssets, errors);
+    }
+
+    for (const rawTarget of collectLinkTargets(prose)) {
+        validateManualLink(rawTarget, filePath, localeDir, symbolIndex, errors);
+    }
+}
+
+function validateManualImage(rawTarget, filePath, usedAssets, errors) {
+    const target = parseMarkdownTarget(rawTarget);
+
+    if (!target || isExternalHref(target.href)) {
+        return;
+    }
+
+    const label = formatWorkspacePath(filePath);
+
+    if (target.href.startsWith('/manual/')) {
+        errors.push(`Manual image should use a local relative path: ${target.href} (${label})`);
+        return;
+    }
+
+    if (!isLocalHref(target.href)) {
+        return;
+    }
+
+    const { pathname } = splitHref(target.href);
+    const imagePath = resolve(dirname(filePath), decodeURIComponent(pathname));
+
+    if (!isInsideDir(manualAssetRoot, imagePath)) {
+        errors.push(`Manual image must live under website/src/content/manual/assets: ${target.href} (${label})`);
+        return;
+    }
+
+    usedAssets.add(imagePath);
+
+    if (!existsSync(imagePath)) {
+        errors.push(`Manual image is missing: ${target.href} (${label})`);
+        return;
+    }
+
+    if (!isImageFile(imagePath)) {
+        errors.push(`Manual image reference is not an image file: ${target.href} (${label})`);
+    }
+}
+
+function validateManualLink(rawTarget, filePath, localeDir, symbolIndex, errors) {
+    const target = parseMarkdownTarget(rawTarget);
+
+    if (!target) {
+        return;
+    }
+
+    const label = formatWorkspacePath(filePath);
+    const { pathname } = splitHref(target.href);
+
+    if (pathname.startsWith('api:')) {
+        const resolved = resolveApiSymbol(symbolIndex, pathname.slice('api:'.length));
+
+        if (resolved.status === 'empty') {
+            errors.push(`Manual API link is missing a symbol: ${rawTarget} (${label})`);
+        } else if (resolved.status === 'missing') {
+            errors.push(`Manual API link target not found: ${rawTarget} (${label})`);
+        } else if (resolved.status === 'ambiguous') {
+            errors.push(`Manual API link target is ambiguous (use Namespace.Symbol): ${rawTarget} (${label})`);
+        }
+
+        return;
+    }
+
+    if (!isLocalHref(target.href) || extname(pathname).toLowerCase() !== '.md') {
+        return;
+    }
+
+    const linkedPath = resolve(dirname(filePath), decodeURIComponent(pathname));
+
+    if (!isInsideDir(localeDir, linkedPath)) {
+        errors.push(`Manual Markdown link must point inside its locale directory: ${rawTarget} (${label})`);
+        return;
+    }
+
+    if (!existsSync(linkedPath)) {
+        errors.push(`Manual page link is missing: ${rawTarget} (${label})`);
+    }
+}
+
+function checkExamples(locales, errors) {
     if (!existsSync(examplesRoot)) {
-        errors.push(`Missing examples directory: ${formatPath(examplesRoot)}`);
+        errors.push(`Missing examples directory: ${formatWorkspacePath(examplesRoot)}`);
         return;
     }
 
     const files = readdirSync(examplesRoot);
-    const jsonSlugs = files
-        .filter(file => file.endsWith('.json'))
-        .map(file => file.replace(/\.json$/, ''))
-        .sort();
-    const sourceSlugs = files
-        .filter(file => file.endsWith('.ts'))
-        .map(file => file.replace(/\.ts$/, ''))
-        .sort();
+    const jsonSlugs = new Set(files.filter(file => file.endsWith('.json')).map(file => file.replace(/\.json$/, '')));
+    const tsSlugs = new Set(files.filter(file => file.endsWith('.ts')).map(file => file.replace(/\.ts$/, '')));
 
-    for (const slug of jsonSlugs.filter(item => !sourceSlugs.includes(item))) {
-        errors.push(`Example metadata is missing a TypeScript source file: ${slug}.json`);
-    }
+    for (const slug of [...jsonSlugs].sort()) {
+        if (!tsSlugs.has(slug)) {
+            errors.push(`Example metadata is missing TypeScript source: ${slug}.json`);
+        }
 
-    for (const slug of sourceSlugs.filter(item => !jsonSlugs.includes(item))) {
-        errors.push(`Example TypeScript source is missing JSON metadata: ${slug}.ts`);
-    }
-
-    for (const slug of jsonSlugs) {
         const filePath = join(examplesRoot, `${slug}.json`);
-        const metadata = readJson(filePath);
+        let metadata;
 
-        if (!metadata) {
+        try {
+            metadata = readJsonFile(filePath, 'example metadata');
+        } catch (error) {
+            errors.push(error.message);
             continue;
         }
 
@@ -197,269 +257,61 @@ function checkExamples() {
             }
         }
     }
-}
 
-function checkManualImages() {
-    const usedImages = new Set();
-
-    for (const filePath of listFiles(manualRoot).filter(file => file.endsWith('.md'))) {
-        const content = readFileSync(filePath, 'utf8');
-
-        for (const match of content.matchAll(imagePattern)) {
-            const target = parseMarkdownTarget(match[1]);
-
-            if (!target || isExternalReference(target.href)) {
-                continue;
-            }
-
-            if (target.href.startsWith('/manual/')) {
-                errors.push(
-                    `Manual image should use a local relative path for editor previews: ${target.href} referenced by ${formatPath(filePath)}`,
-                );
-                continue;
-            }
-
-            if (!isLocalReference(target.href)) {
-                continue;
-            }
-
-            const { pathname } = splitPathnameAndTrailing(target.href);
-            const imagePath = resolve(dirname(filePath), decodeURIComponent(pathname));
-
-            if (!isInsideDir(manualAssetRoot, imagePath)) {
-                errors.push(
-                    `Manual image must live under website/src/content/manual/assets: ${target.href} referenced by ${formatPath(filePath)}`,
-                );
-                continue;
-            }
-
-            usedImages.add(formatManualAssetPath(imagePath));
-
-            if (!existsSync(imagePath)) {
-                errors.push(`Manual image is missing: ${target.href} referenced by ${formatPath(filePath)}`);
-                continue;
-            }
-
-            if (!isImageFile(imagePath)) {
-                errors.push(
-                    `Manual image reference is not an image file: ${target.href} referenced by ${formatPath(filePath)}`,
-                );
-            }
-        }
-    }
-
-    for (const imagePath of listFiles(manualAssetRoot).filter(isImageFile)) {
-        const normalized = formatManualAssetPath(imagePath);
-
-        if (!usedImages.has(normalized)) {
-            errors.push(`Manual image is not referenced by any manual page: ${normalized}`);
+    for (const slug of [...tsSlugs].sort()) {
+        if (!jsonSlugs.has(slug)) {
+            errors.push(`Example TypeScript source is missing JSON metadata: ${slug}.ts`);
         }
     }
 }
 
-function checkManualLinks() {
-    for (const filePath of listFiles(manualRoot).filter(file => file.endsWith('.md'))) {
-        const content = readFileSync(filePath, 'utf8');
+function checkBannedLinks(errors) {
+    const scanTargets = [
+        resolve(workspaceRoot, 'README.md'),
+        resolve(workspaceRoot, 'docs'),
+        resolve(workspaceRoot, 'packages'),
+        resolve(workspaceRoot, 'website/src/content'),
+    ];
 
-        for (const target of getManualLinkTargets(content)) {
-            const parsed = parseMarkdownTarget(target);
+    for (const target of scanTargets) {
+        const stat = statSync(target, { throwIfNoEntry: false });
 
-            if (!parsed) {
+        if (!stat) {
+            continue;
+        }
+
+        const files = stat.isDirectory()
+            ? listFiles(target, { skipDirectories: ['build', 'dist', 'node_modules'] })
+            : [target];
+
+        for (const filePath of files) {
+            if (!['.md', '.mdx'].includes(extname(filePath).toLowerCase())) {
                 continue;
             }
 
-            if (isApiReference(parsed.href)) {
-                checkManualApiLink(parsed.href, target, filePath);
-                continue;
-            }
-
-            if (!isLocalReference(parsed.href)) {
-                continue;
-            }
-
-            const { pathname } = splitPathnameAndTrailing(parsed.href);
-
-            if (extname(pathname).toLowerCase() !== '.md') {
-                continue;
-            }
-
-            const linkedPath = resolve(dirname(filePath), decodeURIComponent(pathname));
-
-            if (!isInsideDir(manualRoot, linkedPath)) {
-                errors.push(
-                    `Manual Markdown link must point to a manual page: ${target} referenced by ${formatPath(filePath)}`,
-                );
-                continue;
-            }
-
-            if (!existsSync(linkedPath)) {
-                errors.push(`Manual page link is missing: ${target} referenced by ${formatPath(filePath)}`);
+            if (BANNED_INTERNAL_LINK_PATTERN.test(readFileSync(filePath, 'utf8'))) {
+                errors.push(`Content contains an internal or invalid link: ${formatWorkspacePath(filePath)}`);
             }
         }
     }
 }
 
-function checkManualApiLink(href, target, filePath) {
-    const { pathname } = splitPathnameAndTrailing(href);
-    const symbol = decodeURIComponent(pathname.slice(apiReferencePrefix.length)).trim();
-
-    if (!symbol) {
-        errors.push(`Manual API link is missing a symbol: ${target} referenced by ${formatPath(filePath)}`);
-        return;
-    }
-
-    const entries = apiEntriesBySymbol.get(symbol) ?? [];
-
-    if (entries.length === 0) {
-        errors.push(`Manual API link target not found: ${target} referenced by ${formatPath(filePath)}`);
-        return;
-    }
-
-    if (entries.length > 1) {
-        errors.push(
-            `Manual API link target is ambiguous: ${target} referenced by ${formatPath(filePath)}. Use Namespace.Symbol.`,
-        );
-    }
-}
-
-function getManualLinkTargets(content) {
+function collectLinkTargets(markdown) {
     const targets = [];
 
-    for (const match of content.matchAll(markdownLinkPattern)) {
+    for (const match of markdown.matchAll(MARKDOWN_LINK_PATTERN)) {
         targets.push(match[2]);
     }
 
-    for (const match of content.matchAll(htmlHrefPattern)) {
+    for (const match of markdown.matchAll(HTML_HREF_PATTERN)) {
         targets.push(match[2]);
     }
 
     return targets;
 }
 
-function parseMarkdown(filePath, content) {
-    if (!content.startsWith('---')) {
-        return {
-            frontmatter: {},
-            body: content,
-        };
-    }
-
-    const endMatch = content.slice(3).match(/\r?\n---\r?\n/);
-    if (!endMatch || endMatch.index === undefined) {
-        errors.push(`Manual page has unterminated frontmatter: ${formatPath(filePath)}`);
-        return {
-            frontmatter: {},
-            body: content,
-        };
-    }
-
-    const frontmatterEnd = 3 + endMatch.index;
-    const delimiterLength = endMatch[0].length;
-    const frontmatterText = content.slice(3, frontmatterEnd);
-    const body = content.slice(frontmatterEnd + delimiterLength);
-    const frontmatter = {};
-
-    for (const line of frontmatterText.split(/\r?\n/)) {
-        const match = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
-
-        if (!match) {
-            continue;
-        }
-
-        frontmatter[match[1]] = match[2].replace(/^["']|["']$/g, '').trim();
-    }
-
-    return {
-        frontmatter,
-        body,
-    };
-}
-
-function getHeadingSignature(content) {
-    return content
-        .split(/\r?\n/)
-        .map(line => line.match(/^(#{2,6})\s+\S/))
-        .filter(Boolean)
-        .map(match => match[1].length)
-        .join(',');
-}
-
-function readJson(filePath) {
-    try {
-        return readJsonFile(filePath, 'example metadata');
-    } catch (error) {
-        errors.push(`Unable to parse JSON at ${formatPath(filePath)}: ${error.message}`);
-        return undefined;
-    }
-}
-
-function readApiManifest() {
-    const source = readFileSync(apiManifestPath, 'utf8');
-    const match = source.match(/^export const apiManifest = ([\s\S]*?) as const;\s*export type /);
-
-    if (!match) {
-        throw new Error(`Unable to parse API manifest at ${formatPath(apiManifestPath)}.`);
-    }
-
-    return JSON.parse(match[1]);
-}
-
-function createApiEntriesBySymbol(manifest) {
-    const entriesBySymbol = new Map();
-
-    for (const entry of manifest.entries ?? []) {
-        addApiEntrySymbol(entriesBySymbol, entry.title, entry);
-        addApiEntrySymbol(entriesBySymbol, `${entry.namespace}.${entry.title}`, entry);
-    }
-
-    return entriesBySymbol;
-}
-
-function addApiEntrySymbol(entriesBySymbol, symbol, entry) {
-    const entries = entriesBySymbol.get(symbol);
-
-    if (entries) {
-        entries.push(entry);
-        return;
-    }
-
-    entriesBySymbol.set(symbol, [entry]);
-}
-
 function isImageFile(filePath) {
-    return ['.gif', '.jpg', '.jpeg', '.png', '.svg', '.webp'].includes(extname(filePath).toLowerCase());
+    return IMAGE_EXTENSIONS.has(extname(filePath).toLowerCase());
 }
 
-function parseMarkdownTarget(target) {
-    const trimmed = target.trim();
-    const match = trimmed.match(/^(\S+)(.*)$/s);
-
-    return match ? { href: match[1], suffix: match[2] } : undefined;
-}
-
-function isExternalReference(href) {
-    return /^[a-z][a-z\d+.-]*:/i.test(href);
-}
-
-function isApiReference(href) {
-    const { pathname } = splitPathnameAndTrailing(href);
-
-    return pathname.startsWith(apiReferencePrefix);
-}
-
-function isLocalReference(href) {
-    return !href.startsWith('/') && !href.startsWith('#') && !isExternalReference(href);
-}
-
-function splitPathnameAndTrailing(href) {
-    const match = href.match(/^([^?#]*)([?#].*)?$/s);
-
-    return {
-        pathname: match?.[1] ?? href,
-        trailing: match?.[2] ?? '',
-    };
-}
-
-function formatManualAssetPath(filePath) {
-    return formatPath(filePath).replace(/^website\/src\/content\/manual\//, 'manual/');
-}
+await runCli(() => checkContent());

@@ -1,7 +1,8 @@
 import { cp, mkdir, rm } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { rollup } from '@internal/utils/dts-rollup.js';
-import { runCommandOrExit, toPosixPath } from '../package-utils.mjs';
+import { execCommand } from '../lib/process.mjs';
+import { toPosixPath } from '../lib/workspace.mjs';
 import { getEgsDependencyNames } from './egs-workspace.mjs';
 
 export async function buildPackageDeclarations({
@@ -23,7 +24,7 @@ export async function buildPackageDeclarations({
     await mkdir(tempTypesDir, { recursive: true });
 
     try {
-        runCommandOrExit(
+        execCommand(
             process.execPath,
             [
                 packageRequire.resolve('typescript/bin/tsc'),
