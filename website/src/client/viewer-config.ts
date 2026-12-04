@@ -237,16 +237,52 @@ function el<K extends keyof HTMLElementTagNameMap>(
     return node;
 }
 
-function roundToStep(value: number, step: number) {
-    const decimals = Math.max(0, (String(step).split('.')[1] ?? '').length);
-    return Number(value.toFixed(decimals));
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function getDecimalDigits(step: number) {
+    const text = step.toString();
+    const expMatch = text.match(/e-(\d+)$/i);
+    if (expMatch) {
+        return Number(expMatch[1]);
+    }
+    const dotIndex = text.indexOf('.');
+    return dotIndex === -1 ? 0 : text.length - dotIndex - 1;
+}
+
+function clampToRange(value: number, min: number, max: number, decimals: number) {
+    const rounded = Number(value.toFixed(decimals));
+    return Math.min(max, Math.max(min, rounded));
+}
+
+function snapToStep(value: number, min: number, max: number, step: number) {
+    const decimals = getDecimalDigits(step);
+    const snapped = Number((Math.round(value / step) * step).toFixed(decimals));
+    return Math.min(max, Math.max(min, snapped));
+}
+
+function computePointerScale(min: number, max: number, step: number) {
+    const span = max - min;
+    if (!Number.isFinite(span) || span <= 0) {
+        return step / 10;
+    }
+    const steps = span / step;
+    if (steps <= 15) {
+        return step / 12;
+    }
+    if (steps <= 60) {
+        return step / 8;
+    }
+    if (steps <= 200) {
+        return step / 4;
+    }
+    return step / 2;
 }
 
 function formatNumberInput(value: number, step: number, format?: (value: number) => string) {
     if (format) {
         return format(value);
     }
-    const decimals = Math.max(0, (String(step).split('.')[1] ?? '').length);
+    const decimals = getDecimalDigits(step);
     if (decimals === 0) {
         return String(Math.round(value));
     }
@@ -271,6 +307,32 @@ export function setupConfigPanel(
     let isApplyingPreset = false;
 
     const root = el('div', 'vcfg-root');
+    const tooltipHost = container.closest<HTMLElement>('.viewer-shell') ?? document.body;
+    const dragTooltip = el('div', 'vcfg-drag-tooltip');
+    dragTooltip.hidden = true;
+    dragTooltip.setAttribute('aria-hidden', 'true');
+    tooltipHost.append(dragTooltip);
+    let endActiveDrag: (() => void) | undefined;
+
+    const showDragTooltip = (text: string, tipScreenX: number, fieldRect: DOMRect) => {
+        dragTooltip.textContent = text;
+        dragTooltip.hidden = false;
+        const halfWidth = dragTooltip.offsetWidth / 2;
+        const height = dragTooltip.offsetHeight;
+        const clampedX = Math.min(window.innerWidth - halfWidth - 8, Math.max(halfWidth + 8, tipScreenX));
+        const maxArrowOffset = Math.max(0, halfWidth - 7);
+        const arrowOffset = Math.min(maxArrowOffset, Math.max(-maxArrowOffset, tipScreenX - clampedX));
+        const placeBelow = fieldRect.top < height + 14;
+        const top = placeBelow ? fieldRect.bottom + 7 : fieldRect.top - 7;
+        dragTooltip.dataset.placement = placeBelow ? 'bottom' : 'top';
+        dragTooltip.style.left = `${clampedX}px`;
+        dragTooltip.style.top = `${top}px`;
+        dragTooltip.style.setProperty('--vcfg-tt-arrow', `calc(50% + ${arrowOffset}px)`);
+    };
+
+    const hideDragTooltip = () => {
+        dragTooltip.hidden = true;
+    };
 
     const notifyChange = (key: Exclude<keyof ViewerParams, 'splattingPreset'>) => {
         if (
@@ -314,64 +376,244 @@ export function setupConfigPanel(
         return wrap;
     };
 
-    const createSliderField = (options: {
+    const createNumberField = (options: {
         key: NumericParamKey;
         label: string;
         min: number;
         max: number;
         step: number;
+        precision?: number;
+        pointerScale?: number;
         unit?: string;
         tip?: string;
         format?: (value: number) => string;
     }) => {
-        const row = el('div', 'vcfg-slider-row');
+        const inputDecimals = Math.max(getDecimalDigits(options.step), options.precision ?? 0);
+        const row = el('div', 'vcfg-number-row');
         row.title = options.tip ?? options.label;
         row.append(createLabelWithTip(options.label, options.tip));
 
-        const controls = el('div', 'vcfg-slider-controls');
+        const field = el('div', 'vcfg-number-field');
 
-        const range = el('input', 'vcfg-range');
-        range.type = 'range';
-        range.min = String(options.min);
-        range.max = String(options.max);
-        range.step = String(options.step);
-        range.setAttribute('aria-label', options.label);
+        const knob = el('div', 'vcfg-number-knob');
+        knob.setAttribute('aria-hidden', 'true');
 
-        const numWrap = el('div', 'vcfg-number-wrap');
+        const guide = document.createElementNS(SVG_NS, 'svg');
+        guide.setAttribute('class', 'vcfg-number-guide');
+        guide.setAttribute('aria-hidden', 'true');
+        const guideTrack = document.createElementNS(SVG_NS, 'path');
+        guideTrack.setAttribute('class', 'vcfg-number-guide-track');
+        guide.append(guideTrack);
+        const thumb = el('span', 'vcfg-number-thumb');
+        thumb.setAttribute('aria-hidden', 'true');
+        knob.append(guide, thumb);
+
         const numInput = el('input', 'vcfg-number-input');
-        numInput.type = 'number';
-        numInput.min = String(options.min);
-        numInput.max = String(options.max);
-        numInput.step = String(options.step);
+        numInput.type = 'text';
+        numInput.inputMode = inputDecimals > 0 ? 'decimal' : 'numeric';
+        numInput.autocomplete = 'off';
+        numInput.spellcheck = false;
+        numInput.setAttribute('role', 'spinbutton');
         numInput.setAttribute('aria-label', options.label);
-        numWrap.append(numInput);
+        numInput.setAttribute('aria-valuemin', String(options.min));
+        numInput.setAttribute('aria-valuemax', String(options.max));
+
+        field.append(knob, numInput);
         if (options.unit) {
-            numWrap.append(el('span', 'vcfg-unit', options.unit));
+            field.append(el('span', 'vcfg-unit', options.unit));
         }
 
-        const updateRangeFill = (value: number) => {
-            const span = options.max - options.min;
-            const pct = span > 0 ? Math.min(100, Math.max(0, ((value - options.min) / span) * 100)) : 0;
-            range.style.setProperty('--vcfg-fill', `${pct}%`);
+        const basePointerScale = options.pointerScale ?? computePointerScale(options.min, options.max, options.step);
+
+        const formatDisplay = (value: number) => formatNumberInput(value, options.step, options.format);
+        const formatTooltip = (value: number) => {
+            const text = formatDisplay(value);
+            return options.unit ? `${text}${options.unit}` : text;
         };
 
-        const commitValue = (raw: number) => {
-            if (!Number.isFinite(raw)) {
+        const commitValue = (nextValue: number, forceInputSync = false) => {
+            if (!Number.isFinite(nextValue)) {
+                sync(forceInputSync);
                 return;
             }
-            const clamped = Math.min(options.max, Math.max(options.min, roundToStep(raw, options.step)));
-            if (clamped === params[options.key]) {
-                sync();
+            if (nextValue === params[options.key]) {
+                sync(forceInputSync);
                 return;
             }
-            params[options.key] = clamped;
+            params[options.key] = nextValue;
             notifyChange(options.key);
+            if (forceInputSync) {
+                numInput.value = formatDisplay(params[options.key]);
+            }
         };
 
-        range.addEventListener(
-            'input',
+        const parseInputText = (text: string) => {
+            const trimmed = text.trim();
+            if (!trimmed) {
+                return Number.NaN;
+            }
+            return Number(trimmed);
+        };
+
+        const commitTextInput = () => {
+            const raw = parseInputText(numInput.value);
+            if (!Number.isFinite(raw)) {
+                sync(true);
+                return;
+            }
+            commitValue(clampToRange(raw, options.min, options.max, inputDecimals), true);
+        };
+
+        let isDragging = false;
+        let activePointerId = -1;
+        let originValue = 0;
+        let lastClientX = 0;
+        let accumulatedDelta = 0;
+
+        const updateDragVisuals = (value: number) => {
+            const knobRect = knob.getBoundingClientRect();
+            const fieldRect = field.getBoundingClientRect();
+            const rowRect = row.getBoundingClientRect();
+            const originScreenX = knobRect.left + knobRect.width / 2;
+            const rawGuideX = (value - originValue) / basePointerScale;
+            const minGuideX = rowRect.left + 4 - originScreenX;
+            const maxGuideX = fieldRect.right - 6 - originScreenX;
+            const x = Math.min(maxGuideX, Math.max(minGuideX, rawGuideX));
+
+            if (Math.abs(x) < 0.5) {
+                guideTrack.setAttribute('d', '');
+            } else {
+                guideTrack.setAttribute('d', `M 0,5 L ${x},5`);
+            }
+            thumb.style.setProperty('--vcfg-drag-x', `${x}px`);
+
+            showDragTooltip(formatTooltip(value), originScreenX + x, fieldRect);
+        };
+
+        const stopDrag = () => {
+            if (!isDragging) {
+                return;
+            }
+            isDragging = false;
+            if (activePointerId !== -1 && knob.hasPointerCapture(activePointerId)) {
+                knob.releasePointerCapture(activePointerId);
+            }
+            activePointerId = -1;
+            delete field.dataset.dragging;
+            delete row.dataset.dragging;
+            delete document.documentElement.dataset.vcfgDragging;
+            guideTrack.setAttribute('d', '');
+            thumb.style.removeProperty('--vcfg-drag-x');
+            hideDragTooltip();
+            if (endActiveDrag === stopDrag) {
+                endActiveDrag = undefined;
+            }
+            sync(true);
+        };
+
+        knob.addEventListener(
+            'pointerdown',
+            event => {
+                if (event.button !== 0) {
+                    return;
+                }
+                event.preventDefault();
+                if (document.activeElement === numInput) {
+                    commitTextInput();
+                    numInput.blur();
+                }
+                endActiveDrag?.();
+                isDragging = true;
+                activePointerId = event.pointerId;
+                originValue = params[options.key];
+                lastClientX = event.clientX;
+                accumulatedDelta = 0;
+                field.dataset.dragging = 'true';
+                row.dataset.dragging = 'true';
+                document.documentElement.dataset.vcfgDragging = 'true';
+                endActiveDrag = stopDrag;
+                knob.setPointerCapture(event.pointerId);
+                updateDragVisuals(originValue);
+            },
+            { signal },
+        );
+
+        knob.addEventListener(
+            'pointermove',
+            event => {
+                if (!isDragging || event.pointerId !== activePointerId) {
+                    return;
+                }
+                const dx = event.clientX - lastClientX;
+                lastClientX = event.clientX;
+                const multiplier = (event.shiftKey ? 10 : 1) * (event.altKey ? 0.1 : 1);
+                accumulatedDelta = Math.min(
+                    options.max - originValue,
+                    Math.max(options.min - originValue, accumulatedDelta + dx * basePointerScale * multiplier),
+                );
+                const next = snapToStep(originValue + accumulatedDelta, options.min, options.max, options.step);
+                commitValue(next, true);
+                updateDragVisuals(params[options.key]);
+            },
+            { signal },
+        );
+
+        knob.addEventListener(
+            'pointerup',
+            event => {
+                if (event.pointerId === activePointerId) {
+                    stopDrag();
+                }
+            },
+            { signal },
+        );
+
+        knob.addEventListener(
+            'pointercancel',
+            event => {
+                if (event.pointerId === activePointerId) {
+                    stopDrag();
+                }
+            },
+            { signal },
+        );
+
+        knob.addEventListener(
+            'lostpointercapture',
             () => {
-                commitValue(Number(range.value));
+                stopDrag();
+            },
+            { signal },
+        );
+
+        numInput.addEventListener(
+            'keydown',
+            event => {
+                if (event.key === 'Enter') {
+                    event.preventDefault();
+                    commitTextInput();
+                    return;
+                }
+                if (event.key === 'Escape') {
+                    event.preventDefault();
+                    sync(true);
+                    numInput.blur();
+                    return;
+                }
+                if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') {
+                    return;
+                }
+                event.preventDefault();
+                const direction = event.key === 'ArrowUp' ? 1 : -1;
+                const parsed = parseInputText(numInput.value);
+                const base = Number.isFinite(parsed) ? parsed : params[options.key];
+                const stepScale = (event.shiftKey ? 10 : 1) * (event.altKey ? 0.1 : 1);
+                const minUnit = 10 ** -inputDecimals;
+                const rawStep = Math.max(minUnit, options.step * stepScale);
+                const next = event.altKey
+                    ? clampToRange(base + direction * rawStep, options.min, options.max, inputDecimals)
+                    : snapToStep(base + direction * rawStep, options.min, options.max, options.step);
+                commitValue(next, true);
             },
             { signal },
         );
@@ -379,23 +621,29 @@ export function setupConfigPanel(
         numInput.addEventListener(
             'change',
             () => {
-                commitValue(Number(numInput.value));
+                commitTextInput();
             },
             { signal },
         );
 
-        const sync = () => {
+        numInput.addEventListener(
+            'blur',
+            () => {
+                commitTextInput();
+            },
+            { signal },
+        );
+
+        const sync = (force = false) => {
             const value = params[options.key];
-            range.value = String(value);
-            if (document.activeElement !== numInput) {
-                numInput.value = formatNumberInput(value, options.step, options.format);
+            numInput.setAttribute('aria-valuenow', String(value));
+            if (force || document.activeElement !== numInput) {
+                numInput.value = formatDisplay(value);
             }
-            updateRangeFill(value);
         };
 
-        syncers.push(sync);
-        controls.append(range, numWrap);
-        row.append(controls);
+        syncers.push(() => sync());
+        row.append(field);
         return row;
     };
 
@@ -720,7 +968,7 @@ export function setupConfigPanel(
     overviewCard.append(presetBlock);
     overviewCard.append(el('div', 'vcfg-divider'));
     overviewCard.append(
-        createSliderField({
+        createNumberField({
             key: 'pixelRatio',
             label: 'pixelRatio',
             min: 0.5,
@@ -779,10 +1027,10 @@ export function setupConfigPanel(
         summary: () => `σ ${params.maxStdDev} · Cull ${params.detailCullingThreshold}`,
     });
     raster.body.append(
-        createSliderField({ key: 'preBlurAmount', label: 'preBlurAmount', min: 0, max: 1, step: 0.1 }),
-        createSliderField({ key: 'blurAmount', label: 'blurAmount', min: 0, max: 1, step: 0.1 }),
-        createSliderField({ key: 'focalAdjustment', label: 'focalAdjustment', min: 0.5, max: 2, step: 0.1 }),
-        createSliderField({
+        createNumberField({ key: 'preBlurAmount', label: 'preBlurAmount', min: 0, max: 1, step: 0.1 }),
+        createNumberField({ key: 'blurAmount', label: 'blurAmount', min: 0, max: 1, step: 0.1 }),
+        createNumberField({ key: 'focalAdjustment', label: 'focalAdjustment', min: 0.5, max: 2, step: 0.1 }),
+        createNumberField({
             key: 'detailCullingThreshold',
             label: 'detailCullingThreshold',
             min: 0,
@@ -791,15 +1039,15 @@ export function setupConfigPanel(
             unit: 'px',
         }),
         createSwitchField({ key: 'detailCullingAlphaEnabled', label: 'detailCullingAlphaEnabled' }),
-        createSliderField({
+        createNumberField({
             key: 'maxPixelRadius',
             label: 'maxPixelRadius',
             min: 1,
             max: 1024,
-            step: 1,
+            step: 8,
             unit: 'px',
         }),
-        createSliderField({ key: 'maxStdDev', label: 'maxStdDev', min: 5, max: 8, step: 1 }),
+        createNumberField({ key: 'maxStdDev', label: 'maxStdDev', min: 5, max: 8, step: 1 }),
     );
     groupsContainer.append(raster.details);
 
@@ -812,23 +1060,26 @@ export function setupConfigPanel(
     });
     sort.body.append(
         createSwitchField({ key: 'radial', label: 'radial', tip: labels.radialTip }),
-        createSliderField({ key: 'minIntervalMs', label: 'minIntervalMs', min: 0, max: 160, step: 16, unit: 'ms' }),
-        createSliderField({ key: 'sortSplatDistance', label: 'sortSplatDistance', min: 0, max: 1, step: 0.01 }),
-        createSliderField({
+        createNumberField({ key: 'minIntervalMs', label: 'minIntervalMs', min: 0, max: 160, step: 16, unit: 'ms' }),
+        createNumberField({ key: 'sortSplatDistance', label: 'sortSplatDistance', min: 0, max: 1, step: 0.01 }),
+        createNumberField({
             key: 'sortSplatCoorient',
             label: 'sortSplatCoorient',
             min: 0,
             max: 1,
-            step: 0.000001,
+            step: 0.00001,
+            precision: 6,
             format: value => String(Number(value.toFixed(6))),
         }),
-        createSliderField({ key: 'sortCameraDistance', label: 'sortCameraDistance', min: 0, max: 1, step: 0.01 }),
-        createSliderField({
+        createNumberField({ key: 'sortCameraDistance', label: 'sortCameraDistance', min: 0, max: 1, step: 0.01 }),
+        createNumberField({
             key: 'sortCameraCoorient',
             label: 'sortCameraCoorient',
             min: 0,
             max: 1,
-            step: 0.000001,
+            step: 0.001,
+            precision: 6,
+            pointerScale: 0.00025,
             format: value => String(Number(value.toFixed(6))),
         }),
     );
@@ -849,7 +1100,7 @@ export function setupConfigPanel(
             choices: TONE_MAPPING_OPTIONS,
             parse: raw => Number(raw) as ToneMappingValue,
         }),
-        createSliderField({ key: 'exposure', label: 'exposure', min: 0.1, max: 4, step: 0.1 }),
+        createNumberField({ key: 'exposure', label: 'exposure', min: 0.1, max: 4, step: 0.1 }),
     );
     groupsContainer.append(composite.details);
 
@@ -862,7 +1113,7 @@ export function setupConfigPanel(
         summary: () => (params.highlightEnabled ? `${params.highlightSize}px` : ''),
     });
     highlight.body.append(
-        createSliderField({ key: 'highlightSize', label: 'size', min: 1, max: 10, step: 1, unit: 'px' }),
+        createNumberField({ key: 'highlightSize', label: 'size', min: 1, max: 10, step: 1, unit: 'px' }),
         createColorField({ key: 'highlightColor', label: 'color' }),
     );
     groupsContainer.append(highlight.details);
@@ -874,9 +1125,9 @@ export function setupConfigPanel(
         summary: () => `${formatBudgetShort(params.lodMaxBudget)} · L${params.lodMinLevel}`,
     });
     lod.body.append(
-        createSliderField({ key: 'lodMinLevel', label: 'minLevel', min: 0, max: 4, step: 1 }),
-        createSliderField({ key: 'lodMovingMinLevel', label: 'movingMinLevel', min: 0, max: 4, step: 1 }),
-        createSliderField({
+        createNumberField({ key: 'lodMinLevel', label: 'minLevel', min: 0, max: 4, step: 1 }),
+        createNumberField({ key: 'lodMovingMinLevel', label: 'movingMinLevel', min: 0, max: 4, step: 1 }),
+        createNumberField({
             key: 'lodMaxBudget',
             label: 'maxBudget',
             min: 1_000_000,
@@ -885,22 +1136,22 @@ export function setupConfigPanel(
         }),
         createSwitchField({ key: 'lodPixelLimitEnabled', label: 'pixelLimitEnabled' }),
         createSwitchField({ key: 'lodFrustumCullingEnabled', label: 'frustumCullingEnabled' }),
-        createSliderField({ key: 'lodHysteresisTicks', label: 'hysteresisTicks', min: 1, max: 10, step: 1 }),
-        createSliderField({
+        createNumberField({ key: 'lodHysteresisTicks', label: 'hysteresisTicks', min: 1, max: 10, step: 1 }),
+        createNumberField({
             key: 'lodSchedulerParallelCounts',
             label: 'schedulerParallelCounts',
             min: 1,
             max: 16,
             step: 1,
         }),
-        createSliderField({
+        createNumberField({
             key: 'lodSchedulerExistingTaskLimit',
             label: 'schedulerExistingTaskLimit',
             min: 1,
             max: 128,
             step: 1,
         }),
-        createSliderField({
+        createNumberField({
             key: 'lodSchedulerMinDuration',
             label: 'schedulerMinDuration',
             min: 16,
@@ -917,7 +1168,9 @@ export function setupConfigPanel(
 
     return {
         dispose() {
+            endActiveDrag?.();
             lifetime.abort();
+            dragTooltip.remove();
             root.remove();
         },
         refreshProgrammatic,
