@@ -344,7 +344,7 @@
 }
 
 .aholo-tweakpane .tp-fldv_i {
-    top: 28px;
+    top: 32px;
     bottom: 4px;
     left: 10px;
     width: 1px;
@@ -379,7 +379,7 @@
 }
 
 .aholo-tweakpane .tp-rotv_c > :not(.tp-v-fst).tp-fldv > .tp-fldv_i {
-    top: 32px;
+    top: 36px;
 }
 
 .aholo-tweakpane.tool-panel-window .tp-rotv_c > .tp-fldv {
@@ -400,7 +400,7 @@
 }
 
 .aholo-tweakpane .tp-fldv_c > .tp-fldv > .tp-fldv_i {
-    top: 26px;
+    top: 30px;
     left: 8px;
 }
 
