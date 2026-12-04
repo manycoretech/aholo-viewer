@@ -1,9 +1,11 @@
 import { compressToEncodedURIComponent, decompressFromEncodedURIComponent } from 'lz-string';
-import { Pane } from 'tweakpane';
 import * as TweakpaneEssentialsPlugin from '@tweakpane/plugin-essentials';
-import type { RenderSession } from './render-runtime.js';
+import type { FpsGraphBladeApi } from '@tweakpane/plugin-essentials';
+import type { RenderSession, RenderStats } from './render-runtime.js';
 import { createRenderSession } from './render-runtime.js';
 import { mountSplitPane } from './split-pane.js';
+import { createAholoPane } from './tweakpane.js';
+import { PerformanceGraphPlugin, type PerformanceGraphBladeApi } from './tweakpane-performance-graph-plugin.js';
 import { mountWorkspaceFullscreenMode } from './workspace-fullscreen.js';
 
 const CODE_QUERY_PARAM = 'code';
@@ -20,10 +22,6 @@ const FPS_GRAPH_HEADROOM = 1.5;
 type MonacoModule = typeof import('monaco-editor/editor/editor.api.js');
 type MonacoTextModel = ReturnType<MonacoModule['editor']['createModel']>;
 type TypeScriptContribution = typeof import('monaco-editor/languages/features/typescript/register.js');
-interface RenderStats {
-    drawCalls: number;
-    objects: number;
-}
 
 interface PlaygroundRendererOptions {
     antialiasing?: boolean;
@@ -602,41 +600,90 @@ function createModel(monaco: MonacoModule, preset: PlaygroundPreset) {
 
 async function setupInspectorPane(container: HTMLElement) {
     const params = {
-        fps: DEFAULT_REFRESH_RATE,
+        fps: 0,
+        cpuTime: 0,
+        frameTime: 0,
         drawCalls: 0,
         objects: 0,
         error: '',
     };
-    const pane = new Pane({
+    const pane = createAholoPane({
         container,
         expanded: true,
         title: container.dataset.inspectorTitle ?? 'Inspector',
     });
 
     pane.registerPlugin(TweakpaneEssentialsPlugin);
+    pane.registerPlugin(PerformanceGraphPlugin);
 
+    const fpsLabel = container.dataset.fpsLabel ?? 'FPS';
+    const frameTimeLabel = container.dataset.frameTimeLabel ?? 'Frame Time';
+    const cpuTimeLabel = container.dataset.cpuTimeLabel ?? 'CPU Time';
+    const detailsLabel = container.dataset.detailsLabel ?? 'Details';
+
+    const tabs = pane.addTab({
+        pages: [{ title: fpsLabel }, { title: frameTimeLabel }],
+    });
+
+    let activeTabIndex = 0;
+    let hasFpsSample = false;
+    let hasTimeSample = false;
+    let maxTime = 100;
     let pendingStats: RenderStats | undefined;
     let refreshTimer: number | undefined;
     let lastRefreshTime = 0;
 
-    const fpsGraph = pane.addBlade({
+    const fpsGraph = tabs.pages[0].addBlade({
         view: 'fpsgraph',
-        label: 'FPS',
+        min: 0,
         max: (await detectRefreshRate()) * FPS_GRAPH_HEADROOM,
-        rows: 2,
+        rows: 3,
+    }) as FpsGraphBladeApi;
+
+    const timeGraph = tabs.pages[1].addBlade({
+        view: 'performancegraph',
+        min: 0,
+        max: maxTime,
+        rows: 3,
+        frameColor: '#f59e0b',
+        cpuColor: '#0385ff',
+    }) as PerformanceGraphBladeApi;
+
+    const details = pane.addFolder({
+        title: detailsLabel,
+        expanded: false,
     });
-    pane.addBinding(params, 'drawCalls', {
+    details.addBinding(params, 'fps', {
+        interval: INSPECTOR_REFRESH_INTERVAL_MS,
+        label: fpsLabel,
+        format: v => `${v.toFixed(1)} fps`,
+        readonly: true,
+    });
+    details.addBinding(params, 'cpuTime', {
+        interval: INSPECTOR_REFRESH_INTERVAL_MS,
+        label: cpuTimeLabel,
+        format: v => `${v.toFixed(2)} ms`,
+        readonly: true,
+    });
+    details.addBinding(params, 'frameTime', {
+        interval: INSPECTOR_REFRESH_INTERVAL_MS,
+        label: frameTimeLabel,
+        format: v => `${v.toFixed(2)} ms`,
+        readonly: true,
+    });
+    details.addBinding(params, 'drawCalls', {
         interval: INSPECTOR_REFRESH_INTERVAL_MS,
         label: container.dataset.drawCallsLabel ?? 'Draw calls',
-        format: v => v.toString(),
+        format: v => Math.round(v).toString(),
         readonly: true,
     });
-    pane.addBinding(params, 'objects', {
+    details.addBinding(params, 'objects', {
         interval: INSPECTOR_REFRESH_INTERVAL_MS,
         label: container.dataset.objectsLabel ?? 'Objects',
-        format: v => v.toString(),
+        format: v => Math.round(v).toString(),
         readonly: true,
     });
+
     const errorBinding = pane.addBinding(params, 'error', {
         label: container.dataset.errorLabel ?? 'Error',
         multiline: true,
@@ -644,6 +691,75 @@ async function setupInspectorPane(container: HTMLElement) {
         rows: 3,
     });
     errorBinding.hidden = true;
+
+    const titleButton = pane.element.querySelector<HTMLButtonElement>('.tp-rotv_b');
+    let statusBadge: HTMLSpanElement | undefined;
+    let statusText: HTMLSpanElement | undefined;
+
+    if (titleButton) {
+        const doc = titleButton.ownerDocument;
+        statusBadge = doc.createElement('span');
+        statusBadge.className = 'inspector-status';
+        const dot = doc.createElement('span');
+        dot.className = 'inspector-status_dot';
+        statusText = doc.createElement('span');
+        statusText.className = 'inspector-status_text';
+        statusText.textContent = '-- FPS';
+        statusBadge.append(dot, statusText);
+
+        const marker = titleButton.querySelector('.tp-rotv_m');
+        if (marker) {
+            titleButton.insertBefore(statusBadge, marker);
+        } else {
+            titleButton.appendChild(statusBadge);
+        }
+    }
+
+    function updateStatusBadge() {
+        if (!statusBadge || !statusText) {
+            return;
+        }
+
+        let state: 'idle' | 'good' | 'warn' | 'bad' = 'idle';
+        if (activeTabIndex === 1 && hasTimeSample) {
+            const ms = params.frameTime;
+            statusText.textContent = `${ms.toFixed(1)} ms`;
+            state = ms <= 20 ? 'good' : ms <= 34 ? 'warn' : 'bad';
+        } else if (hasFpsSample) {
+            const fps = params.fps;
+            statusText.textContent = `${Math.round(fps)} FPS`;
+            state = fps >= 50 ? 'good' : fps >= 30 ? 'warn' : 'bad';
+        } else {
+            statusText.textContent = '-- FPS';
+        }
+
+        statusBadge.dataset.state = state;
+    }
+
+    function adjustTimeScale(event: WheelEvent) {
+        event.preventDefault();
+        maxTime = Math.min(Math.max(maxTime + event.deltaY / 60, 16), 100);
+        timeGraph.max = maxTime;
+    }
+
+    timeGraph.element.addEventListener('wheel', adjustTimeScale, { passive: false });
+
+    fpsGraph.on('tick', () => {
+        const fps = fpsGraph.fps;
+        if (fps !== null && fps !== undefined) {
+            params.fps = fps;
+            hasFpsSample = true;
+            updateStatusBadge();
+            scheduleRefresh();
+        }
+    });
+
+    tabs.on('select', event => {
+        activeTabIndex = event.index;
+        updateStatusBadge();
+    });
+
+    updateStatusBadge();
 
     function scheduleRefresh() {
         if (refreshTimer !== undefined) {
@@ -670,6 +786,11 @@ async function setupInspectorPane(container: HTMLElement) {
 
         params.drawCalls = stats.drawCalls;
         params.objects = stats.objects;
+        if (stats.cpuTime > 0 || stats.frameTime > 0) {
+            params.frameTime = stats.frameTime;
+            params.cpuTime = stats.cpuTime;
+            hasTimeSample = true;
+        }
     }
 
     return {
@@ -679,6 +800,7 @@ async function setupInspectorPane(container: HTMLElement) {
                 refreshTimer = undefined;
             }
 
+            timeGraph.element.removeEventListener('wheel', adjustTimeScale);
             pane.dispose();
         },
         expand() {
@@ -690,13 +812,22 @@ async function setupInspectorPane(container: HTMLElement) {
             scheduleRefresh();
         },
         beginFrame() {
-            (fpsGraph as any).begin();
+            fpsGraph.begin();
         },
         endFrame() {
-            (fpsGraph as any).end();
+            fpsGraph.end();
         },
         updateStats(stats: RenderStats) {
             pendingStats = stats;
+            if (stats.cpuTime > 0 || stats.frameTime > 0) {
+                params.frameTime = stats.frameTime;
+                params.cpuTime = stats.cpuTime;
+                hasTimeSample = true;
+                timeGraph.push(stats.frameTime, stats.cpuTime);
+                if (activeTabIndex === 1) {
+                    updateStatusBadge();
+                }
+            }
             scheduleRefresh();
         },
     };

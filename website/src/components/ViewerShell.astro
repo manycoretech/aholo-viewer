@@ -133,7 +133,7 @@ const configJson = JSON.stringify({ labels }).replace(/</g, '\\u003c');
           </svg>
         </button>
       </header>
-      <div class="viewer-tweakpane" data-fps-graph></div>
+      <div class="aholo-tweakpane viewer-fps-pane" data-fps-graph></div>
     </section>
 
     <section class="viewer-control-section viewer-layout-section">
@@ -450,7 +450,7 @@ const configJson = JSON.stringify({ labels }).replace(/</g, '\\u003c');
         data-inspector-panel="render"
         data-render-settings
       >
-        <div class="viewer-render-config" data-config-panel></div>
+        <div class="aholo-tweakpane viewer-render-config" data-config-panel></div>
         <div class="viewer-render-footer">
           <button
             type="button"
@@ -475,7 +475,7 @@ const configJson = JSON.stringify({ labels }).replace(/</g, '\\u003c');
         data-scene-resources
         hidden
       >
-        <section class="vcfg-card viewer-asset-import" data-view-import>
+        <section class="viewer-inspector-card viewer-asset-import" data-view-import>
           <header class="viewer-assets-card-header">
             <h3 title={labels.gltfHint}>{labels.importCurrent}</h3>
             <span class="viewer-format-chip">3DGS · GLTF · GLB</span>
@@ -523,7 +523,7 @@ const configJson = JSON.stringify({ labels }).replace(/</g, '\\u003c');
           </div>
         </section>
 
-        <section class="vcfg-card viewer-assets-list-card">
+        <section class="viewer-inspector-card viewer-assets-list-card">
           <header class="viewer-assets-card-header">
             <span class="viewer-asset-summary" data-asset-summary></span>
             <button type="button" class="viewer-text-button viewer-clear-scene" data-clear-scene hidden>

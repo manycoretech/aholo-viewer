@@ -1,6 +1,6 @@
-import { Pane } from 'tweakpane';
 import * as EssentialsPlugin from '@tweakpane/plugin-essentials';
 import type { FpsGraphBladeApi } from '@tweakpane/plugin-essentials';
+import { createAholoPane } from './tweakpane.js';
 import { createDefaultParams, restoreViewerParams, saveViewerParams, setupConfigPanel } from './viewer-config.js';
 import { droppedFiles, fileSources, formatBytes, urlSources, type AssetSource } from './viewer-assets.js';
 import { ViewerScene, type CoordinateSystem, type ViewId } from './viewer-scene.js';
@@ -955,7 +955,7 @@ export function mountViewerPage(root: HTMLElement, { labels }: { labels: ViewerL
         { signal },
     );
 
-    const fpsPane = new Pane({ container: get('[data-fps-graph]') });
+    const fpsPane = createAholoPane({ container: get('[data-fps-graph]') });
     fpsPane.registerPlugin(EssentialsPlugin);
     const fps = fpsPane.addBlade({ view: 'fpsgraph', rows: 2 }) as FpsGraphBladeApi;
     fps.on('tick', () => {

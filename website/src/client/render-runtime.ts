@@ -11,10 +11,13 @@ import {
     syncCameraAspect,
     throwIfAborted as throwIfAbortedWithMessage,
 } from './rendering.js';
+import { AholoPane, createAholoPane } from './tweakpane.js';
 
 export interface RenderStats {
     drawCalls: number;
     objects: number;
+    frameTime: number;
+    cpuTime: number;
 }
 
 export interface RenderSession {
@@ -112,7 +115,9 @@ type RenderRuntimeEntry = (
 ) => void | RenderRuntimeCleanup | Promise<void | RenderRuntimeCleanup>;
 type FrameCallback = (state: { time: number; delta: number }) => boolean;
 type RuntimeRendererApi = typeof RendererApi;
-type RuntimeTweakpaneApi = typeof TweakpaneApi;
+type RuntimeTweakpaneApi = Omit<typeof TweakpaneApi, 'Pane'> & {
+    Pane: typeof AholoPane;
+};
 type RenderSessionOptionsInput = RenderSessionOptions | ((stats: RenderStats) => void);
 type TweakpanePane = InstanceType<typeof TweakpaneApi.Pane>;
 type VersionedCacheOptions = {
@@ -376,7 +381,7 @@ function createRuntimeConfigPanel(options: RenderSessionConfigPanelOptions | und
         createPane(paneOptions: { expanded?: boolean; title?: string } = {}) {
             clear();
             show();
-            pane = new TweakpaneApi.Pane({
+            pane = createAholoPane({
                 container,
                 expanded: paneOptions.expanded ?? getDefaultConfigPaneExpanded(),
                 title: paneOptions.title ?? defaultTitle,
@@ -669,7 +674,10 @@ function replaceRuntimeImports(source: string) {
 async function importModule(source: string) {
     const runtimeGlobal = globalThis as typeof globalThis & RuntimeGlobal;
     runtimeGlobal.__AHOLO_RENDER_RUNTIME_API__ = RendererApi;
-    runtimeGlobal.__AHOLO_TWEAKPANE_RUNTIME_API__ = TweakpaneApi;
+    runtimeGlobal.__AHOLO_TWEAKPANE_RUNTIME_API__ = {
+        ...TweakpaneApi,
+        Pane: AholoPane,
+    };
 
     const url = URL.createObjectURL(
         new Blob([source], {
@@ -708,6 +716,8 @@ class RenderSessionRenderer implements RuntimeRenderer {
     #stats: RenderStats = {
         drawCalls: 0,
         objects: 0,
+        frameTime: 0,
+        cpuTime: 0,
     };
 
     constructor(
@@ -909,6 +919,8 @@ class RenderSessionRenderer implements RuntimeRenderer {
         this.#stats = {
             drawCalls: Number(renderStats.calls ?? 0),
             objects: countSceneObjects(this.#viewer.getScene()),
+            frameTime: Number(renderStats.totalTime ?? 0),
+            cpuTime: Number(renderStats.CPUTime ?? 0),
         };
         this.#onStats?.(this.#stats);
     }

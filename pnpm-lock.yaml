@@ -518,6 +518,9 @@ importers:
       '@manycore/aholo-viewer':
         specifier: workspace:*
         version: link:../packages/renderer
+      '@tweakpane/core':
+        specifier: ^2.0.5
+        version: 2.0.5
       '@tweakpane/plugin-essentials':
         specifier: ^0.2.1
         version: 0.2.1(tweakpane@4.0.5)
@@ -543,9 +546,6 @@ importers:
       '@astrojs/check':
         specifier: ^0.9.12
         version: 0.9.12(prettier@3.10.1)(typescript@6.0.3)
-      '@tweakpane/core':
-        specifier: ^2.0.5
-        version: 2.0.5
       '@types/node':
         specifier: ^22.20.0
         version: 22.20.7
@@ -2641,7 +2641,7 @@ packages:
     resolution: {integrity: sha512-6MTx2/BiKtKIqmYG49Rovjaw9pSk/CM8w4Dy6gMCPFKw+ZpK/icwIJQnEGlkIzCR+HS4arUBzxNM6sE9CgNyeA==}
     engines: {node: '>=20.9.0'}
     peerDependencies:
-      '@types/node': '*'
+      '@types/node': ^22.20.0
     peerDependenciesMeta:
       '@types/node':
         optional: true

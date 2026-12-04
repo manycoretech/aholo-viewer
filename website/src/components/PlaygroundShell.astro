@@ -156,18 +156,21 @@ const configJson = JSON.stringify({
       >
       </div>
       <aside
-        class="inspector-window tool-panel-window"
+        class="inspector-window tool-panel-window aholo-tweakpane"
         aria-label={t.playground.inspector}
         data-inspector
         data-inspector-title={t.playground.inspector}
         data-fps-label={t.playground.fps}
+        data-frame-time-label={t.playground.frameTime}
+        data-cpu-time-label={t.playground.cpuTime}
+        data-details-label={t.playground.details}
         data-draw-calls-label={t.playground.drawCalls}
         data-objects-label={t.playground.objects}
         data-error-label={t.playground.error}
       >
       </aside>
       <aside
-        class="config-panel-window tool-panel-window"
+        class="config-panel-window tool-panel-window aholo-tweakpane"
         aria-label={configLabel}
         data-config-panel
         data-config-panel-title={configLabel}

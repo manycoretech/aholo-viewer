@@ -237,7 +237,6 @@
     z-index: 7;
     width: min(304px, calc(100% - 28px));
     max-height: calc(100% - 100px);
-    overflow: auto;
 }
 
 .example-edit-button {

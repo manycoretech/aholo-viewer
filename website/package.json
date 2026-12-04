@@ -13,6 +13,7 @@
   "dependencies": {
     "@astrojs/markdown-satteri": "^0.4.10",
     "@manycore/aholo-viewer": "workspace:*",
+    "@tweakpane/core": "^2.0.5",
     "@tweakpane/plugin-essentials": "^0.2.1",
     "astro": "^7.4.14",
     "lz-string": "^1.5.0",
@@ -23,7 +24,6 @@
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
-    "@tweakpane/core": "^2.0.5",
     "@types/node": "^22.20.0",
     "typescript": "catalog:",
     "vite-plugin-checker": "^1.1.0"

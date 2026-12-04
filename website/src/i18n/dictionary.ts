@@ -24,6 +24,9 @@ interface Dictionary {
         ready: string;
         error: string;
         fps: string;
+        frameTime: string;
+        cpuTime: string;
+        details: string;
         drawCalls: string;
         objects: string;
     };
@@ -63,6 +66,9 @@ export const dictionary: Record<Locale, Dictionary> = {
             ready: '准备就绪',
             error: '运行出错',
             fps: 'FPS',
+            frameTime: 'Frame Time',
+            cpuTime: 'CPU Time',
+            details: '详情',
             drawCalls: 'Draw calls',
             objects: 'Objects',
         },
@@ -101,6 +107,9 @@ export const dictionary: Record<Locale, Dictionary> = {
             ready: 'Ready',
             error: 'Runtime error',
             fps: 'FPS',
+            frameTime: 'Frame Time',
+            cpuTime: 'CPU Time',
+            details: 'Details',
             drawCalls: 'Draw calls',
             objects: 'Objects',
         },
