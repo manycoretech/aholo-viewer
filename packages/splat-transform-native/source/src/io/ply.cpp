@@ -8,7 +8,6 @@
 #include <cstring>
 #include <limits>
 #include <sstream>
-#include <unordered_map>
 
 namespace splat_transform::io {
 namespace {

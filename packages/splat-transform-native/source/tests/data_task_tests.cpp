@@ -979,6 +979,81 @@ void reread_filter_grid_contract(const std::filesystem::path& directory) {
     reread();
     require(!context.find_grid(input, spec), "Rewritten input reused stale occupancy");
 }
+void skeleton_lod_contracts() {
+    pipeline::TaskContext context;
+    auto empty = std::make_shared<splat::Splat>(0, 0);
+    put_resource(context, "empty", empty);
+    task("SkeletonLod", { { "input", "empty" }, { "output", "empty-out" }, { "ratio", 1.0 }, { "counts", 10 } }, context);
+    require(get(context, "empty-out")->size() == 0, "SkeletonLod must preserve empty input");
+
+    // Three coarse cells with equal counts (ties broken by first-appearance order) plus
+    // one dense coarse cell whose Pass 2 subgroups exceed its quota and require tie-broken truncation.
+    auto source = std::make_shared<splat::Splat>(24, 2);
+    auto set_point = [&](size_t idx, Eigen::Vector3f mean, float r, float g, float b, float a) {
+        auto& p = source->gaussians[idx];
+        p.mean = mean;
+        p.scale = { 0.1f, 0.1f, 0.1f };
+        p.rotation = Eigen::Quaternionf::Identity();
+        p.sh[0] = r;
+        p.sh[1] = g;
+        p.sh[2] = b;
+        p.opacity = a;
+    };
+    // Dense coarse cell at x in [0, 0.018] (all map to coarse cell (0,0,0) with scale=50):
+    // 18 points split across subcells inside [0, 0.018]^3 so Pass 2 splits and truncates.
+    for (size_t i = 0; i < 18; ++i) {
+        set_point(
+            i,
+            { static_cast<float>(i % 3) * 0.006f, static_cast<float>((i / 3) % 3) * 0.006f,
+                static_cast<float>(i / 9) * 0.006f },
+            0.1f + static_cast<float>(i) * 0.02f, 0.2f, 0.3f, 0.5f + static_cast<float>(i) * 0.01f
+        );
+    }
+    // Three separated coarse cells of 2 points each (distinct coarse X = 50, 100, 150).
+    set_point(18, { 1.0f, 0.0f, 0.0f }, 0.2f, 0.4f, 0.6f, 0.8f);
+    set_point(19, { 1.005f, 0.0f, 0.0f }, 0.4f, 0.6f, 0.8f, 0.6f);
+    set_point(20, { 2.0f, 0.0f, 0.0f }, 0.1f, 0.2f, 0.3f, 0.4f);
+    set_point(21, { 2.005f, 0.0f, 0.0f }, 0.3f, 0.4f, 0.5f, 0.6f);
+    set_point(22, { 3.0f, 0.0f, 0.0f }, 0.5f, 0.5f, 0.5f, 0.5f);
+    set_point(23, { 3.005f, 0.0f, 0.0f }, 0.7f, 0.7f, 0.7f, 0.7f);
+    source->block_offsets = { 0 };
+    source->block_counts = { source->size() };
+    source->compute_bounding_box();
+    put_resource(context, "source", source);
+
+    task("SkeletonLod", { { "input", "source" }, { "output", "reduced" }, { "ratio", 1.0 }, { "counts", 4 } }, context);
+    const auto& reduced = *get(context, "reduced");
+    require(reduced.size() == 4 && reduced.sh_degree == 0, "SkeletonLod did not respect target count or SH0 output");
+    for (const auto& point : reduced.gaussians) {
+        require(
+            point.scale.x() == 0.005f && point.scale.y() == 0.0f && point.scale.z() == 0.005f &&
+                point.rotation.w() == 1.0f && point.rotation.x() == 0.0f && point.rotation.y() == 0.0f &&
+                point.rotation.z() == 0.0f,
+            "SkeletonLod altered fixed loading-LOD scale or rotation layout"
+        );
+    }
+    // Check determinism across repeated runs and exact averaging on the first 2-point coarse cell when untruncated.
+    task(
+        "SkeletonLod", { { "input", "source" }, { "output", "reduced-repeat" }, { "ratio", 1.0 }, { "counts", 4 } },
+        context
+    );
+    equal_data(reduced, *get(context, "reduced-repeat"));
+
+    task(
+        "SkeletonLod", { { "input", "source" }, { "output", "full-groups" }, { "ratio", 1.0 }, { "counts", 24 } },
+        context
+    );
+    const auto& full = *get(context, "full-groups");
+    require(full.size() >= 4, "SkeletonLod dropped coarse cells when target exceeded group count");
+    const auto cell_one = std::ranges::find_if(full.gaussians, [](const splat::Gaussian& p) {
+        return std::abs(p.mean.x() - 1.0025f) < 1e-5f;
+    });
+    require(
+        cell_one != full.gaussians.end() && std::abs(cell_one->sh[0] - 0.3f) < 1e-5f &&
+            std::abs(cell_one->opacity - 0.7f) < 1e-5f,
+        "SkeletonLod attribute averaging mismatched expected group mean"
+    );
+}
 } // namespace
 
 int main() {
@@ -999,6 +1074,7 @@ int main() {
         select_contracts(directory);
         filter_contracts(directory);
         reread_filter_grid_contract(directory);
+        skeleton_lod_contracts();
         replace_contracts();
         extract_contracts();
         read_mixed_sh(directory);

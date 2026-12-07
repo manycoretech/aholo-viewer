@@ -4,8 +4,8 @@
 #include <utility/logger.h>
 #include <cstdint>
 #include <iomanip>
-#include <unordered_map>
-#include <unordered_set>
+#include <optional>
+#include <vector>
 
 namespace splat_transform::pipeline {
 using io::Json;
@@ -41,17 +41,18 @@ std::vector<SingleFile> chunk_lod(splat::Splat source, const Json& config) {
         size_t offset;
         size_t count;
     };
-    std::unordered_map<uint32_t, Layout> layout;
+    std::vector<std::optional<Layout>> layout(blocked.splats.size());
+    std::vector<uint8_t> seen(blocked.splats.size(), 0);
     std::vector<SingleFile> files;
     for (size_t level = levels.size(); level-- > 0;) {
         if (!levels[level].value("merged", false)) {
             continue;
         }
         std::vector<uint32_t> refs;
-        std::unordered_set<uint32_t> seen;
         for (const auto& block : blocked.blocks) {
             const auto ref = block.references[level];
-            if (!layout.contains(ref) && seen.insert(ref).second) {
+            if (!layout.at(ref) && !seen[ref]) {
+                seen[ref] = 1;
                 refs.push_back(ref);
             }
         }
@@ -59,10 +60,11 @@ std::vector<SingleFile> chunk_lod(splat::Splat source, const Json& config) {
             continue;
         }
         std::vector<splat::Splat> parts;
+        parts.reserve(refs.size());
         size_t offset = 0;
         for (auto ref : refs) {
             auto& part = blocked.splats[ref];
-            layout.emplace(ref, Layout { files.size(), offset, part.size() });
+            layout[ref] = Layout { files.size(), offset, part.size() };
             offset += part.size();
             parts.push_back(std::move(part));
         }
@@ -72,27 +74,33 @@ std::vector<SingleFile> chunk_lod(splat::Splat source, const Json& config) {
         );
     }
     for (uint32_t ref = 0; ref < blocked.splats.size(); ++ref) {
-        if (layout.contains(ref)) {
+        if (layout[ref]) {
             continue;
         }
-        layout.emplace(ref, Layout { files.size(), 0, blocked.splats[ref].size() });
+        layout[ref] = Layout { files.size(), 0, blocked.splats[ref].size() };
         files.push_back(
             { "chunk_" + std::to_string(files.size()) + "." + type,
                 std::make_shared<splat::Splat>(std::move(blocked.splats[ref])) }
         );
     }
     Json tree = Json::array();
-    std::unordered_set<size_t> permanent;
+    std::vector<uint8_t> is_permanent(files.size(), 0);
     for (const auto& block : blocked.blocks) {
         Json lods = Json::array();
         for (size_t level = 0; level < levels.size(); ++level) {
-            const auto& location = layout.at(block.references[level]);
+            const auto& location = *layout.at(block.references[level]);
             lods.push_back({ { "file", location.file }, { "offset", location.offset }, { "count", location.count } });
             if (levels[level].value("permanent", false)) {
-                permanent.insert(location.file);
+                is_permanent[location.file] = 1;
             }
         }
         tree.push_back({ { "bound", io::bounds_json(block.bounds) }, { "lods", lods } });
+    }
+    std::vector<size_t> permanent;
+    for (size_t file = 0; file < is_permanent.size(); ++file) {
+        if (is_permanent[file]) {
+            permanent.push_back(file);
+        }
     }
     Json names = Json::array();
     for (const auto& file : files) {
@@ -104,7 +112,7 @@ std::vector<SingleFile> chunk_lod(splat::Splat source, const Json& config) {
     for (size_t level = 0; level < levels.size(); ++level) {
         size_t count = 0;
         for (const auto& block : blocked.blocks) {
-            count += layout.at(block.references[level]).count;
+            count += layout.at(block.references[level])->count;
         }
         const auto count_text = std::to_string(count);
         count_width = std::max(count_width, count_text.size());

@@ -1,15 +1,30 @@
 #include "grid.h"
 #include <io/file.h>
 #include <io/json.h>
-#include <utility/vector_hash.h>
+#include <Eigen/Core>
 #include <algorithm>
+#include <array>
+#include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <set>
-#include <unordered_map>
+#include <span>
+#include <vector>
 
 namespace splat_transform::voxel {
 namespace {
+constexpr uint64_t MAX_COUNTING_PLANES = uint64_t { 1 } << 18;
+constexpr uint64_t MAX_BITSET_WORDS = uint64_t { 1 } << 18;
+
+template<int32_t Size>
+bool vector_less(const Eigen::Matrix<int32_t, Size, 1>& a, const Eigen::Matrix<int32_t, Size, 1>& b) {
+    for (int32_t i = 0; i < Size; ++i) {
+        if (a[i] != b[i]) {
+            return a[i] < b[i];
+        }
+    }
+    return false;
+}
 Eigen::Vector3i global_point(int32_t axis, int32_t p, int32_t u, int32_t v) {
     if (axis == 0) {
         return { p, u, v };
@@ -19,7 +34,7 @@ Eigen::Vector3i global_point(int32_t axis, int32_t p, int32_t u, int32_t v) {
     }
     return { u, v, p };
 }
-std::array<int32_t, 2> local_point(int32_t axis, Eigen::Vector3i point) {
+Eigen::Vector2i local_point(int32_t axis, const Eigen::Vector3i& point) {
     if (axis == 0) {
         return { point[1], point[2] };
     }
@@ -28,15 +43,34 @@ std::array<int32_t, 2> local_point(int32_t axis, Eigen::Vector3i point) {
     }
     return { point[0], point[1] };
 }
-Eigen::Vector3i line_key(int32_t axis, Eigen::Vector3i p) {
+struct FaceCell {
+    int32_t plane;
+    Eigen::Vector2i cell;
+    bool operator<(const FaceCell& other) const {
+        return this->plane != other.plane ? this->plane < other.plane : vector_less(this->cell, other.cell);
+    }
+};
+struct LinePoint {
+    Eigen::Vector2i line;
+    int32_t t;
+    bool operator==(const LinePoint& other) const { return this->line == other.line && this->t == other.t; }
+    bool operator<(const LinePoint& other) const {
+        return this->line != other.line ? vector_less(this->line, other.line) : this->t < other.t;
+    }
+};
+LinePoint line_point(int32_t axis, const Eigen::Vector3i& p) {
     if (axis == 0) {
-        return { axis, p[1], p[2] };
+        return { { p[1], p[2] }, p[0] };
     }
     if (axis == 1) {
-        return { axis, p[0], p[2] };
+        return { { p[0], p[2] }, p[1] };
     }
-    return { axis, p[0], p[1] };
+    return { { p[0], p[1] }, p[2] };
 }
+struct RawVertex {
+    Eigen::Vector3i point;
+    uint32_t index;
+};
 struct Rectangle {
     int32_t bucket, plane, u0, v0, u1, v1;
     std::array<Eigen::Vector3i, 4> corners() const {
@@ -46,140 +80,370 @@ struct Rectangle {
             global_point(axis, this->plane, this->u0, this->v1) };
     }
 };
+struct PlaneScratch {
+    std::vector<uint64_t> bitset;
+    std::vector<uint8_t> used;
+    std::vector<size_t> row_indices;
+};
+void mesh_plane_bitset(
+    int32_t bucket,
+    int32_t plane,
+    std::span<const Eigen::Vector2i> cells,
+    int32_t u_min,
+    int32_t v_min,
+    size_t width_span,
+    size_t height_span,
+    size_t v_words,
+    std::vector<uint64_t>& bitset,
+    std::vector<Rectangle>& rectangles
+) {
+    bitset.assign(width_span * v_words, 0);
+    for (const auto& cell : cells) {
+        const auto du = static_cast<size_t>(cell.x() - u_min);
+        const auto dv = static_cast<size_t>(cell.y() - v_min);
+        bitset[du * v_words + (dv >> 6)] |= uint64_t { 1 } << (dv & 63);
+    }
+    auto has = [&](size_t du, size_t dv) -> bool {
+        return ((bitset[du * v_words + (dv >> 6)] >> (dv & 63)) & 1) != 0;
+    };
+    for (size_t du = 0; du < width_span; ++du) {
+        const size_t base = du * v_words;
+        for (size_t word_index = 0; word_index < v_words; ++word_index) {
+            while (const uint64_t bits = bitset[base + word_index]) {
+                const size_t dv = word_index * 64 + static_cast<size_t>(std::countr_zero(bits));
+                size_t width = 1;
+                while (du + width < width_span && has(du + width, dv)) {
+                    ++width;
+                }
+                size_t height = 1;
+                while (dv + height < height_span) {
+                    bool all = true;
+                    for (size_t dx = 0; dx < width; ++dx) {
+                        if (!has(du + dx, dv + height)) {
+                            all = false;
+                            break;
+                        }
+                    }
+                    if (!all) {
+                        break;
+                    }
+                    ++height;
+                }
+                const size_t end = dv + height;
+                const size_t first_word = dv >> 6;
+                const size_t last_word = (end - 1) >> 6;
+                const uint64_t first_mask = ~uint64_t { 0 } << (dv & 63);
+                const uint64_t last_mask = ~uint64_t { 0 } >> ((64 - (end & 63)) & 63);
+                for (size_t dx = 0; dx < width; ++dx) {
+                    const size_t column = (du + dx) * v_words;
+                    if (first_word == last_word) {
+                        bitset[column + first_word] &= ~(first_mask & last_mask);
+                    } else {
+                        bitset[column + first_word] &= ~first_mask;
+                        for (size_t word = first_word + 1; word < last_word; ++word) {
+                            bitset[column + word] = 0;
+                        }
+                        bitset[column + last_word] &= ~last_mask;
+                    }
+                }
+                const int32_t u = u_min + static_cast<int32_t>(du);
+                const int32_t v = v_min + static_cast<int32_t>(dv);
+                rectangles.push_back(
+                    { bucket, plane, u, v, u + static_cast<int32_t>(width), v + static_cast<int32_t>(height) }
+                );
+            }
+        }
+    }
+}
+void mesh_plane_sparse(
+    int32_t bucket,
+    int32_t plane,
+    std::span<Eigen::Vector2i> cells,
+    bool already_sorted,
+    PlaneScratch& scratch,
+    std::vector<Rectangle>& rectangles
+) {
+    if (!already_sorted) {
+        std::sort(cells.begin(), cells.end(), vector_less<2>);
+    }
+    auto& used = scratch.used;
+    auto& row_indices = scratch.row_indices;
+    used.assign(cells.size(), 0);
+    auto find_cell = [&](int32_t u, int32_t v, size_t start) -> size_t {
+        const Eigen::Vector2i target { u, v };
+        const auto it = std::lower_bound(
+            cells.begin() + static_cast<std::ptrdiff_t>(start), cells.end(), target, vector_less<2>
+        );
+        if (it == cells.end() || *it != target) {
+            return cells.size();
+        }
+        const auto index = static_cast<size_t>(it - cells.begin());
+        return used[index] ? cells.size() : index;
+    };
+    for (size_t cursor = 0; cursor < cells.size(); ++cursor) {
+        if (used[cursor]) {
+            continue;
+        }
+        const int32_t u = cells[cursor].x(), v = cells[cursor].y();
+        row_indices.clear();
+        row_indices.push_back(cursor);
+        int32_t width = 1;
+        while (true) {
+            const size_t next = find_cell(u + width, v, row_indices.back() + 1);
+            if (next == cells.size()) {
+                break;
+            }
+            row_indices.push_back(next);
+            ++width;
+        }
+        int32_t height = 1;
+        while (true) {
+            bool all = true;
+            for (int32_t dx = 0; dx < width; ++dx) {
+                const size_t index = row_indices[static_cast<size_t>(dx)] + static_cast<size_t>(height);
+                const Eigen::Vector2i target { u + dx, v + height };
+                if (index >= cells.size() || used[index] || cells[index] != target) {
+                    all = false;
+                    break;
+                }
+            }
+            if (!all) {
+                break;
+            }
+            ++height;
+        }
+        for (const size_t column_start : row_indices) {
+            std::fill_n(used.begin() + static_cast<std::ptrdiff_t>(column_start), height, uint8_t { 1 });
+        }
+        rectangles.push_back({ bucket, plane, u, v, u + width, v + height });
+    }
+}
+void mesh_plane(
+    int32_t bucket,
+    int32_t plane,
+    std::span<Eigen::Vector2i> cells,
+    bool already_sorted,
+    PlaneScratch& scratch,
+    std::vector<Rectangle>& rectangles
+) {
+    if (cells.size() == 1) {
+        const auto& cell = cells[0];
+        rectangles.push_back({ bucket, plane, cell.x(), cell.y(), cell.x() + 1, cell.y() + 1 });
+        return;
+    }
+    Eigen::Vector2i minimum = cells[0], maximum = cells[0];
+    for (const auto& cell : cells) {
+        minimum = minimum.cwiseMin(cell);
+        maximum = maximum.cwiseMax(cell);
+    }
+    const uint64_t width_span = static_cast<uint64_t>(static_cast<int64_t>(maximum.x()) - minimum.x()) + 1;
+    const uint64_t height_span = static_cast<uint64_t>(static_cast<int64_t>(maximum.y()) - minimum.y()) + 1;
+    const uint64_t v_words = (height_span + 63) / 64;
+    const uint64_t word_limit = std::min(MAX_BITSET_WORDS, std::max<uint64_t>(cells.size() * 4, 256));
+    if (v_words <= word_limit / width_span) {
+        mesh_plane_bitset(
+            bucket, plane, cells, minimum.x(), minimum.y(), static_cast<size_t>(width_span),
+            static_cast<size_t>(height_span), static_cast<size_t>(v_words), scratch.bitset, rectangles
+        );
+    } else {
+        mesh_plane_sparse(bucket, plane, cells, already_sorted, scratch, rectangles);
+    }
+}
 } // namespace
 Mesh voxel_faces(const Grid& grid, const Eigen::AlignedBox3f& bounds, float resolution) {
-    // Each plane is independent; cells remain sorted to seed greedy rectangles.
-    std::unordered_map<Eigen::Vector2i, std::set<std::array<int32_t, 2>>, utility::VectorHash> planes;
+    std::array<std::vector<FaceCell>, 6> buckets;
     for (auto index : grid.active_blocks()) {
         const auto block = grid.block_point(index);
         auto bits = grid.mask(index);
         while (bits) {
             const int32_t bit = std::countr_zero(bits);
             bits &= bits - 1;
-            Eigen::Vector3i p { block[0] * 4 + bit % 4, block[1] * 4 + bit / 4 % 4, block[2] * 4 + bit / 16 };
+            const Eigen::Vector3i p { block[0] * 4 + bit % 4, block[1] * 4 + bit / 4 % 4, block[2] * 4 + bit / 16 };
             for (int32_t axis = 0; axis < 3; ++axis) {
+                const auto local = local_point(axis, p);
                 for (int32_t side = 0; side < 2; ++side) {
                     auto neighbor = p;
                     neighbor[axis] += side ? 1 : -1;
                     if (grid.get(neighbor)) {
                         continue;
                     }
-                    planes[{ axis * 2 + side, p[axis] + side }].insert(local_point(axis, p));
+                    buckets[axis * 2 + side].push_back({ p[axis] + side, local });
                 }
             }
         }
     }
     std::vector<Rectangle> rectangles;
-    for (auto& [plane, cells] : planes) {
-        while (!cells.empty()) {
-            auto [u, v] = *cells.begin();
-            int32_t width = 1, height = 1;
-            while (cells.contains({ u + width, v })) {
-                ++width;
+    PlaneScratch scratch;
+    std::vector<Eigen::Vector2i> grouped;
+    std::vector<size_t> offsets, write_offsets;
+    for (int32_t bucket = 0; bucket < 6; ++bucket) {
+        auto& bucket_cells = buckets[bucket];
+        if (bucket_cells.empty()) {
+            continue;
+        }
+        int32_t min_plane = bucket_cells[0].plane, max_plane = bucket_cells[0].plane;
+        for (const auto& cell : bucket_cells) {
+            min_plane = std::min(min_plane, cell.plane);
+            max_plane = std::max(max_plane, cell.plane);
+        }
+        const uint64_t plane_span = static_cast<uint64_t>(static_cast<int64_t>(max_plane) - min_plane) + 1;
+        if (plane_span <= MAX_COUNTING_PLANES && plane_span <= std::max<uint64_t>(bucket_cells.size() * 4, 4096)) {
+            offsets.assign(static_cast<size_t>(plane_span) + 1, 0);
+            for (const auto& cell : bucket_cells) {
+                ++offsets[static_cast<size_t>(cell.plane - min_plane) + 1];
             }
-            while (true) {
-                bool all = true;
-                for (int32_t du = 0; du < width; ++du) {
-                    if (!cells.contains({ u + du, v + height })) {
-                        all = false;
-                        break;
-                    }
-                }
-                if (!all) {
-                    break;
-                }
-                ++height;
+            for (size_t i = 1; i < offsets.size(); ++i) {
+                offsets[i] += offsets[i - 1];
             }
-            for (int32_t dv = 0; dv < height; ++dv) {
-                for (int32_t du = 0; du < width; ++du) {
-                    cells.erase({ u + du, v + dv });
-                }
+            grouped.resize(bucket_cells.size());
+            write_offsets = offsets;
+            for (const auto& cell : bucket_cells) {
+                const auto slot = static_cast<size_t>(cell.plane - min_plane);
+                grouped[write_offsets[slot]++] = cell.cell;
             }
-            rectangles.push_back({ plane[0], plane[1], u, v, u + width, v + height });
+            std::vector<FaceCell>().swap(bucket_cells);
+            for (size_t i = 0; i < plane_span; ++i) {
+                const size_t begin = offsets[i], end = offsets[i + 1];
+                if (begin == end) {
+                    continue;
+                }
+                mesh_plane(
+                    bucket, min_plane + static_cast<int32_t>(i), std::span(grouped.data() + begin, end - begin), false,
+                    scratch, rectangles
+                );
+            }
+        } else {
+            std::sort(bucket_cells.begin(), bucket_cells.end());
+            for (size_t begin = 0; begin < bucket_cells.size();) {
+                const int32_t plane = bucket_cells[begin].plane;
+                size_t end = begin + 1;
+                while (end < bucket_cells.size() && bucket_cells[end].plane == plane) {
+                    ++end;
+                }
+                grouped.resize(end - begin);
+                for (size_t i = begin; i < end; ++i) {
+                    grouped[i - begin] = bucket_cells[i].cell;
+                }
+                mesh_plane(bucket, plane, grouped, true, scratch, rectangles);
+                begin = end;
+            }
+            std::vector<FaceCell>().swap(bucket_cells);
         }
     }
-    // Sorted coordinates are required by the perimeter's range queries below.
-    std::unordered_map<Eigen::Vector3i, std::set<int32_t>, utility::VectorHash> line_points;
+    std::vector<Eigen::Vector2i>().swap(grouped);
+    std::vector<size_t>().swap(offsets);
+    std::vector<size_t>().swap(write_offsets);
+    scratch = {};
+
+    std::array<std::vector<LinePoint>, 3> lines;
+    std::array<size_t, 3> line_counts {};
     for (const auto& rectangle : rectangles) {
-        auto corners = rectangle.corners();
+        const int32_t plane_axis = rectangle.bucket / 2;
+        for (int32_t axis = 0; axis < 3; ++axis) {
+            if (axis != plane_axis) {
+                line_counts[axis] += 4;
+            }
+        }
+    }
+    for (int32_t axis = 0; axis < 3; ++axis) {
+        lines[axis].reserve(line_counts[axis]);
+    }
+    for (const auto& rectangle : rectangles) {
+        const auto corners = rectangle.corners();
         for (int32_t edge = 0; edge < 4; ++edge) {
-            auto a = corners[edge], b = corners[(edge + 1) % 4];
+            const auto& a = corners[edge];
+            const auto& b = corners[(edge + 1) % 4];
             const int32_t axis = a[0] != b[0] ? 0 : a[1] != b[1] ? 1
                                                                  : 2;
-            auto& points = line_points[line_key(axis, a)];
-            points.insert(a[axis]);
-            points.insert(b[axis]);
+            lines[axis].push_back(line_point(axis, a));
+            lines[axis].push_back(line_point(axis, b));
         }
     }
+    for (auto& axis_lines : lines) {
+        std::sort(axis_lines.begin(), axis_lines.end());
+        axis_lines.erase(std::unique(axis_lines.begin(), axis_lines.end()), axis_lines.end());
+    }
+
     Mesh output;
-    std::unordered_map<Eigen::Vector3i, uint32_t, utility::VectorHash> vertices;
-    auto vertex = [&](Eigen::Vector3i p) {
-        auto found = vertices.find(p);
-        if (found != vertices.end()) {
-            return found->second;
-        }
-        const auto index = static_cast<uint32_t>(output.positions.size() / 3);
-        vertices[p] = index;
-        for (int32_t axis = 0; axis < 3; ++axis) {
-            output.positions.push_back(static_cast<float>(bounds.min()[axis] + p[axis] * resolution));
-        }
-        return index;
-    };
+    std::vector<RawVertex> raw_vertices;
+    raw_vertices.reserve(rectangles.size() * 4);
+    std::vector<Eigen::Vector3i> perimeter_points;
+    std::vector<Eigen::Vector2i> uv;
+    std::vector<size_t> previous, next;
     for (const auto& rectangle : rectangles) {
         const int32_t plane_axis = rectangle.bucket / 2;
         const auto corners = rectangle.corners();
-        std::vector<uint32_t> perimeter;
-        std::vector<std::array<int32_t, 2>> uv;
+        perimeter_points.clear();
+        uv.clear();
         for (int32_t edge = 0; edge < 4; ++edge) {
-            auto a = corners[edge], b = corners[(edge + 1) % 4];
+            const auto& a = corners[edge];
+            const auto& b = corners[(edge + 1) % 4];
             const int32_t axis = a[0] != b[0] ? 0 : a[1] != b[1] ? 1
                                                                  : 2;
-            const auto& points = line_points.at(line_key(axis, a));
-            std::vector<int32_t> segment;
-            auto begin = points.lower_bound(std::min(a[axis], b[axis])),
-                 end = points.upper_bound(std::max(a[axis], b[axis]));
-            segment.assign(begin, end);
-            if (a[axis] > b[axis]) {
-                std::reverse(segment.begin(), segment.end());
+            const auto& axis_lines = lines[axis];
+            const int32_t t_min = std::min(a[axis], b[axis]);
+            const int32_t t_max = std::max(a[axis], b[axis]);
+            auto key = line_point(axis, a);
+            key.t = t_min;
+            const auto begin = std::lower_bound(axis_lines.begin(), axis_lines.end(), key);
+            auto end = begin;
+            while (end != axis_lines.end() && end->line == key.line && end->t <= t_max) {
+                ++end;
             }
-            for (int32_t t : segment) {
+            auto emit_point = [&](int32_t t) {
                 auto p = a;
                 p[axis] = t;
-                const auto v = vertex(p);
-                if (!perimeter.empty() && perimeter.back() == v) {
-                    continue;
+                if (!perimeter_points.empty() && perimeter_points.back() == p) {
+                    return;
                 }
-                perimeter.push_back(v);
+                perimeter_points.push_back(p);
                 uv.push_back(local_point(plane_axis, p));
+            };
+            if (a[axis] <= b[axis]) {
+                for (auto it = begin; it != end; ++it) {
+                    emit_point(it->t);
+                }
+            } else {
+                for (auto it = end; it != begin;) {
+                    --it;
+                    emit_point(it->t);
+                }
             }
         }
-        if (perimeter.size() > 1 && perimeter.front() == perimeter.back()) {
-            perimeter.pop_back();
+        if (perimeter_points.size() > 1 && perimeter_points.front() == perimeter_points.back()) {
+            perimeter_points.pop_back();
             uv.pop_back();
         }
-        if (perimeter.size() < 3) {
+        if (perimeter_points.size() < 3) {
             continue;
+        }
+        const auto base_index = static_cast<uint32_t>(raw_vertices.size());
+        for (const auto& p : perimeter_points) {
+            raw_vertices.push_back({ p, static_cast<uint32_t>(raw_vertices.size()) });
         }
         const bool ccw = static_cast<bool>(rectangle.bucket % 2) == (plane_axis != 1);
         auto append = [&](size_t a, size_t b, size_t c) {
             output.indices.insert(
-                output.indices.end(), { perimeter[a], perimeter[ccw ? b : c], perimeter[ccw ? c : b] }
+                output.indices.end(),
+                { base_index + static_cast<uint32_t>(a), base_index + static_cast<uint32_t>(ccw ? b : c),
+                    base_index + static_cast<uint32_t>(ccw ? c : b) }
             );
         };
         auto convex = [&](size_t a, size_t b, size_t c) {
-            return static_cast<int64_t>(uv[b][0] - uv[a][0]) * (uv[c][1] - uv[a][1]) -
-                       static_cast<int64_t>(uv[b][1] - uv[a][1]) * (uv[c][0] - uv[a][0]) >
-                   0;
+            const Eigen::Vector2i ab = uv[b] - uv[a], ac = uv[c] - uv[a];
+            return static_cast<int64_t>(ab.x()) * ac.y() - static_cast<int64_t>(ab.y()) * ac.x() > 0;
         };
-        std::vector<size_t> previous(perimeter.size()), next(perimeter.size());
-        for (size_t i = 0; i < perimeter.size(); ++i) {
-            previous[i] = (i + perimeter.size() - 1) % perimeter.size();
-            next[i] = (i + 1) % perimeter.size();
+        const size_t count = perimeter_points.size();
+        previous.resize(count);
+        next.resize(count);
+        for (size_t i = 0; i < count; ++i) {
+            previous[i] = (i + count - 1) % count;
+            next[i] = (i + 1) % count;
         }
-        size_t remaining = perimeter.size(), current = 0, attempts = 0;
+        size_t remaining = count, current = 0, attempts = 0;
         while (remaining > 3 && attempts < remaining) {
             const auto prev = previous[current], after = next[current];
-            if ((remaining != 4 || convex(prev, after, next[after])) && convex(prev, current, after)) {
+            if (convex(prev, current, after) && convex(prev, after, next[after])) {
                 append(prev, current, after);
                 next[prev] = after;
                 previous[after] = prev;
@@ -193,6 +457,30 @@ Mesh voxel_faces(const Grid& grid, const Eigen::AlignedBox3f& bounds, float reso
         }
         if (remaining == 3 && convex(current, next[current], next[next[current]])) {
             append(current, next[current], next[next[current]]);
+        }
+    }
+    std::array<std::vector<LinePoint>, 3>().swap(lines);
+    std::vector<Rectangle>().swap(rectangles);
+
+    if (!raw_vertices.empty()) {
+        std::sort(raw_vertices.begin(), raw_vertices.end(), [](const RawVertex& a, const RawVertex& b) {
+            return vector_less(a.point, b.point);
+        });
+        std::vector<uint32_t> remap(raw_vertices.size());
+        uint32_t unique_count = 0;
+        for (size_t i = 0; i < raw_vertices.size(); ++i) {
+            if (i == 0 || raw_vertices[i].point != raw_vertices[i - 1].point) {
+                for (int32_t axis = 0; axis < 3; ++axis) {
+                    output.positions.push_back(
+                        static_cast<float>(bounds.min()[axis] + raw_vertices[i].point[axis] * resolution)
+                    );
+                }
+                ++unique_count;
+            }
+            remap[raw_vertices[i].index] = unique_count - 1;
+        }
+        for (auto& index : output.indices) {
+            index = remap[index];
         }
     }
     return output;
