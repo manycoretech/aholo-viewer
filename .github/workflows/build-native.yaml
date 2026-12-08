@@ -316,9 +316,8 @@ jobs:
           cmake --preset ${{ matrix.preset }} -G Ninja -DSPLAT_TRANSFORM_TEST_GPU=ON
           cmake --build build --parallel
           cmake --install build --config Release
-          ctest --preset ${{ matrix.preset }} -E '^(sog_gpu_contracts|gpu_contracts|compute_contracts)$'
           $env:SPLAT_TRANSFORM_D3D12_WARP = '1'
-          ctest --preset ${{ matrix.preset }} -R '^(sog_gpu_contracts|gpu_contracts|compute_contracts)$'
+          ctest --preset ${{ matrix.preset }}
 
       - name: Build splat-transform native (macOS)
         if: startsWith(matrix.os, 'macos')

@@ -324,7 +324,7 @@ if(BUILD_TESTING)
     add_test(NAME voxel_cpu_contracts COMMAND splat_transform_voxel_cpu_tests)
     set_tests_properties(voxel_cpu_contracts PROPERTIES
         TIMEOUT 60
-        ENVIRONMENT "VK_DRIVER_FILES=${CMAKE_CURRENT_BINARY_DIR}/missing-vulkan-driver.json;VK_ICD_FILENAMES=${CMAKE_CURRENT_BINARY_DIR}/missing-vulkan-driver.json"
+        ENVIRONMENT "VK_DRIVER_FILES=${CMAKE_CURRENT_BINARY_DIR}/missing-vulkan-driver.json;VK_ICD_FILENAMES=${CMAKE_CURRENT_BINARY_DIR}/missing-vulkan-driver.json;SPLAT_TRANSFORM_D3D12_WARP=0"
         FAIL_REGULAR_EXPRESSION "Vulkan dilation failed;initialize GPU adapter"
     )
     add_executable(splat_transform_voxel_fallback_tests)
@@ -334,7 +334,7 @@ if(BUILD_TESTING)
     add_test(NAME voxel_fallback_contracts COMMAND splat_transform_voxel_fallback_tests)
     set_tests_properties(voxel_fallback_contracts PROPERTIES
         TIMEOUT 60
-        ENVIRONMENT "VK_DRIVER_FILES=${CMAKE_CURRENT_BINARY_DIR}/missing-vulkan-driver.json;VK_ICD_FILENAMES=${CMAKE_CURRENT_BINARY_DIR}/missing-vulkan-driver.json"
+        ENVIRONMENT "VK_DRIVER_FILES=${CMAKE_CURRENT_BINARY_DIR}/missing-vulkan-driver.json;VK_ICD_FILENAMES=${CMAKE_CURRENT_BINARY_DIR}/missing-vulkan-driver.json;SPLAT_TRANSFORM_D3D12_WARP=0"
     )
     add_executable(splat_transform_streaming_tests)
     target_sources(splat_transform_streaming_tests PRIVATE tests/streaming_tests.cpp)
