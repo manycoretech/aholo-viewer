@@ -94,10 +94,51 @@ void device_registry() {
     for (uint32_t index : { 2u, 1u, 3u, 0u }) {
         registry.create(index);
     }
-    rejects(4);
-    rejects(std::numeric_limits<uint32_t>::max());
     if (calls != std::vector<std::pair<uint32_t, uint32_t>> { { 2, 0 }, { 1, 1 }, { 2, 1 }, { 1, 0 } }) {
         throw std::runtime_error("Global device selection reached the wrong backend or local index");
+    }
+
+    // Backend enumeration failures must stay isolated so healthy backends still register.
+    gpu::detail::DeviceRegistry resilient;
+    const auto d3d12_enum = []() -> std::vector<gpu::DeviceInfo> {
+        return { { .index = 5,
+            .name = "d3d12 adapter",
+            .api = gpu::ApiType::D3D12,
+            .api_version = 0xc200,
+            .vendor_id = 4318,
+            .device_id = 12036,
+            .uuid = "d3d12-luid" } };
+    };
+    const auto failing_vulkan = []() -> std::vector<gpu::DeviceInfo> {
+        throw std::runtime_error("vulkan loader unavailable");
+    };
+    calls.clear();
+    resilient.append_backend("D3D12", d3d12_enum, first);
+    resilient.append_backend("Vulkan", failing_vulkan, second);
+    const auto available = resilient.devices();
+    if (available.size() != 1 || available[0].index != 0 || available[0].api != gpu::ApiType::D3D12) {
+        throw std::runtime_error("Failed secondary backend blocked healthy backend enumeration");
+    }
+    auto [info, created] = resilient.create_with_info(0);
+    (void)created;
+    if (info.api != gpu::ApiType::D3D12 || info.name != "d3d12 adapter" ||
+        calls != std::vector<std::pair<uint32_t, uint32_t>> { { 1, 0 } }) {
+        throw std::runtime_error("Resilient registry dispatched to the wrong backend");
+    }
+
+    gpu::detail::DeviceRegistry all_failed;
+    all_failed.append_backend("Vulkan", failing_vulkan, second);
+    if (!all_failed.devices().empty()) {
+        throw std::runtime_error("All-failed registry reported phantom devices");
+    }
+    bool reported_reason = false;
+    try {
+        all_failed.create(0);
+    } catch (const std::runtime_error& error) {
+        reported_reason = std::string_view(error.what()).find("vulkan loader unavailable") != std::string_view::npos;
+    }
+    if (!reported_reason) {
+        throw std::runtime_error("All-failed registry lost per-backend failure diagnostics");
     }
 }
 

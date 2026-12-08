@@ -1,8 +1,8 @@
 #include "candidates.hlsli"
 
-[[vk::push_constant]] ConstantBuffer<CandidateParameters> parameters;
-[[vk::binding(0, 0)]] StructuredBuffer<Gaussian> gaussians;
-[[vk::binding(1, 0)]] RWStructuredBuffer<uint> counts;
+PUSH_CONSTANTS(CandidateParameters, parameters);
+READ_BUFFER(0, Gaussian, gaussians);
+RW_BUFFER(1, uint, counts);
 
 [numthreads(LINEAR_GROUP_SIZE, 1, 1)] void main(uint3 thread_id : SV_DispatchThreadID) {
     uint index = linear_index(thread_id, parameters.groups_x);

@@ -5,7 +5,6 @@
 #include <voxel/voxel.h>
 #include <chrono>
 #include <iostream>
-#include <limits>
 #include <sstream>
 
 using namespace splat_transform;
@@ -26,9 +25,8 @@ private:
     std::streambuf* previous_;
 };
 
-void resolution_contracts() {
+void resolution_contracts(bool gpu_available) {
     gpu::DeviceGuard device_guard;
-    gpu::select_device(std::numeric_limits<uint32_t>::max());
     pipeline::VoxelTask task;
     pipeline::TaskContext context;
     {
@@ -47,32 +45,34 @@ void resolution_contracts() {
         require(!voxel::resolve_backend(voxel::BackendType::Cpu)->requires_gpu(), "Explicit CPU backend changed");
         require(errors.output.str().empty(), "GPU requirement query or CPU resolution attempted GPU initialization");
     }
-    const auto backend = voxel::resolve_backend();
-    require(!backend->requires_gpu(), "Unavailable GPU did not resolve to the CPU backend");
-    require(
-        !voxel::resolve_backend(voxel::BackendType::Gpu)->requires_gpu(),
-        "Explicit GPU request did not fall back during resolution"
-    );
-    splat::Splat source(2, 0);
-    for (auto& gaussian : source.gaussians) {
-        gaussian.mean.setConstant(0.5f);
-        gaussian.scale.setConstant(0.125f);
-        gaussian.rotation.setIdentity();
-        gaussian.opacity = 0.06f;
-    }
-    const auto prepared = voxel::prepare(source);
-    const Eigen::AlignedBox3f bounds(Eigen::Vector3f::Zero(), Eigen::Vector3f::Ones());
-    const auto expected = voxel::cpu_backend()->voxelize(prepared, bounds, 0.125f, 0.1f);
-    require(expected.voxel_count() > 0, "Fallback fixture must accumulate weak Gaussian contributions");
-    {
-        CaptureErrors errors;
-        const auto result = backend->voxelize(prepared, bounds, 0.125f, 0.1f);
-        require(result.masks == expected.masks, "Resolved backend changed CPU geometry or thresholds");
+    if (!gpu_available) {
+        const auto backend = voxel::resolve_backend();
+        require(!backend->requires_gpu(), "Unavailable GPU did not resolve to the CPU backend");
         require(
-            backend->dilate(result, { 1, 2, 1 }).masks == voxel::cpu_backend()->dilate(expected, { 1, 2, 1 }).masks,
-            "Resolved backend did not keep navigation on CPU"
+            !voxel::resolve_backend(voxel::BackendType::Gpu)->requires_gpu(),
+            "Explicit GPU request did not fall back during resolution"
         );
-        require(errors.output.str().empty(), "Resolved CPU backend attempted GPU processing later");
+        splat::Splat source(2, 0);
+        for (auto& gaussian : source.gaussians) {
+            gaussian.mean.setConstant(0.5f);
+            gaussian.scale.setConstant(0.125f);
+            gaussian.rotation.setIdentity();
+            gaussian.opacity = 0.06f;
+        }
+        const auto prepared = voxel::prepare(source);
+        const Eigen::AlignedBox3f bounds(Eigen::Vector3f::Zero(), Eigen::Vector3f::Ones());
+        const auto expected = voxel::cpu_backend()->voxelize(prepared, bounds, 0.125f, 0.1f);
+        require(expected.voxel_count() > 0, "Fallback fixture must accumulate weak Gaussian contributions");
+        {
+            CaptureErrors errors;
+            const auto result = backend->voxelize(prepared, bounds, 0.125f, 0.1f);
+            require(result.masks == expected.masks, "Resolved backend changed CPU geometry or thresholds");
+            require(
+                backend->dilate(result, { 1, 2, 1 }).masks == voxel::cpu_backend()->dilate(expected, { 1, 2, 1 }).masks,
+                "Resolved backend did not keep navigation on CPU"
+            );
+            require(errors.output.str().empty(), "Resolved CPU backend attempted GPU processing later");
+        }
     }
     bool rejected = false;
     try {
@@ -83,7 +83,7 @@ void resolution_contracts() {
     require(rejected, "Invalid backend was silently converted to CPU");
 }
 
-void pipeline_contracts(const std::filesystem::path& directory) {
+void pipeline_contracts(const std::filesystem::path& directory, bool gpu_available) {
     splat::Splat source(32, 0);
     for (size_t i = 0; i < source.size(); ++i) {
         auto& gaussian = source.gaussians[i];
@@ -93,70 +93,91 @@ void pipeline_contracts(const std::filesystem::path& directory) {
         gaussian.opacity = 0.9f;
     }
     const auto path = [&](const std::string& relative) { return directory / relative; };
-    io::write_splat(directory / "source.ply", source);
-    for (bool filter : { false, true }) {
-        const std::string suffix = filter ? "filter" : "main";
-        io::Json config { { "input", "source" }, { "backend", "cpu" }, { "voxelResolution", 0.125 },
-            { "autoDenseBox", false },
-            { "filterCluster", filter ? io::Json { { "seed", { { "x", 2.25 }, { "y", 2.25 }, { "z", 2.25 } } },
-                                            { "voxelResolution", 0.25 } }
-                                      : io::Json(false) },
-            { "nodeEncoding", "compact" }, { "compression", "gzip" }, { "collisionMesh", "faces" },
-            { "floorFill", true }, { "floorFillDilation", 0.125 }, { "navExteriorRadius", 0.125 },
-            { "navSeed", { { "x", 2 }, { "y", 2 }, { "z", 2 } } },
-            { "navCapsule", { { "height", 0.125 }, { "radius", 0.125 } } } };
-        for (const std::string backend : { "cpu", "gpu", "default" }) {
-            const auto name = backend + '-' + suffix;
-            config["output"] = path(name);
-            if (backend == "default") {
-                config.erase("backend");
-            } else {
-                config["backend"] = backend;
-            }
-            // The invalid adapter guarantees an initialization failure even if
-            // the missing-driver environment is not honored by the host loader.
-            std::string warnings;
-            {
-                CaptureErrors errors;
-                pipeline::run(
-                    { { "version", 1 }, { "gpu", std::numeric_limits<uint32_t>::max() },
-                        { "tasks", io::Json::array(
-                                       { { { "type", "Read" }, { "config", { { "inputs", { path("source.ply") } },
-                                                                               { "output", "source" } } } },
-                                           { { "type", "Voxel" }, { "id", name }, { "config", config } } }
-                                   ) } }
-                );
-                warnings = errors.output.str();
-            }
-            const auto warning = warnings.find("Voxel GPU initialization failed; using CPU for this task");
-            require(
-                backend == "cpu" ? warning == std::string::npos : warning != std::string::npos,
-                "Voxel task did not report backend resolution correctly"
-            );
-            require(
-                warning == std::string::npos ||
-                    warnings.find("Voxel GPU initialization failed", warning + 1) == std::string::npos,
-                "Voxel task attempted GPU initialization again after resolving CPU"
-            );
-            const auto metadata = io::read_json(directory / name / "voxel-meta.json");
-            require(metadata.at("nodeCount").get<size_t>() > 0, "Fallback pipeline must write a nonempty octree");
-            if (backend == "cpu") {
-                continue;
-            }
-            const auto expected = io::read_json(directory / ("cpu-" + suffix) / "voxel-meta.json");
-            require(metadata == expected, "Fallback pipeline metadata differs from explicit CPU output");
-            for (const auto& file : metadata.at("files")) {
-                const auto filename = file.get<std::filesystem::path>();
+    if (!gpu_available) {
+        io::write_splat(directory / "source.ply", source);
+        for (bool filter : { false, true }) {
+            const std::string suffix = filter ? "filter" : "main";
+            io::Json config { { "input", "source" }, { "backend", "cpu" }, { "voxelResolution", 0.125 },
+                { "autoDenseBox", false },
+                { "filterCluster", filter ? io::Json { { "seed", { { "x", 2.25 }, { "y", 2.25 }, { "z", 2.25 } } },
+                                                { "voxelResolution", 0.25 } }
+                                          : io::Json(false) },
+                { "nodeEncoding", "compact" }, { "compression", "gzip" }, { "collisionMesh", "faces" },
+                { "floorFill", true }, { "floorFillDilation", 0.125 }, { "navExteriorRadius", 0.125 },
+                { "navSeed", { { "x", 2 }, { "y", 2 }, { "z", 2 } } },
+                { "navCapsule", { { "height", 0.125 }, { "radius", 0.125 } } } };
+            for (const std::string backend : { "cpu", "gpu", "default" }) {
+                const auto name = backend + '-' + suffix;
+                config["output"] = path(name);
+                if (backend == "default") {
+                    config.erase("backend");
+                } else {
+                    config["backend"] = backend;
+                }
+                std::string warnings;
+                {
+                    CaptureErrors errors;
+                    pipeline::run(
+                        { { "version", 1 },
+                            { "tasks", io::Json::array(
+                                           { { { "type", "Read" }, { "config", { { "inputs", { path("source.ply") } },
+                                                                                   { "output", "source" } } } },
+                                               { { "type", "Voxel" }, { "id", name }, { "config", config } } }
+                                       ) } }
+                    );
+                    warnings = errors.output.str();
+                }
+                const auto warning = warnings.find("Voxel GPU initialization failed; using CPU for this task");
                 require(
-                    io::read_bytes(directory / name / filename) ==
-                        io::read_bytes(directory / ("cpu-" + suffix) / filename),
-                    "Fallback pipeline binary differs from explicit CPU output"
+                    backend == "cpu" ? warning == std::string::npos : warning != std::string::npos,
+                    "Voxel task did not report backend resolution correctly"
+                );
+                require(
+                    warning == std::string::npos ||
+                        warnings.find("Voxel GPU initialization failed", warning + 1) == std::string::npos,
+                    "Voxel task attempted GPU initialization again after resolving CPU"
+                );
+                const auto metadata = io::read_json(directory / name / "voxel-meta.json");
+                require(metadata.at("nodeCount").get<size_t>() > 0, "Fallback pipeline must write a nonempty octree");
+                if (backend == "cpu") {
+                    continue;
+                }
+                const auto expected = io::read_json(directory / ("cpu-" + suffix) / "voxel-meta.json");
+                require(metadata == expected, "Fallback pipeline metadata differs from explicit CPU output");
+                for (const auto& file : metadata.at("files")) {
+                    const auto filename = file.get<std::filesystem::path>();
+                    require(
+                        io::read_bytes(directory / name / filename) ==
+                            io::read_bytes(directory / ("cpu-" + suffix) / filename),
+                        "Fallback pipeline binary differs from explicit CPU output"
+                    );
+                }
+                require(
+                    io::read_bytes(directory / name / "collision.glb") ==
+                        io::read_bytes(directory / ("cpu-" + suffix) / "collision.glb"),
+                    "Fallback navigation or mesh output differs from explicit CPU output"
                 );
             }
+        }
+        // Filter tasks that optionally build occupancy on GPU must also fall back cleanly when no GPU is available.
+        {
+            CaptureErrors errors;
+            pipeline::run(
+                { { "version", 2 },
+                    { "tasks",
+                        io::Json::array(
+                            { { { "type", "Read" },
+                                  { "config", { { "inputs", { path("source.ply") } }, { "output", "source" } } } },
+                                { { "type", "Filter" },
+                                    { "id", "cluster-fallback" },
+                                    { "config",
+                                        { { "input", "source" }, { "output", "filtered" }, { "mode", "cluster" },
+                                            { "cluster", { { "voxelResolution", 0.25 }, { "opacityCutoff", 0.1 } } } } } } }
+                        ) } }
+            );
             require(
-                io::read_bytes(directory / name / "collision.glb") ==
-                    io::read_bytes(directory / ("cpu-" + suffix) / "collision.glb"),
-                "Fallback navigation or mesh output differs from explicit CPU output"
+                errors.output.str().find("Voxel GPU initialization failed; using CPU for this task") != std::string::npos,
+                "Filter task did not fall back cleanly when GPU initialization failed"
             );
         }
     }
@@ -177,20 +198,25 @@ void pipeline_contracts(const std::filesystem::path& directory) {
 } // namespace
 
 int main() {
+    const bool gpu_available = !gpu::enumerate_devices().empty();
     const auto directory =
         std::filesystem::temp_directory_path() /
         ("splat-voxel-fallback-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directories(directory);
     try {
-        resolution_contracts();
-        pipeline_contracts(directory);
+        resolution_contracts(gpu_available);
+        pipeline_contracts(directory, gpu_available);
         const auto cleanup = std::filesystem::weakly_canonical(directory);
         require(
             cleanup.parent_path() == std::filesystem::weakly_canonical(std::filesystem::temp_directory_path()),
             "Unexpected test cleanup directory"
         );
         std::filesystem::remove_all(cleanup);
-        std::cout << "Voxel backend resolution and unavailable-GPU pipeline contracts passed\n";
+        if (gpu_available) {
+            std::cout << "Voxel backend configuration contracts passed (unavailable-GPU fallback skipped: compatible GPU present)\n";
+        } else {
+            std::cout << "Voxel backend resolution and unavailable-GPU pipeline contracts passed\n";
+        }
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << "\nArtifacts: " << directory << '\n';

@@ -13,7 +13,13 @@ configure_file(src/cli/version.h.in generated/version.h @ONLY)
 include(CTest)
 include(GNUInstallDirs)
 option(SPLAT_TRANSFORM_STATIC_RUNTIME "Link the Linux C++ runtime statically" ON)
-option(SPLAT_TRANSFORM_TEST_GPU "Run tests requiring a user-installed Vulkan runtime" OFF)
+option(SPLAT_TRANSFORM_BACKEND_VULKAN "Enable the Vulkan compute backend" ON)
+if(WIN32)
+    option(SPLAT_TRANSFORM_BACKEND_D3D12 "Enable the Direct3D 12 compute backend" ON)
+else()
+    set(SPLAT_TRANSFORM_BACKEND_D3D12 OFF)
+endif()
+option(SPLAT_TRANSFORM_TEST_GPU "Run tests requiring an available GPU compute runtime" OFF)
 option(SPLAT_TRANSFORM_TEST_NATIVE_FILE_IO "Require Asio's native file backend in runtime tests" OFF)
 
 find_package(Threads REQUIRED)
@@ -29,8 +35,32 @@ find_package(xxHash CONFIG REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(zstd CONFIG REQUIRED)
 find_package(libzip CONFIG REQUIRED)
-find_package(VulkanHeaders CONFIG REQUIRED)
-find_package(VulkanMemoryAllocator CONFIG REQUIRED)
+if(SPLAT_TRANSFORM_BACKEND_VULKAN)
+    find_package(VulkanHeaders CONFIG REQUIRED)
+    find_package(VulkanMemoryAllocator CONFIG REQUIRED)
+endif()
+if(SPLAT_TRANSFORM_BACKEND_D3D12)
+    find_package(directx-headers CONFIG REQUIRED)
+    if(NOT D3D12_LIB)
+        set(_SPLAT_WIN_SDK_ARCH "x64")
+        if(CMAKE_GENERATOR_PLATFORM MATCHES "ARM64" OR CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|aarch64")
+            set(_SPLAT_WIN_SDK_ARCH "arm64")
+        endif()
+        get_filename_component(_SPLAT_WIN_KITS_ROOT
+            "[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots;KitsRoot10]" ABSOLUTE)
+        set(_SPLAT_WIN_SDK_HINTS)
+        if(CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION)
+            list(APPEND _SPLAT_WIN_SDK_HINTS "${_SPLAT_WIN_KITS_ROOT}/Lib/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/um/${_SPLAT_WIN_SDK_ARCH}")
+        endif()
+        if(CMAKE_SYSTEM_VERSION)
+            list(APPEND _SPLAT_WIN_SDK_HINTS "${_SPLAT_WIN_KITS_ROOT}/Lib/${CMAKE_SYSTEM_VERSION}/um/${_SPLAT_WIN_SDK_ARCH}")
+        endif()
+        find_library(D3D12_LIB NAMES d3d12 HINTS ${_SPLAT_WIN_SDK_HINTS})
+    endif()
+    find_package(directx12-agility CONFIG REQUIRED)
+    find_package(D3D12MemoryAllocator CONFIG REQUIRED)
+    find_package(wil CONFIG REQUIRED)
+endif()
 
 add_library(splat_transform_core OBJECT)
 set(SPLAT_TRANSFORM_SOURCE_FILES
@@ -64,7 +94,6 @@ set(SPLAT_TRANSFORM_SOURCE_FILES
     src/io/esz.cpp
     src/gpu/context.cpp
     src/gpu/compute.cpp
-    src/gpu/vulkan_context.cpp
     src/pipeline/runner.cpp
     src/pipeline/path_resolver.cpp
     src/pipeline/task.cpp
@@ -147,7 +176,6 @@ set(SPLAT_TRANSFORM_HEADER_FILES
     include/voxel/voxel.h
 )
 set(SPLAT_TRANSFORM_PRIVATE_HEADER_FILES
-    src/gpu/vulkan_context.h
     src/gpu/backend.h
     src/spatial/cluster_schedule.h
     src/spatial/cluster_gpu.h
@@ -166,6 +194,14 @@ set(SPLAT_TRANSFORM_PRIVATE_HEADER_FILES
     src/voxel/compute.h
     src/voxel/gpu_workspace.h
 )
+if(SPLAT_TRANSFORM_BACKEND_VULKAN)
+    list(APPEND SPLAT_TRANSFORM_SOURCE_FILES src/gpu/vulkan_context.cpp)
+    list(APPEND SPLAT_TRANSFORM_PRIVATE_HEADER_FILES src/gpu/vulkan_context.h)
+endif()
+if(SPLAT_TRANSFORM_BACKEND_D3D12)
+    list(APPEND SPLAT_TRANSFORM_SOURCE_FILES src/gpu/d3d12_context.cpp)
+    list(APPEND SPLAT_TRANSFORM_PRIVATE_HEADER_FILES src/gpu/d3d12_context.h)
+endif()
 list(TRANSFORM SPLAT_TRANSFORM_SOURCE_FILES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 list(TRANSFORM SPLAT_TRANSFORM_HEADER_FILES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 list(TRANSFORM SPLAT_TRANSFORM_PRIVATE_HEADER_FILES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
@@ -194,7 +230,7 @@ set_source_files_properties(src/utility/logger.cpp PROPERTIES
 target_link_libraries(splat_transform_core
     PUBLIC Eigen3::Eigen nlohmann_json::nlohmann_json Threads::Threads
     PRIVATE nanoflann::nanoflann WebP::webp avif xxHash::xxhash ZLIB::ZLIB zstd::libzstd
-        libzip::zip Vulkan::Headers GPUOpen::VulkanMemoryAllocator ${CMAKE_DL_LIBS} CURL::libcurl Boost::asio
+        libzip::zip ${CMAKE_DL_LIBS} CURL::libcurl Boost::asio
 )
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_path(URING_INCLUDE_DIR liburing.h REQUIRED)
@@ -208,15 +244,26 @@ target_link_options(splat_transform_core INTERFACE
     "$<$<AND:$<PLATFORM_ID:Linux>,$<CXX_COMPILER_ID:Clang>>:--rtlib=compiler-rt;--unwindlib=libgcc>"
 )
 set_target_properties(splat_transform_core PROPERTIES
-    COMPILE_DEFINITIONS "VK_NO_PROTOTYPES;VMA_STATIC_VULKAN_FUNCTIONS=0;VMA_DYNAMIC_VULKAN_FUNCTIONS=1;$<$<PLATFORM_ID:Windows>:NOMINMAX;WIN32_LEAN_AND_MEAN;UNICODE;_UNICODE>"
     INTERFACE_COMPILE_FEATURES cxx_std_20
-    INTERFACE_COMPILE_DEFINITIONS "$<$<PLATFORM_ID:Windows>:NOMINMAX;WIN32_LEAN_AND_MEAN;UNICODE;_UNICODE>"
     VERIFY_INTERFACE_HEADER_SETS ON
 )
 target_compile_definitions(splat_transform_core
-    PUBLIC "$<$<PLATFORM_ID:Windows>:_WIN32_WINNT=0x0A00;WINVER=0x0A00>"
+    PUBLIC "$<$<PLATFORM_ID:Windows>:NOMINMAX;WIN32_LEAN_AND_MEAN;UNICODE;_UNICODE;_WIN32_WINNT=0x0A00;WINVER=0x0A00>"
     PRIVATE "$<$<PLATFORM_ID:Linux>:BOOST_ASIO_HAS_IO_URING>"
 )
+if(SPLAT_TRANSFORM_BACKEND_VULKAN)
+    target_link_libraries(splat_transform_core PRIVATE Vulkan::Headers GPUOpen::VulkanMemoryAllocator)
+    target_compile_definitions(splat_transform_core
+        PUBLIC SPLAT_TRANSFORM_BACKEND_VULKAN
+        PRIVATE VK_NO_PROTOTYPES VMA_STATIC_VULKAN_FUNCTIONS=0 VMA_DYNAMIC_VULKAN_FUNCTIONS=1
+    )
+endif()
+if(SPLAT_TRANSFORM_BACKEND_D3D12)
+    target_link_libraries(splat_transform_core PRIVATE
+        Microsoft::DirectX-Headers Microsoft::DirectX-Guids GPUOpen::D3D12MemoryAllocator WIL::WIL d3d12 dxgi
+    )
+    target_compile_definitions(splat_transform_core PUBLIC SPLAT_TRANSFORM_BACKEND_D3D12)
+endif()
 
 add_executable(splat-transform)
 target_sources(splat-transform PRIVATE
@@ -239,7 +286,28 @@ set_target_properties(splat-transform PROPERTIES
 set(SPLAT_TRANSFORM_TARGETS splat_transform_core splat-transform)
 
 include(cmake/shaders.cmake)
+if(SPLAT_TRANSFORM_BACKEND_D3D12 AND TARGET Microsoft::DirectX12-Core)
+    set(_SPLAT_D3D12_STAGE_DIR "${CMAKE_CURRENT_BINARY_DIR}$<$<BOOL:${CMAKE_CONFIGURATION_TYPES}>:/$<CONFIG>>/D3D12")
+    add_custom_target(splat_transform_stage_d3d12_runtime ALL
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${_SPLAT_D3D12_STAGE_DIR}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<IF:$<CONFIG:Debug>,$<TARGET_PROPERTY:Microsoft::DirectX12-Core,IMPORTED_LOCATION_DEBUG>,$<TARGET_PROPERTY:Microsoft::DirectX12-Core,IMPORTED_LOCATION_RELEASE>>"
+            "${_SPLAT_D3D12_STAGE_DIR}/D3D12Core.dll"
+        COMMAND "${CMAKE_COMMAND}" -E "$<IF:$<CONFIG:Debug>,copy_if_different,true>"
+            "$<TARGET_PROPERTY:Microsoft::DirectX12-Layers,IMPORTED_LOCATION_DEBUG>"
+            "${_SPLAT_D3D12_STAGE_DIR}/d3d12SDKLayers.dll"
+    )
+endif()
+function(splat_transform_stage_agility_sdk TARGET_NAME)
+    if(TARGET splat_transform_stage_d3d12_runtime)
+        add_dependencies(${TARGET_NAME} splat_transform_stage_d3d12_runtime)
+    endif()
+endfunction()
+splat_transform_stage_agility_sdk(splat-transform)
 install(TARGETS splat-transform RUNTIME DESTINATION .)
+if(SPLAT_TRANSFORM_BACKEND_D3D12 AND TARGET Microsoft::DirectX12-Core)
+    install(FILES "$<TARGET_PROPERTY:Microsoft::DirectX12-Core,IMPORTED_LOCATION_RELEASE>" DESTINATION D3D12)
+endif()
 
 find_program(CLANG_FORMAT NAMES clang-format-21 clang-format)
 if(CLANG_FORMAT)
@@ -329,10 +397,16 @@ if(BUILD_TESTING)
     target_sources(splat_transform_gpu_tests PRIVATE tests/gpu_tests.cpp)
     target_include_directories(splat_transform_gpu_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(splat_transform_gpu_tests PRIVATE splat_transform_core)
+    splat_transform_stage_agility_sdk(splat_transform_gpu_tests)
     add_executable(splat_transform_compute_tests)
     target_sources(splat_transform_compute_tests PRIVATE tests/compute_tests.cpp)
     target_include_directories(splat_transform_compute_tests PRIVATE "${SHADER_INCLUDE_DIR}")
     target_link_libraries(splat_transform_compute_tests PRIVATE splat_transform_core)
+    splat_transform_stage_agility_sdk(splat_transform_compute_tests)
+    splat_transform_stage_agility_sdk(splat_transform_sog_tests)
+    splat_transform_stage_agility_sdk(splat_transform_voxel_fallback_tests)
+    splat_transform_stage_agility_sdk(splat_transform_pipeline_tests)
+    splat_transform_stage_agility_sdk(splat_transform_data_task_tests)
     if(SPLAT_TRANSFORM_TEST_GPU)
         add_test(NAME sog_gpu_contracts COMMAND splat_transform_sog_tests --gpu)
         add_test(NAME gpu_contracts COMMAND splat_transform_gpu_tests)

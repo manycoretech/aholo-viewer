@@ -1,4 +1,5 @@
 #pragma once
+#include <gpu/context.h>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -12,9 +13,6 @@ namespace splat_transform::gpu {
 namespace detail {
 struct DeviceState;
 struct FenceState;
-class BackendCommands;
-class BackendDescriptorTable;
-class BackendPipeline;
 class BackendQueue;
 } // namespace detail
 
@@ -23,10 +21,34 @@ struct SpecializationConstant {
     uint32_t value;
     bool operator==(const SpecializationConstant&) const = default;
 };
-// Generated shader assets are opaque to task code. The backend interprets
-// their compiled bytes; the current build produces SPIR-V for Vulkan.
+enum class ShaderFormat : uint32_t {
+    Spirv = 0,
+    Dxil = 1
+};
+struct ShaderVariant {
+    std::span<const SpecializationConstant> constants {};
+    std::span<const std::byte> bytes {};
+};
+struct ShaderPayload {
+    ShaderFormat format = ShaderFormat::Spirv;
+    // Default bytecode module (or full module for backends with native specialization).
+    std::span<const std::byte> bytes {};
+    // Pre-specialized bytecode table for backends without runtime specialization.
+    std::span<const ShaderVariant> variants {};
+};
+// Generated shader assets are opaque to task code. Each backend selects its
+// matching payload without exposing backend formats to callers.
 struct ShaderCode {
-    std::span<const std::byte> bytes;
+    std::span<const ShaderPayload> payloads {};
+    std::array<uint32_t, 3> workgroup_size {};
+    const ShaderPayload* find(ShaderFormat format) const noexcept {
+        for (const auto& payload : this->payloads) {
+            if (payload.format == format) {
+                return &payload;
+            }
+        }
+        return nullptr;
+    }
 };
 enum class BufferAccess {
     Read,
@@ -41,6 +63,7 @@ struct ComputeShader {
     std::vector<SpecializationConstant> constants {};
     std::string entry_point = "main";
 };
+uint64_t pipeline_hash(const ComputeShader& shader) noexcept;
 struct ComputeLimits {
     size_t storage_buffer_bytes;
     size_t buffer_offset_alignment;
@@ -98,7 +121,8 @@ public:
 private:
     friend class ComputeDevice;
     friend class CommandList;
-    std::unique_ptr<detail::BackendPipeline> impl_;
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 struct BufferRange {
     const Buffer* buffer = nullptr;
@@ -108,6 +132,7 @@ struct BufferRange {
 };
 // Immutable buffer bindings that borrow their resources and creating device.
 // Reuse with pipelines declaring the same ordered BufferAccess layout.
+// Overlapping ranges of one buffer cannot mix Read and ReadWrite in one table.
 // Updating buffer contents does not require a new table; changing a range does.
 class DescriptorTable {
 public:
@@ -122,7 +147,8 @@ public:
 private:
     friend class ComputeDevice;
     friend class CommandList;
-    std::unique_ptr<detail::BackendDescriptorTable> impl_;
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 // Records compute/transfer commands with borrowed resource references.
@@ -144,6 +170,7 @@ public:
         const Buffer& source, const Buffer& destination, size_t size, size_t source_offset = 0,
         size_t destination_offset = 0
     );
+    // Fills a 4-byte-aligned range of a device storage buffer with value. Size 0 fills to the end.
     void fill(const Buffer& buffer, uint32_t value = 0, size_t size = 0, size_t offset = 0);
     // Bind the new pipeline's descriptor table and push constants before dispatch.
     void bind_pipeline(const ComputePipeline& pipeline);
@@ -157,7 +184,8 @@ public:
 private:
     friend class ComputeDevice;
     friend class Queue;
-    std::unique_ptr<detail::BackendCommands> impl_;
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 // Caller-owned timeline. Successful submissions allocate consecutive values.
 class Fence {
@@ -202,6 +230,7 @@ private:
 class ComputeDevice {
 public:
     ComputeDevice();
+    const DeviceInfo& info() const;
     const ComputeLimits& limits() const;
     size_t available_memory() const;
     size_t allocation_bytes() const;

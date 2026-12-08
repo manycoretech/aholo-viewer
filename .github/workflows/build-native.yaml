@@ -36,7 +36,7 @@ permissions:
 
 jobs:
   compile-shaders:
-    name: Compile shared SPIR-V shaders (Windows)
+    name: Compile shared SPIR-V and DXIL shaders (Windows)
     runs-on: windows-latest
     defaults:
       run:
@@ -309,10 +309,12 @@ jobs:
           Get-Command cl.exe, ninja.exe, cmake.exe
 
           $PSNativeCommandUseErrorActionPreference = $true
-          cmake --preset ${{ matrix.preset }} -G Ninja
+          cmake --preset ${{ matrix.preset }} -G Ninja -DSPLAT_TRANSFORM_TEST_GPU=ON
           cmake --build build --parallel
           cmake --install build --config Release
-          ctest --preset ${{ matrix.preset }}
+          ctest --preset ${{ matrix.preset }} -E '^(sog_gpu_contracts|gpu_contracts|compute_contracts)$'
+          $env:SPLAT_TRANSFORM_D3D12_WARP = '1'
+          ctest --preset ${{ matrix.preset }} -R '^(sog_gpu_contracts|gpu_contracts|compute_contracts)$'
 
       - name: Build splat-transform native (macOS)
         if: startsWith(matrix.os, 'macos')
@@ -332,7 +334,9 @@ jobs:
         if: startsWith(matrix.os, 'windows')
         run: |
           $binary = './packages/splat-transform-native/splat-transform-${{ matrix.target }}/splat-transform.exe'
+          $agility = './packages/splat-transform-native/splat-transform-${{ matrix.target }}/D3D12/D3D12Core.dll'
           if (!(Test-Path -LiteralPath $binary)) { throw 'Missing splat-transform.exe' }
+          if (!(Test-Path -LiteralPath $agility)) { throw 'Missing D3D12/D3D12Core.dll' }
           '{"version":1,"tasks":[]}' | & $binary -
           if ($LASTEXITCODE -ne 0) { throw 'Pipeline smoke test failed' }
 
@@ -372,13 +376,16 @@ jobs:
 
       - name: Run E2E tests (Windows)
         if: startsWith(matrix.os, 'windows')
+        env:
+          SPLAT_TRANSFORM_D3D12_WARP: '1'
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           node packages/splat-transform-native/source/tests/e2e/run.mjs `
             --binary "./packages/splat-transform-native/splat-transform-${{ matrix.target }}/${{ matrix.executable }}" `
             --data-dir "${{ runner.temp }}/splat-transform-e2e-data" `
             --out-dir "${{ runner.temp }}/splat-transform-e2e-out" `
-            --no-download
+            --no-download `
+            --require-gpu
 
       - name: Run E2E tests (macOS)
         if: startsWith(matrix.os, 'macos')
@@ -405,7 +412,18 @@ jobs:
               --no-download \
               --require-gpu
 
-      - name: Upload native package
+      - name: Upload native package (Windows)
+        if: startsWith(matrix.os, 'windows')
+        uses: actions/upload-artifact@v7
+        with:
+          name: splat-transform-${{ matrix.target }}
+          path: |
+            packages/splat-transform-native/splat-transform-${{ matrix.target }}/${{ matrix.executable }}
+            packages/splat-transform-native/splat-transform-${{ matrix.target }}/D3D12/D3D12Core.dll
+          if-no-files-found: error
+
+      - name: Upload native package (Unix)
+        if: ${{ !startsWith(matrix.os, 'windows') }}
         uses: actions/upload-artifact@v7
         with:
           name: splat-transform-${{ matrix.target }}

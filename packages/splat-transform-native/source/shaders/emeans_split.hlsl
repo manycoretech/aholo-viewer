@@ -1,12 +1,14 @@
+#include "abi.hlsli"
+
 struct Parameters {
     uint pairs_count;
     uint stride;
     uint entries;
 };
-[[vk::push_constant]] ConstantBuffer<Parameters> parameters;
-[[vk::binding(0, 0)]] StructuredBuffer<uint2> pairs;
-[[vk::binding(1, 0)]] RWStructuredBuffer<float> centers;
-[[vk::binding(2, 0)]] RWStructuredBuffer<float> state;
+PUSH_CONSTANTS(Parameters, parameters);
+READ_BUFFER(0, uint2, pairs);
+RW_BUFFER(1, float, centers);
+RW_BUFFER(2, float, state);
 
 [numthreads(128, 1, 1)] void main(uint3 thread_id : SV_DispatchThreadID) {
     if (thread_id.x >= parameters.pairs_count) {

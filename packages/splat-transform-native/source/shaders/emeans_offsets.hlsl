@@ -1,8 +1,10 @@
+#include "abi.hlsli"
+
 struct Parameters {
     uint entries;
 };
-[[vk::push_constant]] ConstantBuffer<Parameters> parameters;
-[[vk::binding(0, 0)]] RWStructuredBuffer<uint> bins;
+PUSH_CONSTANTS(Parameters, parameters);
+RW_BUFFER(0, uint, bins);
 groupshared uint group_count;
 groupshared uint group_base;
 

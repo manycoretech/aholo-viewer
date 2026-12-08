@@ -217,7 +217,9 @@ const cli = yargs(hideBin(process.argv))
                 const apiVersion =
                     adapter.api === ApiType.Vulkan
                         ? `${(version >>> 22) & 0x7f}.${(version >>> 12) & 0x3ff}.${version & 0xfff}`
-                        : String(version);
+                        : adapter.api === ApiType.D3D12
+                          ? `${(version >>> 12) & 0xf}.${(version >>> 8) & 0xf}`
+                          : String(version);
                 console.log(
                     `Adapter ${adapter.index.toString().padStart(alignment, ' ')}: ${adapter.name} (${apiName} ${apiVersion})`,
                 );

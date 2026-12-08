@@ -1,10 +1,14 @@
 #pragma once
+#include "abi.hlsli"
 #include "gaussian.hlsli"
 #include "linear.hlsli"
 
 // The common pipeline specializes to zero, retaining its original loops.
 // Bit 0 selects a bin window; bit 1 rebases indices for a Gaussian chunk.
-[[vk::constant_id(0)]] const uint CANDIDATE_MODE = 0;
+#ifndef CANDIDATE_MODE_VALUE
+#define CANDIDATE_MODE_VALUE 0u
+#endif
+SPEC_CONST_UINT(0, CANDIDATE_MODE_VALUE, CANDIDATE_MODE, 0);
 
 struct CandidateParameters {
     float min_x;

@@ -1,3 +1,5 @@
+#include "abi.hlsli"
+
 #ifndef VEC_COLUMNS
 #error VEC_COLUMNS must be supplied by the shader build.
 #endif
@@ -12,11 +14,11 @@ struct Parameters {
     uint label_offset;
 };
 
-[[vk::push_constant]] ConstantBuffer<Parameters> parameters;
-[[vk::binding(0, 0)]] StructuredBuffer<float4> points;
-[[vk::binding(1, 0)]] StructuredBuffer<float4> centroids;
-[[vk::binding(2, 0)]] StructuredBuffer<float> squared;
-[[vk::binding(3, 0)]] RWStructuredBuffer<uint> labels;
+PUSH_CONSTANTS(Parameters, parameters);
+READ_BUFFER(0, float4, points);
+READ_BUFFER(1, float4, centroids);
+READ_BUFFER(2, float, squared);
+RW_BUFFER(3, uint, labels);
 
 groupshared float4 shared_centroids[VEC_COLUMNS * TILE_SIZE];
 groupshared float shared_squared[TILE_SIZE];

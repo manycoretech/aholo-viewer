@@ -536,8 +536,8 @@ void weighted_palette_growth() {
     }
 }
 
-void gpu_writers(const std::filesystem::path& directory) {
-    gpu::select_device(0);
+void gpu_writers(const std::filesystem::path& directory, uint32_t device_index) {
+    gpu::select_device(device_index);
     for (uint32_t degree : { 1u, 2u, 3u, 4u }) {
         const auto source = cloud(degree);
         constexpr std::array<uint32_t, 4> indices { 3, 2, 1, 0 };
@@ -585,8 +585,12 @@ int main(int argc, char** argv) {
         }
     } cleanup { directory };
     try {
-        if (argc == 2 && std::string_view(argv[1]) == "--gpu") {
-            gpu_writers(directory);
+        if (argc >= 2 && std::string_view(argv[1]) == "--gpu") {
+            uint32_t device_index = 0;
+            if (argc == 3) {
+                device_index = static_cast<uint32_t>(std::stoul(argv[2]));
+            }
+            gpu_writers(directory, device_index);
             automatic_palettes(directory);
             weighted_palette_growth();
             wide_palette_writer();

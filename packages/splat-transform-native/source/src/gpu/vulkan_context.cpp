@@ -59,17 +59,40 @@ DeviceInfo describe(const vk::raii::PhysicalDevice& physical) {
     };
 }
 
+bool is_supported(const vk::raii::PhysicalDevice& physical) {
+    if (physical.getProperties().apiVersion < VK_API_VERSION_1_2) {
+        return false;
+    }
+    const auto families = physical.getQueueFamilyProperties();
+    const bool has_compute = std::ranges::any_of(families, [](const auto& family) {
+        return family.queueCount && static_cast<bool>(family.queueFlags & vk::QueueFlagBits::eCompute);
+    });
+    if (!has_compute) {
+        return false;
+    }
+    const auto features =
+        physical.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceTimelineSemaphoreFeatures>();
+    return static_cast<bool>(features.get<vk::PhysicalDeviceTimelineSemaphoreFeatures>().timelineSemaphore);
+}
+
+std::vector<vk::raii::PhysicalDevice> supported_devices(const vk::raii::Instance& instance) {
+    std::vector<vk::raii::PhysicalDevice> result;
+    for (auto& device : instance.enumeratePhysicalDevices()) {
+        if (is_supported(device)) {
+            result.push_back(std::move(device));
+        }
+    }
+    return result;
+}
+
 } // namespace
 
 Device::Device(uint32_t index) : instance_(create_instance(this->context_)) {
-    auto devices = this->instance_.enumeratePhysicalDevices();
+    auto devices = supported_devices(this->instance_);
     if (index >= devices.size()) {
         throw std::runtime_error("Vulkan device index is unavailable; run list:gpu to select a Vulkan device");
     }
     this->physical_ = std::move(devices[index]);
-    if (this->physical_.getProperties().apiVersion < VK_API_VERSION_1_2) {
-        throw std::runtime_error("Selected device must support Vulkan 1.2 or newer");
-    }
     const auto description = describe(this->physical_);
     utility::logger().info(
         "Vulkan device: ", description.name, " vendor=", description.vendor_id, " device=", description.device_id,
@@ -209,7 +232,11 @@ std::unique_ptr<detail::BackendBuffer> Device::create_buffer(size_t size, Buffer
     return std::make_unique<Buffer>(this->allocator_.get(), size, memory, within_budget);
 }
 std::unique_ptr<detail::BackendPipeline> Device::create_pipeline(const ComputeShader& description) try {
-    const auto code = description.code.bytes;
+    const auto* payload = description.code.find(ShaderFormat::Spirv);
+    if (!payload || payload->bytes.empty() || payload->bytes.size() % 4 != 0) {
+        throw std::runtime_error("Shader '" + description.name + "' does not contain a valid SPIR-V payload");
+    }
+    const auto code = payload->bytes;
     std::vector<uint32_t> words(code.size() / 4);
     std::memcpy(words.data(), code.data(), code.size());
     auto pipeline = std::make_unique<Pipeline>();
@@ -420,7 +447,7 @@ std::unique_ptr<BackendDevice> create_vulkan_device(uint32_t index) { return std
 std::vector<DeviceInfo> enumerate_vulkan_devices() {
     vk::raii::Context context;
     auto instance = vulkan::create_instance(context);
-    auto physical = instance.enumeratePhysicalDevices();
+    auto physical = vulkan::supported_devices(instance);
     std::vector<DeviceInfo> result;
     for (const auto& device : physical) {
         result.push_back(vulkan::describe(device));

@@ -1,3 +1,5 @@
+#include "abi.hlsli"
+
 struct Parameters {
     uint entries;
     uint stride;
@@ -5,11 +7,11 @@ struct Parameters {
     uint weight_offset;
     uint groups_x;
 };
-[[vk::push_constant]] ConstantBuffer<Parameters> parameters;
-[[vk::binding(0, 0)]] StructuredBuffer<float> points;
-[[vk::binding(1, 0)]] StructuredBuffer<uint> bins;
-[[vk::binding(2, 0)]] StructuredBuffer<uint> members;
-[[vk::binding(3, 0)]] RWStructuredBuffer<float> sums;
+PUSH_CONSTANTS(Parameters, parameters);
+READ_BUFFER(0, float, points);
+READ_BUFFER(1, uint, bins);
+READ_BUFFER(2, uint, members);
+RW_BUFFER(3, float, sums);
 
 // One tile holds all padded SH3 columns and the weight. SH4 uses two tiles.
 static const uint tile_columns = 49;

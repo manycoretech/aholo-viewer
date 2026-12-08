@@ -1,6 +1,10 @@
+#include "abi.hlsli"
 #include "gaussian.hlsli"
 
-[[vk::constant_id(0)]] const uint VOXEL_MODE = 0;
+#ifndef VOXEL_MODE_VALUE
+#define VOXEL_MODE_VALUE 0u
+#endif
+SPEC_CONST_UINT(0, VOXEL_MODE_VALUE, VOXEL_MODE, 0);
 
 struct Batch {
     uint offset;
@@ -20,11 +24,11 @@ struct Parameters {
     uint first_block;
 };
 
-[[vk::push_constant]] ConstantBuffer<Parameters> parameters;
-[[vk::binding(0, 0)]] StructuredBuffer<Gaussian> gaussians;
-[[vk::binding(1, 0)]] StructuredBuffer<uint> indices;
-[[vk::binding(2, 0)]] StructuredBuffer<Batch> batches;
-[[vk::binding(3, 0)]] RWStructuredBuffer<uint> results;
+PUSH_CONSTANTS(Parameters, parameters);
+READ_BUFFER(0, Gaussian, gaussians);
+READ_BUFFER(1, uint, indices);
+READ_BUFFER(2, Batch, batches);
+RW_BUFFER(3, uint, results);
 
 groupshared Gaussian tile[64];
 groupshared uint masks[2];

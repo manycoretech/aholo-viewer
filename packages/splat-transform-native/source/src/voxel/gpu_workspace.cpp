@@ -1,31 +1,12 @@
 #include "gpu_workspace.h"
-#include <xxhash.h>
 #include <algorithm>
 #include <numeric>
 #include <utility>
 
 namespace splat_transform::voxel {
-uint64_t pipeline_hash(const gpu::ComputeShader& shader) noexcept {
-    uint64_t constants = 0;
-    for (const auto& constant : shader.constants) {
-        const std::array<uint32_t, 2> value { constant.id, constant.value };
-        // Specialization IDs are unique; addition makes their order irrelevant.
-        constants += XXH3_64bits(value.data(), value.size() * sizeof(uint32_t));
-    }
-    const auto code = shader.code.bytes;
-    const std::array<uint64_t, 6> fields { static_cast<uint64_t>(reinterpret_cast<uintptr_t>(code.data())),
-        static_cast<uint64_t>(code.size()), shader.push_constant_bytes, static_cast<uint64_t>(shader.bindings.size()),
-        static_cast<uint64_t>(shader.constants.size()), constants };
-    uint64_t hash = XXH3_64bits(fields.data(), fields.size() * sizeof(uint64_t));
-    for (const auto access : shader.bindings) {
-        const auto value = static_cast<uint32_t>(access);
-        hash = XXH3_64bits_withSeed(&value, sizeof(value), hash);
-    }
-    return XXH3_64bits_withSeed(shader.entry_point.data(), shader.entry_point.size(), hash);
-}
 GpuWorkspace::GpuWorkspace(gpu::ComputeDevice device) : device_(device) {}
 const gpu::ComputePipeline& GpuWorkspace::pipeline(const gpu::ComputeShader& shader) {
-    const auto key = pipeline_hash(shader);
+    const auto key = gpu::pipeline_hash(shader);
     auto found = this->pipelines_.find(key);
     if (found == this->pipelines_.end()) {
         auto resource = this->device_.create_pipeline(shader);

@@ -10,6 +10,7 @@
   "type": "commonjs",
   "files": [
     "splat-transform.exe",
+    "D3D12/D3D12Core.dll",
     "LICENSE",
     "THIRD_PARTY_LICENSES.txt"
   ],

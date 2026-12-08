@@ -20,6 +20,8 @@ void run(const io::Json& pipeline, const std::filesystem::path& pipeline_file) {
     }
     // Destroy all tasks and their resources before the owning GPU scope.
     gpu::DeviceGuard device_guard;
+    const auto gpu_index = pipeline.value("gpu", static_cast<uint32_t>(0));
+    gpu::select_device(gpu_index);
     std::vector<std::unique_ptr<BaseTask>> tasks;
     for (const auto& task : pipeline.at("tasks")) {
         tasks.push_back(create_task(task.at("type").get<std::string>()));
@@ -39,9 +41,7 @@ void run(const io::Json& pipeline, const std::filesystem::path& pipeline_file) {
         context.begin_task(spec.value("release", io::Json::array()));
         if (!gpu_selected && tasks[i]->requires_gpu(config, context)) {
             auto gpu_log = logger.scope("[Task:GPU]");
-            auto gpu_index = pipeline.value("gpu", static_cast<uint32_t>(0));
             logger.info("Any task requires GPU detected, initialize GPU adapter: ", gpu_index, ".");
-            gpu::select_device(gpu_index);
             gpu_selected = true;
         }
         auto task_log = logger.scope("[Task:" + spec.at("type").get<std::string>() + '#' + spec.value("id", "") + ']');

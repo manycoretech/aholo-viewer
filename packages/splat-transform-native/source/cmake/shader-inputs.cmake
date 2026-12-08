@@ -21,8 +21,9 @@ endif()
 file(GLOB COMPUTE_SHADERS ${SHADER_GLOB_OPTIONS} "${SHADER_DIRECTORY}/*.hlsl")
 file(GLOB SHADER_INCLUDES ${SHADER_GLOB_OPTIONS} "${SHADER_DIRECTORY}/*.hlsli")
 
-set(SHADER_DXC_OPTIONS -spirv -T cs_6_0 -E main -HV 2021
+set(SHADER_DXC_SPIRV_OPTIONS -spirv -T cs_6_0 -E main -HV 2021
     -fspv-target-env=vulkan1.2 -fvk-use-gl-layout -Ges -WX)
+set(SHADER_DXC_DXIL_OPTIONS -T cs_6_0 -E main -HV 2021 -Ges -WX -Qstrip_debug -Qstrip_reflect)
 # HLSL array extents are compile-time constants: SH1 through SH4 x tile sizes.
 set(SHADER_CLUSTER_COLUMNS 3 6 12 18)
 set(SHADER_CLUSTER_TILES 1 2 4 8 16 32 64 128)

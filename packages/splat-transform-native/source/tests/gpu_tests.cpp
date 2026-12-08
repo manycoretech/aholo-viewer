@@ -252,7 +252,7 @@ int main(int argc, char** argv) {
                 const std::string_view value(argv[++i]);
                 const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), selected);
                 if (error != std::errc {} || end != value.data() + value.size()) {
-                    throw std::runtime_error("Expected a nonnegative Vulkan device index after --gpu");
+                    throw std::runtime_error("Expected a nonnegative GPU device index after --gpu");
                 }
             } else {
                 throw std::runtime_error("Usage: splat_transform_gpu_tests [--large] [--gpu INDEX]");
@@ -265,13 +265,20 @@ int main(int argc, char** argv) {
         }
         const auto devices = gpu::enumerate_devices();
         if (devices.empty()) {
-            throw std::runtime_error("GPU tests require a Vulkan compute device");
+            throw std::runtime_error("GPU tests require an available compute device");
         }
+        bool seen_vulkan = false;
         for (size_t i = 0; i < devices.size(); ++i) {
             const auto& device = devices[i];
-            if (device.index != i || device.api != gpu::ApiType::Vulkan || device.api_version == 0 ||
+            const bool valid_api = device.api == gpu::ApiType::Vulkan || device.api == gpu::ApiType::D3D12;
+            if (device.index != i || !valid_api || device.api_version == 0 ||
                 device.name.empty() || device.uuid.empty()) {
                 throw std::runtime_error("GPU enumeration returned incomplete metadata or non-global indices");
+            }
+            if (device.api == gpu::ApiType::Vulkan) {
+                seen_vulkan = true;
+            } else if (device.api == gpu::ApiType::D3D12 && seen_vulkan) {
+                throw std::runtime_error("D3D12 adapters must be enumerated before Vulkan adapters");
             }
         }
         {
@@ -387,7 +394,7 @@ int main(int argc, char** argv) {
                     }
                     if (distance - best > 2e-6 * columns) {
                         throw std::runtime_error(
-                            "Vulkan clustering differs from scalar oracle: columns=" + std::to_string(columns) +
+                            "GPU clustering differs from scalar oracle: columns=" + std::to_string(columns) +
                             " row=" + std::to_string(row) + " excess=" + std::to_string(distance - best)
                         );
                     }
@@ -479,11 +486,11 @@ int main(int argc, char** argv) {
         voxel_session_lifetimes(gaussians.front());
         const auto candidates = voxel::VoxelSession().candidates(gaussians, { 0, 0, 0 }, 1, { 2, 2, 2 });
         if (candidates.counts[0] != 2 || candidates.indices.size() != 9) {
-            throw std::runtime_error("Vulkan candidate count/scatter mismatch");
+            throw std::runtime_error("GPU candidate count/scatter mismatch");
         }
         for (size_t i = 1; i < 8; ++i) {
             if (candidates.counts[i] != 1 || candidates.indices[candidates.offsets[i]] != 1) {
-                throw std::runtime_error("Vulkan candidate range mismatch");
+                throw std::runtime_error("GPU candidate range mismatch");
             }
         }
         if (large_tests) {
@@ -525,7 +532,7 @@ int main(int argc, char** argv) {
                 large.back() = gaussians.front();
                 const auto result = session.candidates(large, { 0, 0, 0 }, 1, { 2, 2, 2 });
                 if (result.counts[0] != 1 || result.indices.size() != 1 || result.indices[0] != large.size() - 1) {
-                    throw std::runtime_error("Vulkan multidimensional dispatch lost candidates");
+                    throw std::runtime_error("GPU multidimensional dispatch lost candidates");
                 }
                 std::cout << "Large candidate dispatch passed: " << large.size() << " gaussians\n";
 
@@ -634,7 +641,7 @@ int main(int argc, char** argv) {
                 const auto masks = session.dilate_blocks(packed, { 1024, 1024, 512 }, { 1, 0, 0 });
                 if (masks.size() != static_cast<size_t>(BLOCKS) * 2 || masks.back() != 0xc0000000 ||
                     std::ranges::any_of(masks.begin(), masks.end() - 1, [](uint32_t word) { return word != 0; })) {
-                    throw std::runtime_error("Vulkan multidimensional dispatch lost dilation blocks");
+                    throw std::runtime_error("GPU multidimensional dispatch lost dilation blocks");
                 }
                 std::cout << "Large expand/dilate/compact dispatch passed: " << BLOCKS << " blocks\n";
             }
@@ -688,7 +695,7 @@ int main(int argc, char** argv) {
             for (uint32_t i = 0; i < grid.block_count(); ++i) {
                 if ((static_cast<uint64_t>(actual[i * 2]) | (static_cast<uint64_t>(actual[i * 2 + 1]) << 32)) !=
                     expected.mask(i)) {
-                    throw std::runtime_error("Vulkan expand/dilate/compact mismatch");
+                    throw std::runtime_error("GPU expand/dilate/compact mismatch");
                 }
             }
         }
@@ -708,7 +715,7 @@ int main(int argc, char** argv) {
         const Eigen::AlignedBox3f box(Eigen::Vector3f::Zero(), Eigen::Vector3f::Constant(1.6f));
         const auto grid = voxel::gpu_backend()->voxelize(prepared, box, 0.1, 0.1);
         if (!grid.get({ 8, 8, 8 }) || grid.get({ 0, 0, 0 })) {
-            throw std::runtime_error("Vulkan voxel occupancy differs");
+            throw std::runtime_error("GPU voxel occupancy differs");
         }
         const auto empty = voxel::gpu_backend()->voxelize(prepared, box, 0.1, 1);
         if (empty.voxel_count()) {
@@ -735,11 +742,10 @@ int main(int argc, char** argv) {
                 throw std::runtime_error("Resolved GPU backend retried an empty result on CPU");
             }
         }
-        // Release every resource before changing the single device context.
+        // Release every resource before recreating the single device context.
         backend.reset();
-        gpu::select_device(std::numeric_limits<uint32_t>::max());
-        if (voxel::resolve_backend(voxel::BackendType::Gpu)->requires_gpu()) {
-            throw std::runtime_error("Unavailable device did not resolve a new task to CPU");
+        {
+            gpu::DeviceGuard reset_context;
         }
         gpu::select_device(selected);
         {
@@ -855,7 +861,7 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        std::cout << "Vulkan scalar-oracle, candidate, dilation, and allocation reuse tests passed\n";
+        std::cout << "GPU scalar-oracle, candidate, dilation, and allocation reuse tests passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

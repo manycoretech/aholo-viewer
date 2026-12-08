@@ -1,14 +1,16 @@
+#include "abi.hlsli"
+
 struct Parameters {
     uint entries;
     uint stride;
     float alpha;
     uint mode;
 };
-[[vk::push_constant]] ConstantBuffer<Parameters> parameters;
-[[vk::binding(0, 0)]] StructuredBuffer<float> sums;
-[[vk::binding(1, 0)]] RWStructuredBuffer<float> closing;
-[[vk::binding(2, 0)]] RWStructuredBuffer<float> centers;
-[[vk::binding(3, 0)]] RWStructuredBuffer<float> state;
+PUSH_CONSTANTS(Parameters, parameters);
+READ_BUFFER(0, float, sums);
+RW_BUFFER(1, float, closing);
+RW_BUFFER(2, float, centers);
+RW_BUFFER(3, float, state);
 
 static const uint INITIALIZE = 0, LAST_EPOCH = 2, FINISH = 3;
 

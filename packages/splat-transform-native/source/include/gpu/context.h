@@ -6,7 +6,8 @@
 namespace splat_transform::gpu {
 // Serialized values must match ApiType in the JavaScript wrapper.
 enum class ApiType : uint32_t {
-    Vulkan = 0
+    Vulkan = 0,
+    D3D12 = 1
 };
 
 struct DeviceInfo {

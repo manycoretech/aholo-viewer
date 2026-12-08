@@ -1,3 +1,4 @@
+#include "abi.hlsli"
 #include "linear.hlsli"
 
 struct Parameters {
@@ -9,9 +10,9 @@ struct Parameters {
     uint rz;
     uint groups_x;
 };
-[[vk::push_constant]] ConstantBuffer<Parameters> parameters;
-[[vk::binding(0, 0)]] StructuredBuffer<uint> source;
-[[vk::binding(1, 0)]] RWStructuredBuffer<uint> destination;
+PUSH_CONSTANTS(Parameters, parameters);
+READ_BUFFER(0, uint, source);
+RW_BUFFER(1, uint, destination);
 
 [numthreads(LINEAR_GROUP_SIZE, 1, 1)] void main(uint3 thread_id : SV_DispatchThreadID) {
     uint word = linear_index(thread_id, parameters.groups_x);

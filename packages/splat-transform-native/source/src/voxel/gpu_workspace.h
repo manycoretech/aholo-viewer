@@ -23,7 +23,6 @@ struct ComputeStage {
     std::span<const std::byte> push;
     std::array<uint32_t, 3> groups {};
 };
-uint64_t pipeline_hash(const gpu::ComputeShader& shader) noexcept;
 
 // Synchronous sequences reuse workspace-owned storage and transfer buffers.
 // Shader bytecode must remain immutable and alive for the workspace lifetime.

@@ -102,7 +102,7 @@ export interface ExtractLodLevelConfig extends Record<string, unknown> {
 export interface VoxelConfig extends Record<string, unknown> {
     input: string;
     output: string;
-    /** Defaults to gpu; initialization failure selects CPU for the complete task. Explicit CPU does not initialize Vulkan. */
+    /** Defaults to gpu; initialization failure selects CPU for the complete task. Explicit CPU does not initialize a GPU backend. */
     backend?: 'cpu' | 'gpu';
     voxelResolution?: number;
     opacityCutoff?: number;
@@ -120,7 +120,7 @@ export interface PipelineConfig {
     version: 1 | 2;
     /** Base for relative filesystem paths. V2 files default to pipelineDir. V1 and stdin default to workDir. */
     base?: 'pipelineDir' | 'workDir';
-    /** Global index from enumerateAdapters(), shared across graphics APIs. */
+    /** Global index from enumerateAdapters(), shared across graphics APIs; out-of-range indices warn and fall back to 0 when a GPU is available. */
     gpu?: number;
     /** Positive worker count; capped at max(1, hardware_concurrency() - 1). Omit for automatic sizing. */
     cpuWorkers?: number;
@@ -130,6 +130,7 @@ export interface PipelineConfig {
 /** Serialized values must match gpu::ApiType in the native executable. */
 export enum ApiType {
     Vulkan = 0,
+    D3D12 = 1,
 }
 
 export interface DeviceInfo {

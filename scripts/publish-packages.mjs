@@ -125,6 +125,14 @@ function prepareNativePackage(pkg) {
         throw new Error(`Missing or empty native artifact: ${executablePath}`);
     }
 
+    if (isWindows) {
+        const agilityDllPath = join(pkg.path, 'D3D12', 'D3D12Core.dll');
+        const agilityStat = statSync(agilityDllPath, { throwIfNoEntry: false });
+        if (!agilityStat?.isFile() || agilityStat.size === 0) {
+            throw new Error(`Missing or empty D3D12 Agility SDK artifact: ${agilityDllPath}`);
+        }
+    }
+
     // GitHub Actions artifact downloads do not preserve Unix executable mode bits.
     if (!isWindows) {
         chmodSync(executablePath, 0o755);

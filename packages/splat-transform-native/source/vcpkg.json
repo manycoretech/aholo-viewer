@@ -2,6 +2,10 @@
   "dependencies": [
     { "name": "boost-asio", "default-features": false },
     { "name": "liburing", "platform": "linux" },
+    { "name": "directx-headers", "platform": "windows" },
+    { "name": "directx12-agility", "platform": "windows" },
+    { "name": "d3d12-memory-allocator", "platform": "windows" },
+    { "name": "wil", "platform": "windows" },
     "cli11",
     "eigen3",
     "nanoflann",
@@ -14,6 +18,10 @@
     "vulkan-headers",
     "vulkan-memory-allocator",
     "libwebp",
+    {
+      "name": "libyuv",
+      "features": ["jpeg"]
+    },
     {
       "name": "libavif",
       "features": ["aom"]

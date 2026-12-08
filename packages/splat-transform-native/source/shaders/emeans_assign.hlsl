@@ -1,17 +1,22 @@
+#include "abi.hlsli"
+
 struct Parameters {
     uint point_count;
     uint centroid_count;
     uint point_offset;
     uint label_offset;
 };
-[[vk::push_constant]] ConstantBuffer<Parameters> parameters;
-[[vk::binding(0, 0)]] StructuredBuffer<float4> points;
-[[vk::binding(1, 0)]] StructuredBuffer<float4> centroids;
-[[vk::binding(2, 0)]] StructuredBuffer<float> squared;
-[[vk::binding(3, 0)]] RWStructuredBuffer<uint> labels;
+PUSH_CONSTANTS(Parameters, parameters);
+READ_BUFFER(0, float4, points);
+READ_BUFFER(1, float4, centroids);
+READ_BUFFER(2, float, squared);
+RW_BUFFER(3, uint, labels);
 
 // SH1 through SH4 occupy 3, 6, 12 and 18 float4 columns.
-[[vk::constant_id(0)]] const uint vec_columns = 12;
+#ifndef EMEANS_VEC_COLUMNS
+#define EMEANS_VEC_COLUMNS 12u
+#endif
+SPEC_CONST_UINT(0, EMEANS_VEC_COLUMNS, vec_columns, 12);
 static const uint max_columns = 18;
 // Keep the existing workgroup memory budget. SH4 loads 32 centers per tile.
 groupshared float4 tile[64 * 12];

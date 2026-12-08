@@ -1,5 +1,5 @@
 #include "voxel/compute.h"
-#include "voxel/gpu_workspace.h"
+#include <gpu/compute.h>
 #include <shaders/candidate_count.h>
 #include <shaders/candidate_scatter.h>
 #include <shaders/cluster.h>
@@ -12,6 +12,7 @@
 #include <shaders/emeans_split.h>
 #include <shaders/emeans_update.h>
 #include <shaders/expand.h>
+#include <shaders/fill_buffer.h>
 #include <shaders/voxelize.h>
 #include <algorithm>
 #include <cstring>
@@ -117,27 +118,43 @@ struct Module {
     }
 };
 
+void check_dxil_container(std::span<const std::byte> bytes) {
+    require(bytes.size() >= 32 && bytes.size() % 4 == 0, "Invalid DXIL container size");
+    constexpr std::array<std::byte, 4> MAGIC { std::byte { 'D' }, std::byte { 'X' }, std::byte { 'B' },
+        std::byte { 'C' } };
+    require(std::equal(MAGIC.begin(), MAGIC.end(), bytes.begin()), "Expected DXBC/DXIL container header");
+    uint32_t declared_size = 0;
+    std::memcpy(&declared_size, bytes.data() + 24, sizeof(declared_size));
+    require(declared_size == bytes.size(), "DXIL container size header mismatch");
+    const bool signed_hash = std::ranges::any_of(bytes.subspan(4, 16), [](std::byte b) { return b != std::byte { 0 }; });
+    require(signed_hash, "DXIL container is unsigned (missing dxil.dll signature)");
+}
+
 void pipeline_keys() {
     using namespace splat_transform;
     using enum gpu::BufferAccess;
     const gpu::ComputeShader shader { "cache", shaders::expand, { Read, ReadWrite }, 20, { { 0, 1 }, { 1, 2 } } };
-    const auto hash = voxel::pipeline_hash(shader);
+    const auto hash = gpu::pipeline_hash(shader);
     auto same = shader;
     same.name = "another diagnostic name";
-    require(voxel::pipeline_hash(same) == hash, "Diagnostic shader name changed pipeline identity");
+    require(gpu::pipeline_hash(same) == hash, "Diagnostic shader name changed pipeline identity");
     std::ranges::reverse(same.constants);
-    require(voxel::pipeline_hash(same) == hash, "Specialization order changed pipeline identity");
+    require(gpu::pipeline_hash(same) == hash, "Specialization order changed pipeline identity");
 
     const auto different = [&](auto&& modify, const char* message) {
         auto other = shader;
         modify(other);
-        require(voxel::pipeline_hash(other) != hash, message);
+        require(gpu::pipeline_hash(other) != hash, message);
     };
-    static const std::vector<std::byte> copied_code(shader.code.bytes.begin(), shader.code.bytes.end());
-    different([&](auto& other) { other.code.bytes = copied_code; }, "Different shader assets share pipeline identity");
+    static const std::vector<gpu::ShaderPayload> copied_payloads(
+        shader.code.payloads.begin(), shader.code.payloads.end()
+    );
     different(
-        [](auto& other) { other.code.bytes = other.code.bytes.first(other.code.bytes.size() - 4); },
-        "Shader byte range was omitted from pipeline identity"
+        [&](auto& other) { other.code.payloads = copied_payloads; }, "Different shader assets share pipeline identity"
+    );
+    different(
+        [](auto& other) { other.code.workgroup_size[0] *= 2; },
+        "Shader workgroup size was omitted from pipeline identity"
     );
     different(
         [](auto& other) { std::ranges::reverse(other.bindings); }, "Binding order was omitted from pipeline identity"
@@ -165,7 +182,7 @@ void pipeline_keys() {
     );
 }
 
-void check(
+void check_spirv(
     std::span<const std::byte> bytes, Words strides, uint32_t push_size, uint32_t local_size, uint32_t shared_size
 ) {
     const Module module(bytes);
@@ -221,6 +238,43 @@ void check(
     require(std::ranges::all_of(bindings, [](bool present) { return present; }), "Missing storage buffer binding");
     require(shared == shared_size, "Shared memory no longer matches the device tile budget");
 }
+
+void check(
+    const splat_transform::gpu::ShaderCode& code, Words strides, uint32_t push_size, uint32_t local_size,
+    uint32_t shared_size, std::span<const uint32_t> expected_spec_values = {}, bool expect_dxil = true
+) {
+    require(
+        code.workgroup_size == std::array<uint32_t, 3> { local_size, 1, 1 },
+        "ShaderCode workgroup_size metadata mismatch"
+    );
+#ifdef SPLAT_TRANSFORM_BACKEND_VULKAN
+    const auto* spirv = code.find(splat_transform::gpu::ShaderFormat::Spirv);
+    require(spirv != nullptr, "Missing SPIR-V shader payload");
+    check_spirv(spirv->bytes, strides, push_size, local_size, shared_size);
+#endif
+#ifdef SPLAT_TRANSFORM_BACKEND_D3D12
+    const auto* dxil = code.find(splat_transform::gpu::ShaderFormat::Dxil);
+    if (expect_dxil) {
+        require(dxil != nullptr, "Missing DXIL shader payload");
+        check_dxil_container(dxil->bytes);
+        require(dxil->variants.size() == expected_spec_values.size(), "DXIL specialization variant count mismatch");
+        for (size_t i = 0; i < expected_spec_values.size(); ++i) {
+            const auto& variant = dxil->variants[i];
+            require(
+                variant.constants.size() == 1 && variant.constants[0].id == 0 &&
+                    variant.constants[0].value == expected_spec_values[i],
+                "DXIL specialization variant metadata mismatch"
+            );
+            check_dxil_container(variant.bytes);
+        }
+    } else {
+        require(dxil == nullptr, "Shader exceeding D3D12 TGSM limit unexpectedly emitted DXIL");
+    }
+#else
+    (void)expected_spec_values;
+    (void)expect_dxil;
+#endif
+}
 } // namespace
 
 int main() {
@@ -230,22 +284,22 @@ int main() {
     try {
         pipeline_keys();
         for (const auto& shader : cluster_variants) {
-            check(shader.code.bytes, std::array { 16u, 16u, 4u, 4u }, 16, 128, shader.tile * (shader.columns * 16 + 4));
+            const uint32_t shared_bytes = shader.tile * (shader.columns * 16 + 4);
+            check(shader.code, std::array { 16u, 16u, 4u, 4u }, 16, 128, shared_bytes, {}, shared_bytes <= 32768);
         }
-        check(emeans_assign.bytes, std::array { 16u, 16u, 4u, 4u }, 16, 64, 64 * (12 * 16 + 4));
-        check(emeans_bin.bytes, std::array { 4u, 4u, 4u }, 12, 128, 0);
-        check(emeans_offsets.bytes, std::array { 4u }, 4, 128, 8);
-        check(emeans_reduce.bytes, std::array { 4u, 4u, 4u, 4u }, 20, 64, 64 * 49 * 4);
-        check(emeans_update.bytes, std::array { 4u, 4u, 4u, 4u }, 16, 128, 0);
-        check(emeans_split.bytes, std::array { 8u, 4u, 4u }, 12, 128, 0);
-        check(candidate_count.bytes, std::array { 64u, 4u }, 48, 128, 0);
-        check(candidate_scatter.bytes, std::array { 64u, 4u, 4u, 4u }, 48, 128, 0);
-        check(voxelize.bytes, std::array { 64u, 4u, 32u, 4u }, 20, 64, 64 * 64 + 8);
-        for (const auto shader :
-            { std::span<const std::byte>(expand.bytes), std::span<const std::byte>(compact.bytes) }) {
-            check(shader, std::array { 4u, 4u }, 20, 128, 0);
-        }
-        check(dilate.bytes, std::array { 4u, 4u }, 28, 128, 0);
+        check(fill_buffer, std::array { 4u }, 16, 128, 0);
+        check(emeans_assign, std::array { 16u, 16u, 4u, 4u }, 16, 64, 64 * (12 * 16 + 4), std::array { 3u, 6u, 12u, 18u });
+        check(emeans_bin, std::array { 4u, 4u, 4u }, 12, 128, 0);
+        check(emeans_offsets, std::array { 4u }, 4, 128, 8);
+        check(emeans_reduce, std::array { 4u, 4u, 4u, 4u }, 20, 64, 64 * 49 * 4);
+        check(emeans_update, std::array { 4u, 4u, 4u, 4u }, 16, 128, 0);
+        check(emeans_split, std::array { 8u, 4u, 4u }, 12, 128, 0);
+        check(candidate_count, std::array { 64u, 4u }, 48, 128, 0, std::array { 0u, 1u });
+        check(candidate_scatter, std::array { 64u, 4u, 4u, 4u }, 48, 128, 0, std::array { 0u, 1u, 2u, 3u });
+        check(voxelize, std::array { 64u, 4u, 32u, 4u }, 20, 64, 64 * 64 + 8, std::array { 0u, 1u });
+        check(expand, std::array { 4u, 4u }, 20, 128, 0);
+        check(compact, std::array { 4u, 4u }, 20, 128, 0);
+        check(dilate, std::array { 4u, 4u }, 28, 128, 0);
         std::cout << "Pipeline cache identities and embedded shader ABI contracts passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
