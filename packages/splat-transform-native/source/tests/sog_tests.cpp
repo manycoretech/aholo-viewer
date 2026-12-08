@@ -7,6 +7,7 @@
 #include <pipeline/tasks/write.h>
 #include <spatial/clustering.h>
 #include <utility/random.h>
+#include <charconv>
 #include <chrono>
 #include <functional>
 #include <iostream>
@@ -585,15 +586,36 @@ int main(int argc, char** argv) {
         }
     } cleanup { directory };
     try {
-        if (argc >= 2 && std::string_view(argv[1]) == "--gpu") {
-            uint32_t device_index = 0;
-            if (argc == 3) {
-                device_index = static_cast<uint32_t>(std::stoul(argv[2]));
+        bool gpu_tests = false;
+        bool large_tests = false;
+        uint32_t device_index = 0;
+        for (int32_t i = 1; i < argc; ++i) {
+            const std::string_view argument(argv[i]);
+            if (argument == "--gpu") {
+                gpu_tests = true;
+                if (i + 1 < argc && argv[i + 1][0] != '-') {
+                    const std::string_view value(argv[++i]);
+                    const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), device_index);
+                    if (error != std::errc {} || end != value.data() + value.size()) {
+                        throw std::runtime_error("Expected a nonnegative GPU device index after --gpu");
+                    }
+                }
+            } else if (argument == "--large") {
+                large_tests = true;
+            } else {
+                throw std::runtime_error("Usage: splat_transform_sog_tests [--gpu [INDEX]] [--large]");
             }
+        }
+        if (large_tests && !gpu_tests) {
+            throw std::runtime_error("Usage: splat_transform_sog_tests [--gpu [INDEX]] [--large]");
+        }
+        if (gpu_tests) {
             gpu_writers(directory, device_index);
             automatic_palettes(directory);
             weighted_palette_growth();
-            wide_palette_writer();
+            if (large_tests) {
+                wide_palette_writer();
+            }
         } else {
             palette_weights();
             rotation_and_opacity();
