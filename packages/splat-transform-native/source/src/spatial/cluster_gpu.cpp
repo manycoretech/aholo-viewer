@@ -240,7 +240,7 @@ private:
     struct Slot {
         gpu::Buffer points, labels, upload, readback;
         gpu::DescriptorTable table;
-        std::vector<Slice> slices;
+        std::deque<Slice> slices;
     };
     struct PendingSlice {
         Slot* slot = nullptr;
