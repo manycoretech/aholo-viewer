@@ -14,11 +14,11 @@ order: 5
 - Windows: Windows 22H2+, x86_64 or ARM64.
 - Linux: x86_64 or ARM64, Ubuntu 22.04 / glibc >= 2.35; the C++ runtime is linked statically.
 - macOS: macOS 13+, Apple silicon ARM64.
-- GPU acceleration requires a Vulkan 1.2+ loader, a Vulkan 1.2+ compute device, and the `timelineSemaphore` feature. macOS also requires MoltenVK supporting these requirements. Initialization checks and enables the feature. Packages do not include a Vulkan runtime or drivers.
+- On Windows, GPU acceleration supports Direct3D 12 (with the bundled DirectX 12 Agility SDK `D3D12Core.dll`, requiring a driver with Shader Model 6.0 and Enhanced Barriers support, prioritized ahead of Vulkan; older drivers without Enhanced Barriers are skipped and fall back to Vulkan) and Vulkan 1.2+. Linux and macOS use Vulkan 1.2+. Vulkan execution requires a user-installed Vulkan 1.2+ loader, a Vulkan 1.2+ compute device, and the `timelineSemaphore` feature (macOS also requires MoltenVK supporting these requirements). Packages do not include a Vulkan runtime or GPU drivers.
 
-SOG output with SH coefficients uses GPU clustering and reports an error if device initialization fails. SH0 SOG encoding runs on CPU. Other format conversion and LOD processing do not require Vulkan. See [Voxel](#voxel) for backend selection and fallback behavior.
+SOG output with SH coefficients uses GPU clustering and reports an error if device initialization fails. SH0 SOG encoding runs on CPU. Other format conversion and LOD processing do not require a GPU. See [Voxel](#voxel) for backend selection and fallback behavior.
 
-Run `splat-transform list:gpu` to list Vulkan devices. Enumeration does not check compute queues or `timelineSemaphore` support, so a listed device may not meet GPU task requirements. The former Dawn backend could include D3D12 devices, so check saved GPU indices when migrating.
+Run `splat-transform list:gpu` to list available GPU devices. Windows enumerates Direct3D 12 devices ahead of Vulkan devices, and per-backend enumeration failures are isolated so a missing or broken Vulkan loader still exposes D3D12 devices. Vulkan enumeration retains only devices supporting compute queues and `timelineSemaphore`; device initialization and memory checks occur when a GPU task starts. Check saved GPU indices when migrating from Vulkan-only versions or the former Dawn backend.
 
 ## Format Notes
 
@@ -69,7 +69,7 @@ splat-transform pipeline.json
 | `lod:auto`       | `AutoLod`; optional `--ratio` and `--split-normal`.                                    |
 | `lod:auto-chunk` | `AutoChunkLod`; required `--type`, optional `--max-chunk-counts` and `--split-normal`. |
 | `split`          | `Split`; required `--type`, optional `--max-chunk-counts` and `--split-normal`.        |
-| `list:gpu`       | Lists Vulkan device indices and names.                                                 |
+| `list:gpu`       | Lists available GPU device indices, names, graphics APIs, and versions.                |
 
 `--type` / `-t` accepts `ply`, `spz`, `splat`, `sog`, or `esz`. `--split-normal` accepts case-insensitive `None`, `X`, `Y`, or `Z`, or the corresponding numbers `0`, `1`, `2`, or `3`. A reference axis keeps blocks unsplit along that axis; for example, `Y` preserves the vertical extent. Use a pipeline for additional parameters. Inspect individual command help with commands such as `splat-transform lod:flex --help`.
 
@@ -99,17 +99,17 @@ Get-Content -Raw pipeline.json | splat-transform -
 }
 ```
 
-| Field             | Type / default                 | Description                                                                                                                                                |
-| ----------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `version`         | `1` or `2`                     | Required. Use `2` for new configurations.                                                                                                                  |
-| `base`            | `"pipelineDir"` or `"workDir"` | Base for relative paths. Defaults to `pipelineDir` for V2 files and `workDir` for stdin. Other strings produce one warning and fall back to `pipelineDir`. |
-| `gpu`             | `number` / `0`                 | Device index from `list:gpu` or `enumerateAdapters()`, used when GPU work starts.                                                                          |
-| `cpuWorkers`      | positive integer / automatic   | Global CPU pool worker count; capped at hardware concurrency minus one, with a minimum of one.                                                             |
-| `tasks`           | `PipelineTask[]`               | Executed in array order. A failed task stops subsequent execution.                                                                                         |
-| `tasks[].id`      | `string`                       | Task log identifier, required by the TypeScript interface.                                                                                                 |
-| `tasks[].type`    | `string`                       | A case-sensitive task name listed below.                                                                                                                   |
-| `tasks[].config`  | `object`                       | Parameters for that task.                                                                                                                                  |
-| `tasks[].release` | `string[]` / `[]`              | Resource keys removed after the current task succeeds.                                                                                                     |
+| Field             | Type / default                 | Description                                                                                                                                                          |
+| ----------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `version`         | `1` or `2`                     | Required. Use `2` for new configurations.                                                                                                                            |
+| `base`            | `"pipelineDir"` or `"workDir"` | Base for relative paths. Defaults to `pipelineDir` for V2 files and `workDir` for stdin. Other strings produce one warning and fall back to `pipelineDir`.           |
+| `gpu`             | `number` / `0`                 | Device index from `list:gpu` or `enumerateAdapters()`, used when GPU work starts; out-of-range indices warn and fall back to `0` when a compatible GPU is available. |
+| `cpuWorkers`      | positive integer / automatic   | Global CPU pool worker count; capped at hardware concurrency minus one, with a minimum of one.                                                                       |
+| `tasks`           | `PipelineTask[]`               | Executed in array order. A failed task stops subsequent execution.                                                                                                   |
+| `tasks[].id`      | `string`                       | Task log identifier, required by the TypeScript interface.                                                                                                           |
+| `tasks[].type`    | `string`                       | A case-sensitive task name listed below.                                                                                                                             |
+| `tasks[].config`  | `object`                       | Parameters for that task.                                                                                                                                            |
+| `tasks[].release` | `string[]` / `[]`              | Resource keys removed after the current task succeeds.                                                                                                               |
 
 `cpuWorkers` is optional and configured before tasks run. The pool is still created on first use and shared by LOD, clustering updates, file output, CPU voxel jobs, and gzip. Explicit values are capped at `max(1, std::thread::hardware_concurrency() - 1)`, using logical hardware threads; a reported concurrency of 28 allows at most 27 workers. Omitting the field preserves the existing default: half the next power of two of hardware concurrency, clamped to 1–16. The startup log reports the effective count. Zero, negative, fractional, and non-integer values report an error. zstd uses a separate pool initialized with the same worker count.
 
@@ -363,7 +363,7 @@ Writes a voxel directory directly from a splat resource; no subsequent `Write` i
 | `navSeed`           | `{ x, y, z }` / unset                        | Navigation seed in scene coordinates for exterior fill and capsule navigation.                                         |
 | `navCapsule`        | `{ height, radius }` / unset                 | Enables capsule navigation when `height > 0` and `navSeed` is set; `radius` must be nonnegative.                       |
 
-GPU is preferred by default. Each Voxel task initializes or reuses the pipeline's Vulkan device when resolving its backend. If the device does not meet the [environment requirements](#environment-requirements) or initialization fails, it logs a warning and selects CPU for the complete task, including cluster filtering, main generation, and navigation. Explicit `backend: "cpu"` never attempts Vulkan initialization. Once selected, the backend stays fixed: GPU compute errors propagate, and empty results do not trigger CPU retries. Invalid parameters or files and CPU processing failures still report errors. The process-wide pool manages worker counts; the former `cpuWorkerCount` option is no longer used.
+GPU is preferred by default. Each Voxel task initializes or reuses the pipeline's GPU device when resolving its backend. If the device does not meet the [environment requirements](#environment-requirements) or initialization fails, it logs a warning and selects CPU for the complete task, including cluster filtering, main generation, and navigation. Explicit `backend: "cpu"` never attempts GPU initialization. Once selected, the backend stays fixed: GPU compute errors propagate, and empty results do not trigger CPU retries. Invalid parameters or files and CPU processing failures still report errors. The process-wide pool manages worker counts; the former `cpuWorkerCount` option is no longer used.
 
 `filterCluster` object fields:
 
@@ -515,7 +515,7 @@ try {
 }
 ```
 
-`run()` returns `Promise<void>`. `enumerateAdapters({ cwd, signal })` returns `DeviceInfo[]` with `index`, `name`, numeric enum `api`, raw numeric `apiVersion`, `vendorId`, `deviceId`, and `uuid`. Indices start at zero and increase across APIs; the same hardware exposed through different APIs retains separate indices, which belong to the current enumeration order. Only Vulkan is implemented, with `ApiType.Vulkan = 0` matching the native enum. `apiVersion` preserves the device-reported API version encoding for JavaScript to decode according to `api`; `list:gpu` displays the API name and decoded version. The former `backend` string is replaced by `api`, while `apiVersion` remains a raw number. Enumeration itself requires a Vulkan 1.2+ loader; compute capabilities are checked when a GPU task initializes the device.
+`run()` returns `Promise<void>`. `enumerateAdapters({ cwd, signal })` returns `DeviceInfo[]` with `index`, `name`, numeric enum `api`, raw numeric `apiVersion`, `vendorId`, `deviceId`, and `uuid`. Indices start at zero and increase across APIs; the same hardware exposed through different APIs retains separate indices, which belong to the current enumeration order. Supported APIs are `ApiType.Vulkan = 0` and `ApiType.D3D12 = 1` (Windows only), matching the native enum. Windows enumerates D3D12 devices ahead of Vulkan devices, and an enumeration failure in one backend does not prevent the other from reporting devices. `apiVersion` preserves the device-reported API version encoding (`apiVersion` on Vulkan, `D3D_FEATURE_LEVEL` on D3D12) for JavaScript to decode according to `api`; `list:gpu` displays the API name and decoded version. The former `backend` string is replaced by `api`, while `apiVersion` remains a raw number.
 
 `PipelineError` represents a nonzero child exit or termination signal. Process-start failures and `AbortSignal` cancellation can reject with a regular Error / AbortError. SIGINT and SIGTERM are forwarded to the child. Use `resolveExecutable()` to locate the native executable or set `SPLAT_TRANSFORM_EXECUTABLE` to an absolute local build path. If a platform executable is missing, check that npm optional dependencies are enabled.
 

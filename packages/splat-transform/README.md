@@ -2,7 +2,7 @@
 
 Gaussian splat conversion, LOD generation, and voxel collision data for Aholo Viewer.
 
-The processing engine is a standalone C++20 executable. The npm package translates the existing CLI commands into JSON pipelines and starts that executable. Vulkan compute uses Vulkan-Hpp RAII and VMA.
+The processing engine is a standalone C++20 executable. The npm package translates the existing CLI commands into JSON pipelines and starts that executable. GPU compute uses Direct3D 12 (Agility SDK + D3D12MemoryAllocator) on Windows and Vulkan (Vulkan-Hpp RAII + VMA) across Windows, Linux, and macOS.
 
 ## Requirements
 
@@ -10,9 +10,9 @@ The processing engine is a standalone C++20 executable. The npm package translat
 - Windows 22H2 or later: x64 or ARM64.
 - Linux: x64 or ARM64, Ubuntu 22.04 / glibc 2.35 or later. The C++ runtime is linked statically.
 - macOS 13 or later: Apple silicon ARM64.
-- GPU operations require a user-installed Vulkan 1.2+ loader and a compatible device with timeline semaphores. macOS additionally requires a MoltenVK installation supporting Vulkan 1.2 or newer. The packages do not include a Vulkan runtime or GPU drivers.
+- GPU operations on Windows support Direct3D 12 (via the bundled DirectX 12 Agility SDK `D3D12Core.dll`, requiring a driver supporting Shader Model 6.0 and Enhanced Barriers, prioritized ahead of Vulkan) and Vulkan 1.2+; Linux and macOS use Vulkan 1.2+. Vulkan compute requires a user-installed Vulkan 1.2+ loader and a compatible device with timeline semaphores (macOS additionally requires a MoltenVK installation supporting Vulkan 1.2 or newer). Packages do not include a Vulkan runtime or GPU drivers.
 
-CPU operations start without Vulkan. SOG output with SH coefficients requires GPU clustering; SH0 SOG encoding runs on CPU. Voxel tasks accept `backend: "gpu" | "cpu"`, defaulting to `"gpu"`. Backend resolution initializes the selected Vulkan device; if initialization fails, it logs a warning and selects CPU for the complete task, including cluster filtering, voxel generation, and navigation. Explicit CPU processing does not initialize Vulkan. The selected backend stays fixed: later compute errors propagate and empty GPU results are not retried on CPU. CPU jobs reuse the process-wide pool; the former `cpuWorkerCount` option is not used. CPU and GPU results can differ near occupancy thresholds.
+CPU operations start without initializing a GPU backend. SOG output with SH coefficients requires GPU clustering; SH0 SOG encoding runs on CPU. Voxel tasks accept `backend: "gpu" | "cpu"`, defaulting to `"gpu"`. Backend resolution initializes the selected GPU device; if initialization fails, it logs a warning and selects CPU for the complete task, including cluster filtering, voxel generation, and navigation. Explicit CPU processing does not initialize a GPU device. The selected backend stays fixed: later compute errors propagate and empty GPU results are not retried on CPU. CPU jobs reuse the process-wide pool; the former `cpuWorkerCount` option is not used. CPU and GPU results can differ near occupancy thresholds.
 
 Automatic SOG SH palette search uses e-means when its resident workspace fits the available GPU memory budget. Point features, weights, and labels are split into chunks that respect device buffer and workgroup limits. If the workspace cannot fit or be allocated, fixed-size Lloyd clustering caches as many points as fit and streams the rest through reusable slots. Memory scheduling is automatic and preserves the existing pipeline JSON parameters; staging and driver memory are additional. See the native build instructions for budget details.
 
@@ -33,7 +33,7 @@ splat-transform list:gpu
 splat-transform pipeline.json
 ```
 
-GPU indices start at zero and increase across all graphics APIs in enumeration order. Currently only Vulkan is implemented. Run list:gpu again when migrating a saved configuration: indices from the former Dawn backend can include D3D12 adapters and are not interchangeable. Indices are not persistent hardware identifiers.
+GPU indices start at zero and increase across all graphics APIs in enumeration order. Windows enumerates Direct3D 12 adapters before Vulkan adapters; Linux and macOS enumerate Vulkan adapters. Per-backend enumeration failures are isolated, so a missing or broken Vulkan loader on Windows still lists Direct3D 12 devices. Run `list:gpu` again when migrating a saved configuration because Windows now prioritizes D3D12 ahead of Vulkan (and indices from the former Dawn backend are not interchangeable). Indices are not persistent hardware identifiers.
 
 Use ESZ for chunk LOD output. `lod:auto`, `lod:auto-chunk`, and `split` accept `--split-normal None|X|Y|Z` or `0|1|2|3`; a reference axis keeps blocks unsplit along that axis. `lod:flex --score` reads little-endian float32 scores in input-point order. Use individual command help, such as `splat-transform lod:flex --help`, or the [complete task and CLI reference](https://aholojs.dev/en-US/manual/splat-transform/) ([中文](https://aholojs.dev/zh-CN/manual/splat-transform/)).
 
@@ -64,7 +64,7 @@ Set `"version": 2` and `"base": "workDir"` to preserve paths that depend on the 
 
 ### Task execution
 
-Tasks run sequentially. Top-level `gpu` defaults to device index `0`. Task `input` and processing `output` fields are in-memory resource keys; `Write.output` and `Voxel.output` are filesystem destinations. Task-level `release: string[]` removes resource keys after the task succeeds, so release shared resources only after their final consumer. Failures stop subsequent tasks without rolling back completed output.
+Tasks run sequentially. Top-level `gpu` defaults to device index `0` (out-of-range indices log a warning and fall back to `0` when at least one compatible GPU is available). Task `input` and processing `output` fields are in-memory resource keys; `Write.output` and `Voxel.output` are filesystem destinations. Task-level `release: string[]` removes resource keys after the task succeeds, so release shared resources only after their final consumer. Failures stop subsequent tasks without rolling back completed output.
 
 **Writing a LOD or split bundle recursively replaces an existing output directory. Use a dedicated destination.** Single-file output overwrites matching files. Voxel output overwrites matching files without clearing its directory; resolve the current binary from `voxel-meta.json.files`.
 
@@ -100,10 +100,11 @@ import { run, enumerateAdapters, ApiType } from '@manycore/aholo-splat-transform
 
 await run({ version: 2, tasks: [] });
 const adapters = await enumerateAdapters();
+const d3d12 = adapters.filter(adapter => adapter.api === ApiType.D3D12);
 const vulkan = adapters.filter(adapter => adapter.api === ApiType.Vulkan);
 ```
 
-`run` accepts optional `cwd` and `AbortSignal` options. Nonzero child exits reject with `PipelineError`, which exposes `exitCode` and `signal`; process-start failures and cancellation can reject with a regular Error or AbortError. SIGINT and SIGTERM are forwarded to the child process. `enumerateAdapters` accepts the same options and returns `DeviceInfo[]` with global `index`, `name`, numeric `api`, raw numeric `apiVersion`, `vendorId`, `deviceId`, and `uuid`. `ApiType.Vulkan = 0` matches the native enum. `apiVersion` is the device-supported version in that API's encoding; JavaScript callers decode it according to `api`. `list:gpu` displays the API name and decoded version. The former `backend` string is replaced by `api`; `apiVersion` retains its raw numeric encoding. Use `resolveExecutable()` to locate the platform executable, or set `SPLAT_TRANSFORM_EXECUTABLE` to an absolute local CMake build path. If no platform executable is installed, enable npm optional dependencies.
+`run` accepts optional `cwd` and `AbortSignal` options. Nonzero child exits reject with `PipelineError`, which exposes `exitCode` and `signal`; process-start failures and cancellation can reject with a regular Error or AbortError. SIGINT and SIGTERM are forwarded to the child process. `enumerateAdapters` accepts the same options and returns `DeviceInfo[]` with global `index`, `name`, numeric `api`, raw numeric `apiVersion`, `vendorId`, `deviceId`, and `uuid`. `ApiType.Vulkan = 0` and `ApiType.D3D12 = 1` (Windows only) match the native enum. `apiVersion` is the device-supported version in that API's encoding (`apiVersion` on Vulkan, `D3D_FEATURE_LEVEL` on D3D12); JavaScript callers decode it according to `api`. `list:gpu` displays the API name and decoded version. The former `backend` string is replaced by `api`; `apiVersion` retains its raw numeric encoding. Use `resolveExecutable()` to locate the platform executable, or set `SPLAT_TRANSFORM_EXECUTABLE` to an absolute local CMake build path. If no platform executable is installed, enable npm optional dependencies.
 
 Version 2.0 of the npm package removed `injectCustomTask`, `SplatData`, other in-memory processing APIs, and deep module imports. Use the CLI or `run()` to execute V2 pipelines in the native process.
 
@@ -125,4 +126,4 @@ See [native build instructions](../splat-transform-native/source/README.md) for 
 
 ## License
 
-[MIT License](./LICENSE). Third-party notices are included in THIRD_PARTY_LICENSES.txt and in each native platform package.
+[MIT License](./LICENSE). Third-party notices are included in `THIRD_PARTY_LICENSES.txt` and in each native platform package. Windows native packages also bundle the Microsoft DirectX 12 Agility SDK redistributable (`D3D12/D3D12Core.dll`), which is not covered by the MIT License and is governed separately by the Microsoft DirectX Software License Terms in `THIRD_PARTY_LICENSES.txt` (solely for use on Windows).

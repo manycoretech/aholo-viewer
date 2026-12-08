@@ -14,11 +14,11 @@ order: 5
 - Windows：Windows 22H2+，x86_64 或 ARM64。
 - Linux：x86_64 或 ARM64，Ubuntu 22.04 / glibc >= 2.35；C++ 运行库静态链接。
 - macOS：macOS 13+，苹果芯片 ARM64。
-- GPU 加速需要 Vulkan 1.2+ loader、支持 Vulkan 1.2+ 的计算设备，以及 `timelineSemaphore` 特性；macOS 还需要支持上述要求的 MoltenVK。程序会在初始化时检查并启用该特性。安装包不携带 Vulkan 运行时或驱动。
+- GPU 加速在 Windows 上支持 Direct3D 12（安装包自带 DirectX 12 Agility SDK `D3D12Core.dll`，需要支持 Shader Model 6.0 与 Enhanced Barriers 的显卡驱动，优先于 Vulkan；不支持 Enhanced Barriers 的旧驱动会自动跳过并由 Vulkan 兜底）和 Vulkan 1.2+；Linux 和 macOS 使用 Vulkan 1.2+。使用 Vulkan 时需要用户自行安装 Vulkan 1.2+ loader、支持 Vulkan 1.2+ 的计算设备以及 `timelineSemaphore` 特性（macOS 需要支持上述要求的 MoltenVK）；安装包不携带 Vulkan 运行时或 GPU 驱动。
 
-含 SH 系数的 SOG 输出使用 GPU 聚类，设备初始化失败时任务报错；SH0 SOG 编码可在 CPU 上执行。其他格式转换和 LOD 处理无需 Vulkan。Voxel 的后端和回退规则见 [Voxel](#voxel)。
+含 SH 系数的 SOG 输出使用 GPU 聚类，设备初始化失败时任务报错；SH0 SOG 编码可在 CPU 上执行。其他格式转换和 LOD 处理无需 GPU。Voxel 的后端和回退规则见 [Voxel](#voxel)。
 
-运行 `splat-transform list:gpu` 查询 Vulkan 设备。设备枚举不检查计算队列和 `timelineSemaphore` 支持，能列出设备不代表它满足 GPU 任务要求。旧版 Dawn 枚举可能包含 D3D12 设备，迁移时应重新确认 GPU 下标。
+运行 `splat-transform list:gpu` 查询可用 GPU 设备。Windows 枚举时优先列出 Direct3D 12 设备再列出 Vulkan 设备，且各后端枚举错误相互隔离（Vulkan loader 缺失或异常时仍会正常列出 D3D12 设备）。Vulkan 枚举只保留支持计算队列与 `timelineSemaphore` 的设备；实际设备初始化与显存检查在 GPU 任务启动时执行。从仅含 Vulkan 的旧版本或旧版 Dawn 迁移时，应重新确认保存的 GPU 下标。
 
 ## 格式说明
 
@@ -69,7 +69,7 @@ splat-transform pipeline.json
 | `lod:auto`       | `AutoLod`；可选 `--ratio`、`--split-normal`。                                |
 | `lod:auto-chunk` | `AutoChunkLod`；必填 `--type`，可选 `--max-chunk-counts`、`--split-normal`。 |
 | `split`          | `Split`；必填 `--type`，可选 `--max-chunk-counts`、`--split-normal`。        |
-| `list:gpu`       | 列出 Vulkan 设备下标和名称。                                                 |
+| `list:gpu`       | 列出可用 GPU 设备下标、名称、图形 API 及版本。                               |
 
 `--type` / `-t` 接受 `ply`、`spz`、`splat`、`sog`、`esz`。`--split-normal` 接受 `None`、`X`、`Y`、`Z`，不区分大小写，或对应数字 `0`、`1`、`2`、`3`。指定参考轴可使分块沿该轴保持完整，例如 `Y` 用于保留竖直方向。复杂参数使用 pipeline 配置；单个命令的帮助可通过 `splat-transform lod:flex --help` 等方式查看。
 
@@ -99,17 +99,17 @@ Get-Content -Raw pipeline.json | splat-transform -
 }
 ```
 
-| 字段              | 类型 / 默认值                  | 说明                                                                                                                |
-| ----------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| `version`         | `1` 或 `2`                     | 必填。新配置使用 `2`。                                                                                              |
-| `base`            | `"pipelineDir"` 或 `"workDir"` | 相对路径的基准。V2 文件默认 `pipelineDir`，标准输入默认 `workDir`。其他字符串会触发一行警告并回退到 `pipelineDir`。 |
-| `gpu`             | `number` / `0`                 | `list:gpu` 或 `enumerateAdapters()` 返回的设备下标；实际 GPU 工作开始时使用。                                       |
-| `cpuWorkers`      | 正整数 / 自动选择              | 全局 CPU 线程池的工作线程数；超过硬件线程数减一时自动截断，至少为 1。                                               |
-| `tasks`           | `PipelineTask[]`               | 按数组顺序执行；任务失败时终止后续任务。                                                                            |
-| `tasks[].id`      | `string`                       | 任务日志标识，TypeScript 接口要求提供。                                                                             |
-| `tasks[].type`    | `string`                       | 下文列出的任务名称，区分大小写。                                                                                    |
-| `tasks[].config`  | `object`                       | 对应任务的参数。                                                                                                    |
-| `tasks[].release` | `string[]` / `[]`              | 当前任务成功完成后删除这些内存资源键。                                                                              |
+| 字段              | 类型 / 默认值                  | 说明                                                                                                                        |
+| ----------------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `version`         | `1` 或 `2`                     | 必填。新配置使用 `2`。                                                                                                      |
+| `base`            | `"pipelineDir"` 或 `"workDir"` | 相对路径的基准。V2 文件默认 `pipelineDir`，标准输入默认 `workDir`。其他字符串会触发一行警告并回退到 `pipelineDir`。         |
+| `gpu`             | `number` / `0`                 | `list:gpu` 或 `enumerateAdapters()` 返回的设备下标；实际 GPU 工作开始时使用，存在可用设备但下标越界时输出警告并回退到 `0`。 |
+| `cpuWorkers`      | 正整数 / 自动选择              | 全局 CPU 线程池的工作线程数；超过硬件线程数减一时自动截断，至少为 1。                                                       |
+| `tasks`           | `PipelineTask[]`               | 按数组顺序执行；任务失败时终止后续任务。                                                                                    |
+| `tasks[].id`      | `string`                       | 任务日志标识，TypeScript 接口要求提供。                                                                                     |
+| `tasks[].type`    | `string`                       | 下文列出的任务名称，区分大小写。                                                                                            |
+| `tasks[].config`  | `object`                       | 对应任务的参数。                                                                                                            |
+| `tasks[].release` | `string[]` / `[]`              | 当前任务成功完成后删除这些内存资源键。                                                                                      |
 
 `cpuWorkers` 为可选字段，在执行任务前配置，线程池仍在首次使用时创建，供 LOD、聚类更新、文件写出、CPU 体素和 gzip 等任务共享。显式配置的上限为 `max(1, std::thread::hardware_concurrency() - 1)`；例如硬件线程数返回 28 时最多使用 27 个工作线程。省略时保持原有默认行为：硬件线程数向上取 2 的幂后除以 2，再限制到 1–16。启动日志会显示生效的线程数；0、负数、小数及非整数类型会报错。zstd 使用独立线程池，并以相同线程数初始化。
 
@@ -363,7 +363,7 @@ JavaScript / TypeScript 接口使用 `Split`；原生 C++ pipeline 解析层兼�
 | `navSeed`           | `{ x, y, z }` / 不设置                       | 场景坐标中的导航种子点，供外部填充与胶囊体导航使用。                                        |
 | `navCapsule`        | `{ height, radius }` / 不设置                | 胶囊体导航尺寸；`height > 0` 且设置 `navSeed` 时启用，`radius` 非负。                       |
 
-默认优先使用 GPU。每个 Voxel 任务在获取后端时初始化或复用本次 pipeline 的 Vulkan 设备；设备不满足[环境要求](#环境需求)或初始化失败时，记录警告并为整个任务选择 CPU，随后聚类过滤、主生成和导航均使用 CPU。设置 `backend: "cpu"` 时不尝试初始化 Vulkan。后端一旦选定，计算过程中不再切换；GPU 计算错误直接返回，空结果也不会触发 CPU 重算。参数、文件无效及 CPU 处理失败仍会报错。线程数由进程级共享线程池管理，旧 `cpuWorkerCount` 不再生效。
+默认优先使用 GPU。每个 Voxel 任务在获取后端时初始化或复用本次 pipeline 的 GPU 设备；设备不满足[环境要求](#环境需求)或初始化失败时，记录警告并为整个任务选择 CPU，随后聚类过滤、主生成和导航均使用 CPU。设置 `backend: "cpu"` 时不尝试初始化 GPU。后端一旦选定，计算过程中不再切换；GPU 计算错误直接返回，空结果也不会触发 CPU 重算。参数、文件无效及 CPU 处理失败仍会报错。线程数由进程级共享线程池管理，旧 `cpuWorkerCount` 不再生效。
 
 `filterCluster` 对象参数：
 
@@ -515,7 +515,7 @@ try {
 }
 ```
 
-`run()` 返回 `Promise<void>`。`enumerateAdapters({ cwd, signal })` 返回 `DeviceInfo[]`，包含 `index`、`name`、数值枚举 `api`、原始数值 `apiVersion`、`vendorId`、`deviceId` 和 `uuid`。`index` 从 `0` 开始跨 API 连续分配；同一硬件经不同 API 暴露时保留独立下标，下标只对应当前枚举顺序。目前仅实现 Vulkan，`ApiType.Vulkan = 0` 与原生枚举一致。`apiVersion` 保留设备报告的 API 版本编码，由 JS 根据 `api` 解析；`list:gpu` 显示 API 名称和解析后的版本。原 `backend` 字符串字段改为 `api`，`apiVersion` 仍为原始数值。枚举本身需要 Vulkan 1.2+ loader，实际计算能力在 GPU 任务初始化时检查。
+`run()` 返回 `Promise<void>`。`enumerateAdapters({ cwd, signal })` 返回 `DeviceInfo[]`，包含 `index`、`name`、数值枚举 `api`、原始数值 `apiVersion`、`vendorId`、`deviceId` 和 `uuid`。`index` 从 `0` 开始跨 API 连续分配；同一硬件经不同 API 暴露时保留独立下标，下标只对应当前枚举顺序。当前支持 `ApiType.Vulkan = 0` 与 `ApiType.D3D12 = 1`（仅 Windows），与原生枚举一致；Windows 枚举优先返回 D3D12 设备再返回 Vulkan 设备，且单后端枚举失败不会影响另一后端。`apiVersion` 保留设备报告的 API 版本编码（Vulkan 为 `apiVersion`，D3D12 为 `D3D_FEATURE_LEVEL`），由 JS 根据 `api` 解析；`list:gpu` 显示 API 名称和解析后的版本。原 `backend` 字符串字段改为 `api`，`apiVersion` 仍为原始数值。
 
 `PipelineError` 表示子进程以非零状态或信号退出；启动失败和 `AbortSignal` 取消也可能以普通 Error / AbortError 拒绝。SIGINT、SIGTERM 会转发给子进程。可使用 `resolveExecutable()` 查询原生程序路径，或通过 `SPLAT_TRANSFORM_EXECUTABLE` 指定本地可执行文件的绝对路径。安装缺少平台程序时，确认 npm optional dependencies 未被禁用。
 
