@@ -1,6 +1,6 @@
 # Changelog
 
-## DEV
+## 2.8.0
 
 - Replace `std::set` and `std::unordered_map` in `voxel_faces` (`collisionMesh: "faces"`) with six flat face buckets grouped per plane via counting sort (with sort fallback), reusable tight-bbox 2D `uint64_t` bitset greedy meshing (with sparse sorted-vector fallback), per-axis sorted `LinePoint` arrays for T-junction splits, and offline 3D-sorted vertex welding using Eigen integer vectors, cutting `Build collision mesh` time by about 67–68% (3.0–3.2×), end-to-end `collisionMesh: "faces"` time by about 59–61%, and peak host working set by about 664 MiB on a 9.84M-point PLY scene (~19.55M triangles) while keeping voxel octree outputs byte-identical.
 - Fix `voxel_faces` convex ear-clipping when a quad edge contains two or more collinear T-junction vertices (`remaining >= 5`), eliminating unmatched half-edges (from ~940K to 0 on the 9.84M-point scene) to produce watertight collision meshes while preserving surface area and signed volume, and add geometry unit tests covering multi-word bitset spans, sparse fallbacks, and half-edge closure.
