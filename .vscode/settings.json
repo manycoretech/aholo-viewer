@@ -21,7 +21,7 @@
     "oxlint",
     "oxfmt"
   ],
-  "C_Cpp.default.cppStandard": "c++20",
+  "C_Cpp.default.configurationProvider": "ms-vscode.cmake-tools",
   "cmake.autoDetectSourceDirectory": false,
   "cmake.sourceDirectory": "${workspaceFolder}/packages/splat-transform-native/source"
 }
