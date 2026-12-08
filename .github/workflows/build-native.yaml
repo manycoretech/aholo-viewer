@@ -257,7 +257,11 @@ jobs:
       - name: Setup env (macOS)
         if: startsWith(matrix.os, 'macos')
         run: |
-          brew install ninja nasm
+          brew install ninja nasm vulkan-loader molten-vk
+          VK_DRIVER_FILES="$(brew --prefix molten-vk)/etc/vulkan/icd.d/MoltenVK_icd.json"
+          test -s "$(brew --prefix)/lib/libvulkan.dylib"
+          test -s "$VK_DRIVER_FILES"
+          echo "VK_DRIVER_FILES=$VK_DRIVER_FILES" >> "$GITHUB_ENV"
           cmake --version
           clang --version
           ninja --version
@@ -288,7 +292,7 @@ jobs:
             -v "${{ github.workspace }}:/work" \
             -w /work/packages/splat-transform-native/source \
             aholo-native-linux:22.04 \
-            bash -lc 'cmake --workflow --preset ${{ matrix.preset }}'
+            bash -lc 'set -euo pipefail; cmake --preset ${{ matrix.preset }} -DSPLAT_TRANSFORM_TEST_GPU=ON; cmake --build --preset ${{ matrix.preset }}; ctest --preset ${{ matrix.preset }}'
 
       - name: Build splat-transform native (Windows)
         if: startsWith(matrix.os, 'windows')
@@ -319,7 +323,11 @@ jobs:
       - name: Build splat-transform native (macOS)
         if: startsWith(matrix.os, 'macos')
         working-directory: packages/splat-transform-native/source
-        run: cmake --workflow --preset ${{ matrix.preset }}
+        run: |
+          set -euo pipefail
+          cmake --preset ${{ matrix.preset }} -DSPLAT_TRANSFORM_TEST_GPU=ON
+          cmake --build --preset ${{ matrix.preset }}
+          ctest --preset ${{ matrix.preset }}
 
       - name: Print native build failure logs
         if: failure()
@@ -354,15 +362,6 @@ jobs:
 
       - name: Test E2E verifier
         run: node --test packages/splat-transform-native/source/tests/e2e/verify.test.mjs
-
-      - name: Install Vulkan runtime (macOS)
-        if: startsWith(matrix.os, 'macos')
-        run: |
-          brew install vulkan-loader molten-vk
-          VK_DRIVER_FILES="$(brew --prefix molten-vk)/etc/vulkan/icd.d/MoltenVK_icd.json"
-          test -s "$(brew --prefix)/lib/libvulkan.dylib"
-          test -s "$VK_DRIVER_FILES"
-          echo "VK_DRIVER_FILES=$VK_DRIVER_FILES" >> "$GITHUB_ENV"
 
       - name: Cache E2E datasets
         uses: actions/cache@v6
