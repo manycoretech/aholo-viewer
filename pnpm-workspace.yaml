@@ -19,7 +19,7 @@ allowBuilds:
 catalog:
   'typescript': '^6.0.3'
   'tslib': '^2.9.1'
-  'yargs': '^18.2.0'
+  'yargs': '^18.2.1'
 
 overrides:
   '@internal/cli': 'workspace:*'
