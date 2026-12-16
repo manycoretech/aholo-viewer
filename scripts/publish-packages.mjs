@@ -149,7 +149,13 @@ function publishSinglePackage(pkg, catalogs) {
     const hadExistingLicense = existsSync(licenseTargetPath);
 
     const packageJson = JSON.parse(originalPackageJson);
-    const buildScript = packageJson.scripts?.['.build'] ? '.build' : packageJson.scripts?.build ? 'build' : undefined;
+    const hasHiddenBuild = Boolean(packageJson.scripts?.['.build']);
+    const hasBuildScript = hasHiddenBuild || Boolean(packageJson.scripts?.build);
+
+    if (hasHiddenBuild) {
+        // pnpm forbids invoking hidden "." scripts directly outside another pnpm script.
+        packageJson.scripts.build = 'pnpm run .build';
+    }
 
     packageJson.version = pkg.version;
 
@@ -165,8 +171,8 @@ function publishSinglePackage(pkg, catalogs) {
         copyFileSync(ROOT_LICENSE_PATH, licenseTargetPath);
         writeFileSync(packageJsonPath, `${JSON.stringify(packageJson, undefined, 2)}\n`, 'utf8');
 
-        if (buildScript) {
-            execPnpm(['run', buildScript], { cwd });
+        if (hasBuildScript) {
+            execPnpm(['run', 'build'], { cwd });
         }
 
         delete packageJson.scripts;
