@@ -1,5 +1,20 @@
 # ChangeLOG
 
+## 1.17.0
+
+1. Features
+    - expose `SourceTexture.default2D`, `SourceTexture.defaultCube`, `SourceTexture.default3D`, and `SourceTexture.defaultEnvMap`, along with `SourceTexture.dimension`, `SourceTexture.viewDimension`, and `TypeAssert.isSourceTexture()`.
+    - export companion instance types alongside the `SourceTexture`-specialized constructors for `MeshBasicMaterial`, `MeshPhongMaterial`, `SpriteMaterial`, `Sprite`, `PointLight`, `SpotLight`, and `Animation.AnimationPlugin`.
+2. Changes
+    - embed the splat, WebGL sorting, and lazy KTX2 transcoder workers plus the WebGL sorting WASM module as same-origin Blob URLs with ESM code splitting, removing the need for Vite `optimizeDeps.exclude` workarounds. Sites using CSP must allow `blob:` in worker and script policies.
+    - migrate internal renderer, `Animation.Skeleton`, and `GLTFLoader` fallback textures to `SourceTexture`.
+3. Fixes
+    - fix `PointLight`, `SpotLight`, and `GLTFLoader` texture typing to work cleanly with `SourceTexture`.
+    - handle missing `SourceTexture` mip levels safely in `getLevelLayerSource()` and optional glTF texture metadata in `GLTFLoader`.
+4. Breaking Changes
+    - specialize `Sprite`, `PointLight`, `SpotLight`, `IBasicBackgroundConfig.texture`, `IEnvMapBackgroundConfig.texture`, `GLTFLoader.LoaderConfig.textureLoader`, `GLTFLoader.ParseResult`, `GLTFLoader.loadGLTF()`, `Animation.AnimationPlugin.bindSkinned()`, `Animation.AnimationPlugin.unbindSkinned()`, and the corresponding `TypeAssert` guards to `SourceTexture`; `Animation.Skeleton.texture` now returns `SourceTexture`.
+    - trim `TypeAssert` type declarations to expose only guards for types exported by `@manycore/aholo-viewer`, removing type declarations for unexported internal types.
+
 ## 1.16.0
 
 1. Features
