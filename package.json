@@ -2,7 +2,7 @@
   "name": "@manycore/aholo",
   "version": "0.1.0",
   "private": true,
-  "packageManager": "pnpm@12.28.0",
+  "packageManager": "pnpm@12.29.0",
   "type": "module",
   "engines": {
     "node": ">=22.22.2"
@@ -44,8 +44,8 @@
     "@types/node": "^22.20.0",
     "husky": "^9.1.7",
     "lint-staged": "^17.7.0",
-    "oxfmt": "^0.82.0",
-    "oxlint": "^1.97.0",
+    "oxfmt": "^0.83.0",
+    "oxlint": "^1.98.0",
     "semver": "7.8.6",
     "typedoc": "^0.28.20",
     "typescript": "catalog:"
