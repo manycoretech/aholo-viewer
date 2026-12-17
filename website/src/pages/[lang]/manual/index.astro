@@ -26,22 +26,22 @@ const sidebarItems = await manualSidebarItems(lang);
 <DocsLayout
   lang={lang}
   title={t.nav.manual}
-  description={lang === 'zh-CN'
-    ? '从安装、核心概念到性能建议的学习路径。'
-    : 'A learning path from setup and concepts to performance practices.'}
+  description={
+    lang === 'zh-CN'
+      ? '从安装、核心概念到性能建议的学习路径。'
+      : 'A learning path from setup and concepts to performance practices.'
+  }
   sectionLabel={t.nav.manual}
   sectionHref={localizedPath(lang, '/manual/')}
   sidebarItems={sidebarItems}
 >
   <div class="doc-card-list">
-    {
-      pages.map(page => (
-        <a href={localizedPath(lang, `/manual/${page.slug}/`)}>
-          <span>{String(page.order).padStart(2, '0')}</span>
-          <strong>{page.title}</strong>
-          <p>{page.description}</p>
-        </a>
-      ))
-    }
+    {pages.map(page => (
+      <a href={localizedPath(lang, `/manual/${page.slug}/`)}>
+        <span>{String(page.order).padStart(2, '0')}</span>
+        <strong>{page.title}</strong>
+        <p>{page.description}</p>
+      </a>
+    ))}
   </div>
 </DocsLayout>

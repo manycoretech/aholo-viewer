@@ -50,13 +50,11 @@ const codeCopyConfigJson = JSON.stringify(
 <BaseLayout lang={lang} title={title} description={description} pageClass="docs-page">
   <Fragment slot="mobileNav">
     <Sidebar items={sidebarItems} currentPath={Astro.url.pathname} search={sidebarSearch}>
-      {
-        hasGeneratedToc && (
-          <Fragment slot="activeContent">
-            <DocToc headings={tocHeadings ?? []} label={resolvedTocLabel} />
-          </Fragment>
-        )
-      }
+      {hasGeneratedToc && (
+        <Fragment slot="activeContent">
+          <DocToc headings={tocHeadings ?? []} label={resolvedTocLabel} />
+        </Fragment>
+      )}
     </Sidebar>
   </Fragment>
 

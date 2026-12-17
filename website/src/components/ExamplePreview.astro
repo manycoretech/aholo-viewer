@@ -47,15 +47,16 @@ const configJson = JSON.stringify({
   aria-busy="true"
 >
   <canvas data-example-preview-canvas></canvas>
-  <div class="example-preview-status" data-example-preview-status aria-live="polite">{loadingLabel}</div>
+  <div class="example-preview-status" data-example-preview-status aria-live="polite">
+    {loadingLabel}
+  </div>
   <aside
     class="example-config-panel tool-panel-window aholo-tweakpane"
     aria-label={configLabel}
     data-example-config-panel
     data-config-panel-title={configLabel}
     hidden
-  >
-  </aside>
+  ></aside>
   {showInteractionGuide && <InteractionGuide lang={lang} />}
   <script is:inline type="application/json" data-example-preview-config set:html={configJson} />
 </div>

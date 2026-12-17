@@ -100,8 +100,7 @@ const previewErrorLabel = lang === 'zh-CN' ? '示例运行失败' : 'Example fai
       data-example-splitter
       role="separator"
       tabindex="0"
-    >
-    </div>
+    ></div>
 
     <section class="example-stage">
       <ExamplePreview
@@ -115,13 +114,11 @@ const previewErrorLabel = lang === 'zh-CN' ? '示例运行失败' : 'Example fai
         showInteractionGuide={example.showInteractionGuide}
         title={example.title[lang]}
       />
-      {
-        showPlaygroundEdit && (
-          <a class="example-edit-button" href={playgroundHref} aria-label={editLabel} title={editLabel}>
-            <img src="/icons/example-edit-code.svg" alt="" width="24" height="24" aria-hidden="true" />
-          </a>
-        )
-      }
+      {showPlaygroundEdit && (
+        <a class="example-edit-button" href={playgroundHref} aria-label={editLabel} title={editLabel}>
+          <img src="/icons/example-edit-code.svg" alt="" width="24" height="24" aria-hidden="true" />
+        </a>
+      )}
     </section>
   </main>
 

@@ -10,12 +10,10 @@ const { items } = Astro.props;
 ---
 
 <nav class="breadcrumbs" aria-label="Breadcrumb">
-  {
-    items.map((item, index) => (
-      <>
-        <a href={item.href}>{item.label}</a>
-        {index < items.length - 1 && <span>/</span>}
-      </>
-    ))
-  }
+  {items.map((item, index) => (
+    <>
+      <a href={item.href}>{item.label}</a>
+      {index < items.length - 1 && <span>/</span>}
+    </>
+  ))}
 </nav>

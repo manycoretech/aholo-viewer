@@ -42,23 +42,23 @@ const headings = entry.headings;
   tocLabel={lang === 'zh-CN' ? '本页目录' : 'On This Page'}
 >
   <div class="api-page-meta">
-    <span
-      >{
-        entry.namespaceLabel === entry.categoryLabel
-          ? entry.categoryLabel
-          : `${entry.categoryLabel} / ${entry.namespaceLabel}`
-      }</span
-    >
+    <span>
+      {entry.namespaceLabel === entry.categoryLabel
+        ? entry.categoryLabel
+        : `${entry.categoryLabel} / ${entry.namespaceLabel}`}
+    </span>
     <span>{entry.kindLabel}</span>
   </div>
 
   <div class:list={['typedoc-html', `is-${entry.kind}`]} set:html={entry.html} />
 
   <DocPager
-    previous={neighbors.previous && {
-      href: localizedPath(lang, `/api/${neighbors.previous.slug}/`),
-      label: neighbors.previous.title,
-    }}
+    previous={
+      neighbors.previous && {
+        href: localizedPath(lang, `/api/${neighbors.previous.slug}/`),
+        label: neighbors.previous.title,
+      }
+    }
     next={neighbors.next && { href: localizedPath(lang, `/api/${neighbors.next.slug}/`), label: neighbors.next.title }}
   />
 </DocsLayout>

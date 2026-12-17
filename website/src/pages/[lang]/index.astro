@@ -182,15 +182,13 @@ const features = [
             </a>
           </div>
           <div class="home-specs" aria-label={lang === 'zh-CN' ? '核心模块' : 'Core modules'}>
-            {
-              heroCards.map(card => (
-                <article class="home-spec">
-                  <span>{card.eyebrow}</span>
-                  <h2>{card.title}</h2>
-                  <p>{card.description}</p>
-                </article>
-              ))
-            }
+            {heroCards.map(card => (
+              <article class="home-spec">
+                <span>{card.eyebrow}</span>
+                <h2>{card.title}</h2>
+                <p>{card.description}</p>
+              </article>
+            ))}
           </div>
         </div>
       </div>
@@ -199,7 +197,11 @@ const features = [
         type="button"
         data-home-enter
         aria-expanded="false"
-        title={lang === 'zh-CN' ? '背景为实时渲染，点击进入空间漫游' : 'The background renders live. Click to walk through it.'}
+        title={
+          lang === 'zh-CN'
+            ? '背景为实时渲染，点击进入空间漫游'
+            : 'The background renders live. Click to walk through it.'
+        }
       >
         <span class="home-space-entry-dot" aria-hidden="true"></span>
         <span class="home-space-entry-label">{lang === 'zh-CN' ? '进入空间' : 'Enter space'}</span>
@@ -218,65 +220,63 @@ const features = [
     </section>
 
     <section class="home-features" aria-label={lang === 'zh-CN' ? '特殊功能' : 'Special features'}>
-      {
-        features.map(feature => (
-          <article class="home-feature">
-            {'interactionComingSoon' in feature && feature.interactionComingSoon ? (
-              <div
-                class="home-feature-media is-disabled"
-                role="img"
-                aria-label={lang === 'zh-CN' ? `${feature.title} 即将上线` : `${feature.title} coming soon`}
-                aria-disabled="true"
-              >
-                <img
-                  class="home-feature-motion"
-                  src={feature.mediaSrc}
-                  crossorigin="anonymous"
-                  alt=""
-                  loading="lazy"
-                  decoding="async"
-                />
-                <span class="home-feature-enter" aria-hidden="true">
-                  {lang === 'zh-CN' ? '即将上线' : 'Coming Soon'}
-                </span>
-              </div>
-            ) : (
-              <a
-                class="home-feature-media"
-                href={feature.interactionHref}
-                aria-label={
-                  lang === 'zh-CN' ? `进入${feature.title}交互示例` : `Enter the ${feature.title} interactive example`
-                }
-              >
-                <img
-                  class="home-feature-motion"
-                  src={feature.mediaSrc}
-                  crossorigin="anonymous"
-                  alt=""
-                  loading="lazy"
-                  decoding="async"
-                />
-                <span class="home-feature-enter" aria-hidden="true">
-                  {lang === 'zh-CN' ? '查看示例' : 'View Example'}
-                </span>
-              </a>
-            )}
-            <div class="home-feature-copy">
-              <h2>{feature.title}</h2>
-              <strong>{feature.subtitle}</strong>
-              <p>{feature.body}</p>
-              <ul>
-                {feature.points.map(point => (
-                  <li>{point}</li>
-                ))}
-              </ul>
-              <a class="button primary compact" href={feature.primaryHref}>
-                {lang === 'zh-CN' ? '查看文档' : 'View Docs'}
-              </a>
+      {features.map(feature => (
+        <article class="home-feature">
+          {'interactionComingSoon' in feature && feature.interactionComingSoon ? (
+            <div
+              class="home-feature-media is-disabled"
+              role="img"
+              aria-label={lang === 'zh-CN' ? `${feature.title} 即将上线` : `${feature.title} coming soon`}
+              aria-disabled="true"
+            >
+              <img
+                class="home-feature-motion"
+                src={feature.mediaSrc}
+                crossorigin="anonymous"
+                alt=""
+                loading="lazy"
+                decoding="async"
+              />
+              <span class="home-feature-enter" aria-hidden="true">
+                {lang === 'zh-CN' ? '即将上线' : 'Coming Soon'}
+              </span>
             </div>
-          </article>
-        ))
-      }
+          ) : (
+            <a
+              class="home-feature-media"
+              href={feature.interactionHref}
+              aria-label={
+                lang === 'zh-CN' ? `进入${feature.title}交互示例` : `Enter the ${feature.title} interactive example`
+              }
+            >
+              <img
+                class="home-feature-motion"
+                src={feature.mediaSrc}
+                crossorigin="anonymous"
+                alt=""
+                loading="lazy"
+                decoding="async"
+              />
+              <span class="home-feature-enter" aria-hidden="true">
+                {lang === 'zh-CN' ? '查看示例' : 'View Example'}
+              </span>
+            </a>
+          )}
+          <div class="home-feature-copy">
+            <h2>{feature.title}</h2>
+            <strong>{feature.subtitle}</strong>
+            <p>{feature.body}</p>
+            <ul>
+              {feature.points.map(point => (
+                <li>{point}</li>
+              ))}
+            </ul>
+            <a class="button primary compact" href={feature.primaryHref}>
+              {lang === 'zh-CN' ? '查看文档' : 'View Docs'}
+            </a>
+          </div>
+        </article>
+      ))}
     </section>
   </main>
 </BaseLayout>

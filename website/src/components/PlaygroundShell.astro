@@ -99,7 +99,9 @@ const configJson = JSON.stringify({
 <main class="playground-shell" data-playground>
   <div class="playground-workspace workspace-grid" data-workspace style="--editor-width: 48%">
     <section class="editor-panel workspace-primary-pane" aria-label={t.playground.editor} data-editor-host>
-      <div class="editor-loading" data-editor-loading>{editorLoadingLabel}</div>
+      <div class="editor-loading" data-editor-loading>
+        {editorLoadingLabel}
+      </div>
       <div class="playground-editor-dock" aria-label={playgroundActionsLabel}>
         <div class="playground-preset-menu" data-preset-menu>
           <button
@@ -142,8 +144,7 @@ const configJson = JSON.stringify({
       aria-expanded="true"
       aria-orientation="vertical"
       tabindex="0"
-    >
-    </div>
+    ></div>
 
     <section class="preview-panel" aria-label={t.playground.preview}>
       <canvas data-render-canvas></canvas>
@@ -153,8 +154,7 @@ const configJson = JSON.stringify({
         data-loading-label={lang === 'zh-CN' ? '正在加载预览' : 'Loading preview'}
         aria-live="polite"
         hidden
-      >
-      </div>
+      ></div>
       <aside
         class="inspector-window tool-panel-window aholo-tweakpane"
         aria-label={t.playground.inspector}
@@ -167,16 +167,14 @@ const configJson = JSON.stringify({
         data-draw-calls-label={t.playground.drawCalls}
         data-objects-label={t.playground.objects}
         data-error-label={t.playground.error}
-      >
-      </aside>
+      ></aside>
       <aside
         class="config-panel-window tool-panel-window aholo-tweakpane"
         aria-label={configLabel}
         data-config-panel
         data-config-panel-title={configLabel}
         hidden
-      >
-      </aside>
+      ></aside>
       <InteractionGuide lang={lang} />
     </section>
   </div>

@@ -19,7 +19,7 @@ const configJson = JSON.stringify({ labels }).replace(/</g, '\\u003c');
   data-controls-open="false"
 >
   <section class="viewer-stage" data-viewer-stage aria-label={labels.workspace}>
-    {(['A', 'B', 'C', 'D'] as const).map((id) => (
+    {(['A', 'B', 'C', 'D'] as const).map(id => (
       <section
         class="viewer-view"
         data-view={id}
@@ -74,7 +74,7 @@ const configJson = JSON.stringify({ labels }).replace(/</g, '\\u003c');
         </footer>
       </section>
     ))}
-    {(['column', 'row'] as const).map((axis) => (
+    {(['column', 'row'] as const).map(axis => (
       <div
         class="viewer-splitter"
         data-splitter={axis}
@@ -217,7 +217,9 @@ const configJson = JSON.stringify({ labels }).replace(/</g, '\\u003c');
         </div>
         <form class="viewer-url-form viewer-url-inline" data-global-url-form>
           <div class="viewer-url-input-wrap">
-            <label class="viewer-url-prefix" for="viewer-global-url-input">{labels.urlLabel}</label>
+            <label class="viewer-url-prefix" for="viewer-global-url-input">
+              {labels.urlLabel}
+            </label>
             <input
               id="viewer-global-url-input"
               type="url"
@@ -374,11 +376,13 @@ const configJson = JSON.stringify({ labels }).replace(/</g, '\\u003c');
     <div class="viewer-inspector-header">
       <div class="viewer-inspector-toolbar">
         <div class="viewer-inspector-identity">
-          <span class="viewer-view-badge" data-active-view-id>A</span>
+          <span class="viewer-view-badge" data-active-view-id>
+            A
+          </span>
           <h2 data-inspector-view-title>{labels.view} A</h2>
         </div>
         <div class="viewer-inspector-views" role="group" aria-label={labels.activeView}>
-          {(['A', 'B', 'C', 'D'] as const).map((id) => (
+          {(['A', 'B', 'C', 'D'] as const).map(id => (
             <button
               type="button"
               class="viewer-inspector-view-pill"
@@ -436,7 +440,9 @@ const configJson = JSON.stringify({ labels }).replace(/</g, '\\u003c');
             <path d="M8 2 13.5 5v6L8 14 2.5 11V5L8 2Zm0 6 5.5-3M8 8v6M8 8 2.5 5" />
           </svg>
           <span>{labels.sceneResources}</span>
-          <span class="viewer-tab-badge" data-asset-count data-empty="true">0</span>
+          <span class="viewer-tab-badge" data-asset-count data-empty="true">
+            0
+          </span>
         </button>
       </div>
     </div>
@@ -452,12 +458,7 @@ const configJson = JSON.stringify({ labels }).replace(/</g, '\\u003c');
       >
         <div class="aholo-tweakpane viewer-render-config" data-config-panel></div>
         <div class="viewer-render-footer">
-          <button
-            type="button"
-            class="viewer-reset-action"
-            data-settings-reset
-            title={labels.resetSettings}
-          >
+          <button type="button" class="viewer-reset-action" data-settings-reset title={labels.resetSettings}>
             <svg viewBox="0 0 20 20" aria-hidden="true">
               <path d="M3 9a7 7 0 1 1 1.8 5.7M3 3v6h6" />
             </svg>
@@ -499,14 +500,10 @@ const configJson = JSON.stringify({ labels }).replace(/</g, '\\u003c');
             </div>
             <form class="viewer-url-form viewer-url-inline" data-url-form>
               <div class="viewer-url-input-wrap">
-                <label class="viewer-url-prefix" for="viewer-url-input">{labels.urlLabel}</label>
-                <input
-                  id="viewer-url-input"
-                  type="url"
-                  spellcheck="false"
-                  placeholder="https://…"
-                  data-url-input
-                />
+                <label class="viewer-url-prefix" for="viewer-url-input">
+                  {labels.urlLabel}
+                </label>
+                <input id="viewer-url-input" type="url" spellcheck="false" placeholder="https://…" data-url-input />
                 <button
                   type="submit"
                   class="viewer-url-submit"

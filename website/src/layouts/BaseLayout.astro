@@ -116,15 +116,13 @@ const workspaceFullscreenScript = `(() => {
     <slot name="head" />
   </head>
   <body class={pageClass}>
-    {
-      hasMobileNav ? (
-        <Header lang={lang} currentPath={Astro.url.pathname}>
-          <slot name="mobileNav" />
-        </Header>
-      ) : (
-        <Header lang={lang} currentPath={Astro.url.pathname} />
-      )
-    }
+    {hasMobileNav ? (
+      <Header lang={lang} currentPath={Astro.url.pathname}>
+        <slot name="mobileNav" />
+      </Header>
+    ) : (
+      <Header lang={lang} currentPath={Astro.url.pathname} />
+    )}
     <slot />
   </body>
 </html>

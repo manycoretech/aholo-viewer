@@ -24,77 +24,73 @@ const getSearchText = (item: { label: string; description?: string; searchText?:
 ---
 
 <aside class="docs-sidebar" aria-label="Document navigation" data-docs-sidebar>
-  {
-    search && (
-      <div class="docs-sidebar-search" data-docs-sidebar-search>
-        <div class="docs-sidebar-search-control">
-          <span class="docs-sidebar-search-icon" aria-hidden="true" />
-          <input
-            type="search"
-            aria-label={search.label}
-            autocomplete="off"
-            spellcheck="false"
-            data-docs-sidebar-search-input
-          />
-        </div>
-        <p class="docs-sidebar-empty" hidden data-docs-sidebar-empty>
-          {search.empty}
-        </p>
+  {search && (
+    <div class="docs-sidebar-search" data-docs-sidebar-search>
+      <div class="docs-sidebar-search-control">
+        <span class="docs-sidebar-search-icon" aria-hidden="true" />
+        <input
+          type="search"
+          aria-label={search.label}
+          autocomplete="off"
+          spellcheck="false"
+          data-docs-sidebar-search-input
+        />
       </div>
-    )
-  }
+      <p class="docs-sidebar-empty" hidden data-docs-sidebar-empty>
+        {search.empty}
+      </p>
+    </div>
+  )}
   <nav data-docs-sidebar-nav>
-    {
-      items.map((item, index) =>
-        item.items?.length ? (
-          <details class="docs-sidebar-group" open={index === 0} data-docs-sidebar-group>
-            <summary>
-              <span>{item.label}</span>
-            </summary>
-            <div>
-              {item.items.map(child => {
-                const active = currentPath === child.href;
-                return (
-                  <>
-                    <a
-                      class={active ? 'is-active' : ''}
-                      href={child.href}
-                      data-docs-sidebar-item
-                      data-docs-sidebar-search-text={getSearchText(child)}
-                    >
-                      <span>{child.label}</span>
-                      {child.description && <small>{child.description}</small>}
-                    </a>
-                    {active && hasActiveContent && (
-                      <div class="docs-sidebar-active-content">
-                        <slot name="activeContent" />
-                      </div>
-                    )}
-                  </>
-                );
-              })}
+    {items.map((item, index) =>
+      item.items?.length ? (
+        <details class="docs-sidebar-group" open={index === 0} data-docs-sidebar-group>
+          <summary>
+            <span>{item.label}</span>
+          </summary>
+          <div>
+            {item.items.map(child => {
+              const active = currentPath === child.href;
+              return (
+                <>
+                  <a
+                    class={active ? 'is-active' : ''}
+                    href={child.href}
+                    data-docs-sidebar-item
+                    data-docs-sidebar-search-text={getSearchText(child)}
+                  >
+                    <span>{child.label}</span>
+                    {child.description && <small>{child.description}</small>}
+                  </a>
+                  {active && hasActiveContent && (
+                    <div class="docs-sidebar-active-content">
+                      <slot name="activeContent" />
+                    </div>
+                  )}
+                </>
+              );
+            })}
+          </div>
+        </details>
+      ) : (
+        <>
+          <a
+            class={currentPath === item.href ? 'is-active' : ''}
+            href={item.href}
+            data-docs-sidebar-item
+            data-docs-sidebar-search-text={getSearchText(item)}
+          >
+            <span>{item.label}</span>
+            {item.description && <small>{item.description}</small>}
+          </a>
+          {currentPath === item.href && hasActiveContent && (
+            <div class="docs-sidebar-active-content">
+              <slot name="activeContent" />
             </div>
-          </details>
-        ) : (
-          <>
-            <a
-              class={currentPath === item.href ? 'is-active' : ''}
-              href={item.href}
-              data-docs-sidebar-item
-              data-docs-sidebar-search-text={getSearchText(item)}
-            >
-              <span>{item.label}</span>
-              {item.description && <small>{item.description}</small>}
-            </a>
-            {currentPath === item.href && hasActiveContent && (
-              <div class="docs-sidebar-active-content">
-                <slot name="activeContent" />
-              </div>
-            )}
-          </>
-        ),
-      )
-    }
+          )}
+        </>
+      ),
+    )}
   </nav>
 </aside>
 

@@ -40,6 +40,7 @@ export default defineConfig({
                 varsIgnorePattern: '^_',
             },
         ],
+        'no-unused-private-class-members': 'off',
         'unicorn/no-new-array': 'off',
         'no-extra-boolean-cast': 'off',
         'typescript/no-this-alias': 'off',

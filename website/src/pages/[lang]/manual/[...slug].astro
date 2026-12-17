@@ -55,13 +55,17 @@ const headings = page.headings;
   <div class="markdown-body" set:html={page.html} />
 
   <DocPager
-    previous={neighbors.previous && {
-      href: localizedPath(lang, `/manual/${neighbors.previous.slug}/`),
-      label: neighbors.previous.title,
-    }}
-    next={neighbors.next && {
-      href: localizedPath(lang, `/manual/${neighbors.next.slug}/`),
-      label: neighbors.next.title,
-    }}
+    previous={
+      neighbors.previous && {
+        href: localizedPath(lang, `/manual/${neighbors.previous.slug}/`),
+        label: neighbors.previous.title,
+      }
+    }
+    next={
+      neighbors.next && {
+        href: localizedPath(lang, `/manual/${neighbors.next.slug}/`),
+        label: neighbors.next.title,
+      }
+    }
   />
 </DocsLayout>
