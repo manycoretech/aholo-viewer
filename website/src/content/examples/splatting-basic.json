@@ -2,7 +2,7 @@
   "order": 0,
   "tags": ["3dgs", "splatting"],
   "accent": "#5eead4",
-  "coverImageUrl": "https://holo-cos.aholo3d.cn/aholo-opensource/page/example-cover/splatting-basic.9c5fc85d.png",
+  "coverImageUrl": "https://holo-cos.aholo3d.cn/aholo-opensource/page/example-cover/splatting-basic.c6dd0db1.png",
   "renderer": {
     "antialiasing": false,
     "pixelRatio": 1

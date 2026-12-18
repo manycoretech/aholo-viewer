@@ -1,3 +1,10 @@
+/**
+ * @file Dynamic multi-PointLight shading over a textured floor and 3,000 Phong toruses.
+ *
+ * Demonstrates multiple colored `PointLight` sources with distance attenuation,
+ * procedural indexed surface geometries (plane, sphere, torus), and specular highlights
+ * in an OpenGL `+Y` up, meter-scale coordinate system.
+ */
 import {
     BufferAttribute,
     BufferGeometry,
@@ -16,67 +23,93 @@ const FLOOR_TEXTURE_URL = 'https://holo-cos.aholo3d.cn/aholo-opensource/page/tex
 
 export default async function runner({ renderer, control, loading, signal }: RenderRuntime) {
     const { scene, viewer } = renderer;
+
+    // 1. Set meter-scale frustum bounds before framing the scene.
     const camera = viewer.getCamera() as PerspectiveCamera;
-    camera.near = 100;
-    camera.far = 1_000_000;
+    camera.up.set(0, 1, 0);
+    camera.near = 0.1;
+    camera.far = 1000;
     camera.updateProjectionMatrix();
 
+    // 2. Load the floor texture and clean it up immediately if the session was aborted.
     loading.show('Loading floor texture');
     const floorTexture = await downloadTexture(FLOOR_TEXTURE_URL);
-    throwIfAborted(signal);
+    if (signal.aborted) {
+        floorTexture.destroy();
+        throwIfAborted(signal);
+    }
 
+    // Low-angle fill light keeps distant toruses readable without causing top-down floor glare.
     const directionalLight = new DirectionalLight(0xffffff, 0.2);
+    directionalLight.position.set(0, 0.15, 1);
+
+    // 3. Create the glossy XZ ground plane at y = -2m.
     const floorGeometry = createPlaneGeometry(FLOOR_SIZE);
     const floorMaterial = new MeshPhongMaterial({
         specular: 0xffffff,
         shininess: 500,
         texture: floorTexture,
     });
-
     const floor = new Mesh(floorGeometry, floorMaterial);
-    floor.position.set(0, 0, -2000);
+    floor.position.set(0, -2, 0);
 
-    const bulbGeometry = createSphereGeometry(300);
+    // 4. Create six colored point lights (30m cutoff radius) with emissive indicator bulbs.
+    const bulbGeometry = createSphereGeometry(0.3);
     const bulbMaterials = LIGHT_COLORS.map(color => new MeshBasicMaterial({ color }));
     const pointLights = LIGHT_COLORS.map((color, i) => {
-        const light = new PointLight(color, 2.5, 30000, 1);
+        const light = new PointLight(color, 2.5, 30, 1);
         light.add(new Mesh(bulbGeometry, bulbMaterials[i]!));
         return light;
     });
 
-    const geometry = createTorusGeometry(500, 150);
+    // 5. Scatter 3,000 shared-geometry specular toruses across a 200m x 200m field above the floor.
+    const geometry = createTorusGeometry(0.5, 0.15);
     const material = new MeshPhongMaterial({ specular: 0xffffff, shininess: 100 });
     const meshList = Array.from({ length: OBJECT_COUNT }, () => {
         const mesh = new Mesh(geometry, material);
-        mesh.position.set(randSigned(100000), randSigned(100000), rand(2000, 20000));
+        mesh.position.set(randSigned(100), rand(2, 20), randSigned(100));
         mesh.rotation.set(rand(0, Math.PI), rand(0, Math.PI), 0);
         return mesh;
     });
 
+    // Orbit lights symmetrically in the XZ plane at y = 0m so color pools stay centered.
+    const updateLights = (elapsedSec: number) => {
+        pointLights.forEach((light, i) => {
+            const baseAngle = (i / pointLights.length) * TAU;
+            const angle = baseAngle + elapsedSec * 0.12;
+            const radius = 20 + Math.sin(elapsedSec * 0.45 + baseAngle) * 16;
+            light.position.set(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
+        });
+    };
+    updateLights(0);
+
     const sceneObjects = [directionalLight, floor, ...pointLights, ...meshList];
     scene.add(sceneObjects);
 
-    camera.up.set(0, 0, 1);
-    camera.position.set(0, 0, 100000);
-    camera.lookAt(new Vector3(20000, 20000, 0));
+    // 6. Frame the scene from an elevated oblique view and enable orbit navigation.
+    camera.position.set(0, 88, 26);
+    camera.lookAt(new Vector3(0, 0, 0));
     camera.updateMatrixWorld(true);
-    control.setOptions({ enabled: false });
+    control.setOptions({
+        enabled: true,
+        useOrbit: true,
+        orbitCenter: { x: 0, y: 0, z: 0 },
+        moveSpeed: 20,
+        panSpeed: 0.12,
+        wheelSpeed: 0.08,
+    });
 
     loading.hide();
 
-    /** Same driver as other previews: frame callback returns whether to render; adapter calls `viewer.render()` once. */
-    renderer.frame(({ time }) => {
-        const elapsedSec = time * 0.001;
-        pointLights.forEach((light, i) => {
-            const phase = (i / pointLights.length) * Math.PI;
-            const radius = Math.sin(elapsedSec * 0.2 + phase) * 80000;
-            light.position.set(Math.cos(phase) * radius, Math.sin(phase) * radius, 0);
-        });
+    renderer.frame(({ time, delta }) => {
+        control.update(delta);
+        updateLights(time * 0.001);
         return true;
     });
 
     renderer.render();
 
+    // 7. Dispose scene graph nodes, child indicator bulbs, and all shared GPU resources.
     return () => {
         scene.removeObjects(sceneObjects);
         pointLights.flatMap(light => light.removeAllChildren()).forEach(child => child.destroy());
@@ -105,7 +138,7 @@ function throwIfAborted(signal: AbortSignal) {
 }
 
 const TAU = Math.PI * 2;
-const FLOOR_SIZE = 200000;
+const FLOOR_SIZE = 200; // 200m x 200m floor
 const OBJECT_COUNT = 3000;
 const LIGHT_COLORS = [0xff0040, 0x0040ff, 0x80ff80, 0xffaa00, 0x00ffaa, 0xff1100];
 
@@ -115,6 +148,7 @@ function rand(min: number, max: number) {
 
 const randSigned = (limit: number) => rand(-limit, limit);
 
+/** Build an indexed parametric surface grid with CCW outward winding. */
 function createSurfaceGeometry(
     widthSegments: number,
     heightSegments: number,
@@ -154,10 +188,12 @@ function createSurfaceGeometry(
     return geometry;
 }
 
+/** Horizontal XZ plane facing +Y. */
 function createPlaneGeometry(size: number) {
-    return createSurfaceGeometry(1, 1, (u, v) => [(u - 0.5) * size, (0.5 - v) * size, 0, 0, 0, 1]);
+    return createSurfaceGeometry(1, 1, (u, v) => [(u - 0.5) * size, 0, (v - 0.5) * size, 0, 1, 0]);
 }
 
+/** UV sphere centered at the origin with outward unit normals. */
 function createSphereGeometry(radius: number, segments = 18) {
     return createSurfaceGeometry(segments, segments, (u, v) => {
         const phi = u * TAU;
@@ -170,23 +206,24 @@ function createSphereGeometry(radius: number, segments = 18) {
     });
 }
 
+/** Torus lying in the XZ plane with +Y as its symmetry axis. */
 function createTorusGeometry(radius: number, tube: number, segments = 18) {
     return createSurfaceGeometry(segments, segments, (u, v) => {
         const phi = u * TAU;
-        const theta = -v * TAU;
+        const theta = v * TAU;
         const cosPhi = Math.cos(phi);
         const sinPhi = Math.sin(phi);
         const cosTheta = Math.cos(theta);
         const sinTheta = Math.sin(theta);
         const nx = cosTheta * cosPhi;
-        const ny = cosTheta * sinPhi;
+        const nz = cosTheta * sinPhi;
         return [
             (radius + tube * cosTheta) * cosPhi,
-            (radius + tube * cosTheta) * sinPhi,
             tube * sinTheta,
+            (radius + tube * cosTheta) * sinPhi,
             nx,
-            ny,
             sinTheta,
+            nz,
         ];
     });
 }

@@ -2,7 +2,7 @@
   "order": 8,
   "tags": ["3dgs", "vr", "webxr", "egs-xr"],
   "accent": "#38bdf8",
-  "coverImageUrl": "https://holo-cos.aholo3d.cn/aholo-opensource/page/example-cover/walk-demo.2a5373b0.png",
+  "coverImageUrl": "https://holo-cos.aholo3d.cn/aholo-opensource/page/example-cover/webxr-vr.9864d438.png",
   "renderer": {
     "pixelRatio": 1
   },
