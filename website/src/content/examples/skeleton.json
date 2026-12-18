@@ -1,8 +1,8 @@
 {
   "order": 16,
-  "tags": ["3d", "animation", "skeleton", "gltf"],
+  "tags": ["animation", "skeleton", "gltf"],
   "accent": "#a78bfa",
-  "coverImageUrl": "https://holo-cos.aholo3d.cn/aholo-opensource/page/example-cover/3d-skeleton.435b1bdd.png",
+  "coverImageUrl": "https://holo-cos.aholo3d.cn/aholo-opensource/page/example-cover/skeleton.435b1bdd.png",
   "renderer": {
     "antialiasing": true,
     "pixelRatio": 1

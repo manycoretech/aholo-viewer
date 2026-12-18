@@ -133,7 +133,7 @@ export default async function runner({ renderer, control, loading, signal }: Ren
 
 function throwIfAborted(signal: AbortSignal) {
     if (signal.aborted) {
-        throw new DOMException('The 3D point light sample load was aborted.', 'AbortError');
+        throw new DOMException('The point light sample load was aborted.', 'AbortError');
     }
 }
 

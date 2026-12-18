@@ -1,8 +1,8 @@
 {
   "order": 15,
-  "tags": ["3d", "gltf", "loader", "model"],
+  "tags": ["gltf", "loader", "model"],
   "accent": "#60a5fa",
-  "coverImageUrl": "https://holo-cos.aholo3d.cn/aholo-opensource/page/example-cover/3d-gltf-loader.1dfed1ef.png",
+  "coverImageUrl": "https://holo-cos.aholo3d.cn/aholo-opensource/page/example-cover/gltf-loader.1dfed1ef.png",
   "renderer": {
     "antialiasing": true,
     "pixelRatio": 1

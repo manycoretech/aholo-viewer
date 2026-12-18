@@ -16,7 +16,7 @@ Own example content.
 
 ## References
 
-- Use `splatting-basic`, `splatting-lod-stream`, `3d-buffer-geometry`, `3d-point-light`, and `home-interaction` as normal references.
+- Use `splatting-basic`, `splatting-lod-stream`, `buffer-geometry`, `point-light`, and `home-interaction` as normal references.
 - Read `website/src/content.config.ts` for examples metadata schema.
 - Read `website/src/client/render-runtime.d.ts` for runner runtime.
 - Read `website/src/utils/examples.ts` when changing surfaces, ordering, presets, or default examples.

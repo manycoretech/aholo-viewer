@@ -49,7 +49,7 @@ export default async function runner({ renderer, control, loading, signal }: Ren
     if (signal.aborted) {
         textures.forEach(texture => texture.destroy());
         ambientLight.destroy();
-        throw new DOMException('The 3D buffer geometry sample load was aborted.', 'AbortError');
+        throw new DOMException('The buffer geometry sample load was aborted.', 'AbortError');
     }
 
     // 3. Create one randomized double-sided triangle cloud per texture.
