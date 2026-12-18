@@ -1,5 +1,10 @@
 # ChangeLOG
 
+## 1.17.2
+
+1. Fixes
+    - fix `Matrix4.lookAt()` flipping the right and up axes by 180° when `eye - target` is collinear with and points in the same direction as `up`.
+
 ## 1.17.1
 
 1. Fixes
