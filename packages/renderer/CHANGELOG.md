@@ -1,5 +1,22 @@
 # ChangeLOG
 
+## 1.17.1
+
+1. Fixes
+    - fix sky, prebaked sky map, equirectangular environment map, gradient background, and ground grid orientation under arbitrary `Background.up` directions, and normalize `Background.up` with a `+Z` fallback for zero-length vectors.
+    - fix ground grid attenuation under `OrthographicCamera`, apply ground grid offsets, scale procedural ground noise and fade for meter-scale scenes, and release previous ground geometry when `Background.ground.gridSize` changes.
+    - fix horizontal azimuth mirroring in equirectangular environment map IBL sampling.
+    - fix `SpotLight.shadow` automatic near/far plane calculation (`isAutoComputeNearFar`) for arbitrary up directions and meter-scale scenes instead of assuming a `z = 0` plane and millimeter-scale bounds.
+    - fix `Object3D.up` shadowing `SpotLight.up` so updates to `SpotLight.up` (including `.copy()`) trigger property synchronization.
+    - fix `Matrix4.lookAt()` degeneration when `up` is a zero vector or collinear with the view direction (including non-unit `up` vectors).
+    - fix `PerspectiveCamera.isTwoPointPerspectiveViewEnabled` to follow `PerspectiveCamera.up` dynamically instead of hardcoding `+Z`, and update camera matrices when `PerspectiveCamera.up` changes.
+2. Changes
+    - complete `type` and `className()` definitions across `Object3D` subclasses.
+    - add `Frustum.getCameraDistanceRangeFromBoxes()` and avoid per-call allocations in `Frustum.setFromMatrix()`.
+    - support arbitrary up directions for planar shadows via `viewer.config.effects.planarShadow.up` (defaulting to `+Z` for compatibility) and expose configurable SSAO scaling via `viewer.config.effects.ao.unitScale` (defaulting to `0.001` for compatibility).
+    - isolate temporal shadow jitter state per pipeline instance instead of sharing static state across viewers.
+    - separate proxied and non-proxied drawable list caches, and skip redundant JavaScript-side drawable list extraction when the native pipeline content API is enabled.
+
 ## 1.17.0
 
 1. Features
