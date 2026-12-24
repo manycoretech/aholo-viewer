@@ -102,7 +102,9 @@ export default defineConfig({
         plugins: [
             !isProd &&
                 checker({
-                    typescript: true,
+                    typescript: {
+                        flags: ['--runExternalCode'],
+                    },
                 }),
             manualAssetsPlugin(),
             manualContentReloadPlugin(),

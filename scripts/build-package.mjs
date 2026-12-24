@@ -14,9 +14,9 @@ export async function buildPackage({ packageRoot, runtimeOnly = false } = {}) {
     const packageJson = readPackageJson(resolvedRoot);
     const packageName = packageJson.name ?? resolvedRoot;
     const packageRequire = createRequire(resolve(resolvedRoot, 'package.json'));
-    const [{ build }, { default: ts }] = await Promise.all([
+    const [{ build }, { API }] = await Promise.all([
         importPackageDependency(packageRequire, packageName, 'esbuild'),
-        importPackageDependency(packageRequire, packageName, 'typescript'),
+        importPackageDependency(packageRequire, packageName, 'typescript/sync'),
     ]);
 
     const srcEntry = resolve(resolvedRoot, 'src/index.ts');
@@ -33,7 +33,7 @@ export async function buildPackage({ packageRoot, runtimeOnly = false } = {}) {
 
     await bundleRuntime({
         build,
-        ts,
+        API,
         packageRoot: resolvedRoot,
         srcEntry,
         runtimeDir,
@@ -52,7 +52,7 @@ export async function buildPackage({ packageRoot, runtimeOnly = false } = {}) {
     console.log(`[package-build] Built ${packageName}${skipDeclarations ? ' (runtime only)' : ''}.`);
 }
 
-async function bundleRuntime({ build, ts, packageRoot, srcEntry, runtimeDir }) {
+async function bundleRuntime({ build, API, packageRoot, srcEntry, runtimeDir }) {
     const sharedOptions = {
         absWorkingDir: packageRoot,
         bundle: true,
@@ -72,20 +72,25 @@ async function bundleRuntime({ build, ts, packageRoot, srcEntry, runtimeDir }) {
     };
 
     const inlineTexts = await prepareInlineTexts(build, sharedOptions);
+    const tsApi = new API();
 
-    await build({
-        ...sharedOptions,
-        chunkNames: 'chunks/[name]-[hash]',
-        entryPoints: [srcEntry],
-        minify: false,
-        outdir: runtimeDir,
-        sourcemap: true,
-        splitting: true,
-        plugins: [
-            createInlineAssetsPlugin({ ts, workers: RENDERER_WORKERS, inlineTexts }),
-            createNodeBuiltinsShimPlugin(),
-        ],
-    });
+    try {
+        await build({
+            ...sharedOptions,
+            chunkNames: 'chunks/[name]-[hash]',
+            entryPoints: [srcEntry],
+            minify: false,
+            outdir: runtimeDir,
+            sourcemap: true,
+            splitting: true,
+            plugins: [
+                createInlineAssetsPlugin({ tsApi, workers: RENDERER_WORKERS, inlineTexts }),
+                createNodeBuiltinsShimPlugin(),
+            ],
+        });
+    } finally {
+        tsApi.close();
+    }
 
     await Promise.all(RENDERER_COPIED_FILES.map(file => cp(file.from, resolve(runtimeDir, file.to))));
 }

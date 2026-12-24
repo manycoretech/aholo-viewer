@@ -17,7 +17,7 @@ allowBuilds:
   webgpu: false
 
 catalog:
-  'typescript': '^6.0.3'
+  'typescript': '^7.1.2'
   'tslib': '^2.9.1'
   'yargs': '^18.2.1'
 
@@ -42,3 +42,12 @@ overrides:
   '@manycore/aholo-splat-transform-win32-x64-msvc': 'workspace:*'
   '@manycore/aholo-splat-transform-darwin-arm64': 'workspace:*'
   '@types/node': '^22.20.0'
+  'typedoc>typescript:peer': '-'
+
+packageExtensions:
+  typedoc:
+    dependencies:
+      typescript: '^6.0.3'
+
+patchedDependencies:
+  vite-plugin-checker@1.1.0: patches/vite-plugin-checker@1.1.0.patch

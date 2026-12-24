@@ -2,7 +2,7 @@
   "name": "@manycore/aholo",
   "version": "0.1.0",
   "private": true,
-  "packageManager": "pnpm@12.29.0",
+  "packageManager": "pnpm@12.30.1",
   "type": "module",
   "engines": {
     "node": ">=22.22.2"
@@ -43,9 +43,9 @@
     "@manycore/aholo-splat-transform": "workspace:*",
     "@types/node": "^22.20.0",
     "husky": "^9.1.7",
-    "lint-staged": "^17.7.0",
-    "oxfmt": "^0.83.0",
-    "oxlint": "^1.98.0",
+    "lint-staged": "^17.7.1",
+    "oxfmt": "^0.84.0",
+    "oxlint": "^1.99.0",
     "semver": "7.8.6",
     "typedoc": "^0.28.20",
     "typescript": "catalog:"

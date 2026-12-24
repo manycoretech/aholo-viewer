@@ -2,7 +2,6 @@ import * as RendererApi from '@manycore/aholo-viewer';
 import * as TweakpaneApi from 'tweakpane';
 import type { Camera3D, Scene3D, Viewer } from '@manycore/aholo-viewer';
 import type { Pane } from 'tweakpane';
-import type { Diagnostic } from 'typescript';
 import { CameraControl } from './camera-control.js';
 import {
     abortable as abortableWithMessage,
@@ -108,7 +107,7 @@ export interface RenderRuntime {
     signal: AbortSignal;
 }
 
-type TypeScriptModule = typeof import('typescript');
+type SucraseTransform = typeof import('sucrase').transform;
 type RenderRuntimeCleanup = () => void;
 type RenderRuntimeEntry = (
     runtime: RenderRuntime,
@@ -598,8 +597,8 @@ function waitForIndexedDBTransaction(transaction: IDBTransaction, signal: AbortS
 }
 
 async function compileRenderRuntimeModule(code: string): Promise<RenderRuntimeEntry> {
-    const ts = await import('typescript');
-    const output = transpileRenderRuntimeCode(ts, code);
+    const { transform } = await import('sucrase');
+    const output = transpileRenderRuntimeCode(transform, code);
     const module = await importModule(output);
     const entry = module.default;
 
@@ -610,24 +609,13 @@ async function compileRenderRuntimeModule(code: string): Promise<RenderRuntimeEn
     return entry as RenderRuntimeEntry;
 }
 
-function transpileRenderRuntimeCode(ts: TypeScriptModule, code: string) {
-    const result = ts.transpileModule(code, {
-        compilerOptions: {
-            allowJs: true,
-            esModuleInterop: true,
-            module: ts.ModuleKind.ESNext,
-            strict: true,
-            target: ts.ScriptTarget.ES2020,
-        },
-        reportDiagnostics: true,
+function transpileRenderRuntimeCode(transform: SucraseTransform, code: string) {
+    const result = transform(code, {
+        disableESTransforms: true,
+        filePath: 'aholo-render-runtime.ts',
+        transforms: ['typescript'],
     });
-
-    const diagnostic = result.diagnostics?.find(item => item.category === ts.DiagnosticCategory.Error);
-    if (diagnostic) {
-        throw new Error(formatDiagnostic(ts, diagnostic));
-    }
-
-    const outputText = replaceRuntimeImports(result.outputText);
+    const outputText = replaceRuntimeImports(result.code);
 
     if (/^\s*import\s/m.test(outputText)) {
         throw new Error('Playground code can only import runtime objects from @manycore/aholo-viewer and tweakpane.');
@@ -690,10 +678,6 @@ async function importModule(source: string) {
     } finally {
         URL.revokeObjectURL(url);
     }
-}
-
-function formatDiagnostic(ts: TypeScriptModule, diagnostic: Diagnostic) {
-    return ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n');
 }
 
 class RenderSessionRenderer implements RuntimeRenderer {

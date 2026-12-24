@@ -27,7 +27,7 @@ export async function buildPackageDeclarations({
         execCommand(
             process.execPath,
             [
-                packageRequire.resolve('typescript/bin/tsc'),
+                resolveTscEntryPath(packageRequire),
                 '--emitDeclarationOnly',
                 '--declarationMap',
                 'false',
@@ -50,4 +50,12 @@ export async function buildPackageDeclarations({
     } finally {
         await rm(tempTypesDir, { recursive: true, force: true });
     }
+}
+
+function resolveTscEntryPath(packageRequire) {
+    const tsPackageJsonPath = packageRequire.resolve('typescript/package.json');
+    const tsPackageJson = packageRequire(tsPackageJsonPath);
+    const tscBin = typeof tsPackageJson.bin === 'string' ? tsPackageJson.bin : tsPackageJson.bin?.tsc;
+
+    return resolve(dirname(tsPackageJsonPath), tscBin ?? 'bin/tsc');
 }

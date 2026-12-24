@@ -1,5 +1,13 @@
 import { readFile } from 'node:fs/promises';
-import ts from 'typescript';
+import {
+    SyntaxKind,
+    canHaveModifiers,
+    isExportDeclaration,
+    isIdentifier,
+    isModuleDeclaration,
+    isNamedExports,
+} from 'typescript/ast';
+import { API } from 'typescript/sync';
 import { formatWorkspacePath } from '../lib/workspace.mjs';
 
 const PREFERRED_NAMESPACE_ORDER = [
@@ -28,23 +36,35 @@ export async function discoverApiNamespaces(declarationPath) {
         throw error;
     }
 
-    const sourceFile = ts.createSourceFile(declarationPath, sourceText, ts.ScriptTarget.Latest, true);
-    const declaredNamespaces = collectDeclaredNamespaces(sourceFile);
-    const namespaces = [createNamespaceEntry('Core')];
-    const seenSlugs = new Set(['core']);
+    const api = new API();
 
-    for (const label of collectExportedNamespaceLabels(sourceFile, declaredNamespaces)) {
-        const entry = createNamespaceEntry(label);
+    try {
+        const retained = api.createSourceFile(declarationPath, sourceText);
 
-        if (seenSlugs.has(entry.slug)) {
-            continue;
+        try {
+            const sourceFile = retained.sourceFile;
+            const declaredNamespaces = collectDeclaredNamespaces(sourceFile);
+            const namespaces = [createNamespaceEntry('Core')];
+            const seenSlugs = new Set(['core']);
+
+            for (const label of collectExportedNamespaceLabels(sourceFile, declaredNamespaces)) {
+                const entry = createNamespaceEntry(label);
+
+                if (seenSlugs.has(entry.slug)) {
+                    continue;
+                }
+
+                seenSlugs.add(entry.slug);
+                namespaces.push(entry);
+            }
+
+            return sortNamespaces(namespaces);
+        } finally {
+            retained.dispose();
         }
-
-        seenSlugs.add(entry.slug);
-        namespaces.push(entry);
+    } finally {
+        api.close();
     }
-
-    return sortNamespaces(namespaces);
 }
 
 export function toKebabCase(value) {
@@ -72,7 +92,7 @@ function collectDeclaredNamespaces(sourceFile) {
     const names = new Set();
 
     for (const statement of sourceFile.statements) {
-        if (ts.isModuleDeclaration(statement) && ts.isIdentifier(statement.name)) {
+        if (isModuleDeclaration(statement) && isIdentifier(statement.name)) {
             names.add(statement.name.text);
         }
     }
@@ -84,16 +104,12 @@ function collectExportedNamespaceLabels(sourceFile, declaredNamespaces) {
     const labels = [];
 
     for (const statement of sourceFile.statements) {
-        if (ts.isModuleDeclaration(statement) && hasExportModifier(statement) && ts.isIdentifier(statement.name)) {
+        if (isModuleDeclaration(statement) && hasExportModifier(statement) && isIdentifier(statement.name)) {
             labels.push(statement.name.text);
             continue;
         }
 
-        if (
-            !ts.isExportDeclaration(statement) ||
-            !statement.exportClause ||
-            !ts.isNamedExports(statement.exportClause)
-        ) {
+        if (!isExportDeclaration(statement) || !statement.exportClause || !isNamedExports(statement.exportClause)) {
             continue;
         }
 
@@ -110,7 +126,9 @@ function collectExportedNamespaceLabels(sourceFile, declaredNamespaces) {
 }
 
 function hasExportModifier(node) {
-    return Boolean(node.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword));
+    return Boolean(
+        canHaveModifiers(node) && node.getModifiers()?.some(modifier => modifier.kind === SyntaxKind.ExportKeyword),
+    );
 }
 
 function sortNamespaces(namespaces) {

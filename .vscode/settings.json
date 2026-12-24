@@ -1,5 +1,7 @@
 {
-  "js/ts.tsdk.path": "node_modules/typescript/lib",
+  "js/ts.contentMappers.enabled": true,
+  "js/ts.experimental.useTsgo": true,
+  "js/ts.tsdk.path": "node_modules/typescript",
   "[typescript]": {
     "editor.defaultFormatter": "oxc.oxc-vscode",
   },

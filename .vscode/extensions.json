@@ -4,5 +4,6 @@
     "editorconfig.editorconfig",
     "streetsidesoftware.code-spell-checker",
     "ms-vscode.cpptools-extension-pack",
+    "typescriptteam.native-preview"
   ]
 }

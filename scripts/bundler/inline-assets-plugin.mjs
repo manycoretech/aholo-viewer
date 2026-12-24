@@ -51,7 +51,7 @@ module.exports = {
 `,
 };
 
-export function createInlineAssetsPlugin({ ts, workers, inlineTexts }) {
+export function createInlineAssetsPlugin({ tsApi, workers, inlineTexts }) {
     return {
         name: 'aholo-inline-assets',
         setup(buildContext) {
@@ -98,7 +98,7 @@ export default createInlineBlobUrlGetter(source);
             for (const worker of workers) {
                 buildContext.onLoad({ filter: worker.hostFilter }, async args => {
                     const source = await readFile(args.path, 'utf8');
-                    const contents = applyWorkerHostTransforms(ts, args.path, source, worker.transforms);
+                    const contents = applyWorkerHostTransforms(tsApi, args.path, source, worker.transforms);
 
                     return { contents, loader: 'ts' };
                 });

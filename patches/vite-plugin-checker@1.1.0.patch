@@ -1,0 +1,60 @@
+diff --git a/dist/checkers/tscUtils.js b/dist/checkers/tscUtils.js
+index 5308aa3d8a7838006fcbb9eed9e86e9a279faa4d..516e21c1c41f52dfba64cec2cd36b35916fffa55 100644
+--- a/dist/checkers/tscUtils.js
++++ b/dist/checkers/tscUtils.js
+@@ -31,7 +31,8 @@ function getTscBuildArgs(options, cwd) {
+ 	const tsconfigPath = options.tsconfigPath || "tsconfig.json";
+ 	const foundConfigFile = findConfigFile(root, tsconfigPath);
+ 	const buildMode = resolveBuildMode(options.buildMode, foundConfigFile);
+-	const args = [buildMode ? "-b" : "--noEmit"];
++	const extraFlags = Array.isArray(options.flags) ? options.flags : [];
++	const args = [buildMode ? "-b" : "--noEmit", ...extraFlags];
+ 	if (!options.root && !options.tsconfigPath) return args;
+ 	const configFile = foundConfigFile ?? path.resolve(root, tsconfigPath);
+ 	const projectPath = path.relative(cwd, configFile);
+diff --git a/dist/checkers/typescript/main.js b/dist/checkers/typescript/main.js
+index 719e53fc8e8a937c329c2456be90b4c66fefc9cd..d2255c69a3bbe5d6344454de3100d696d807cdee 100644
+--- a/dist/checkers/typescript/main.js
++++ b/dist/checkers/typescript/main.js
+@@ -25,12 +25,14 @@ const createDiagnostic = (pluginConfig) => {
+ 				root,
+ 				tsconfigPath: "tsconfig.json",
+ 				typescriptPath: "typescript",
+-				buildMode: void 0
++				buildMode: void 0,
++				flags: []
+ 			} : {
+ 				root: pluginConfig.typescript.root ?? root,
+ 				tsconfigPath: pluginConfig.typescript.tsconfigPath ?? "tsconfig.json",
+ 				typescriptPath: pluginConfig.typescript.typescriptPath ?? "typescript",
+-				buildMode: pluginConfig.typescript.buildMode
++				buildMode: pluginConfig.typescript.buildMode,
++				flags: Array.isArray(pluginConfig.typescript.flags) ? pluginConfig.typescript.flags : []
+ 			};
+ 			let configFile;
+ 			const ts = await (path.isAbsolute(finalConfig.typescriptPath) ? import(pathToFileURL(finalConfig.typescriptPath).href) : import(finalConfig.typescriptPath)).then((r) => r.default || r);
+@@ -46,7 +48,8 @@ const createDiagnostic = (pluginConfig) => {
+ 					...isBuildMode ? ["-b"] : ["--noEmit"],
+ 					"--watch",
+ 					"--pretty",
+-					"false"
++					"false",
++					...finalConfig.flags
+ 				];
+ 				if (isBuildMode) args.push(tsconfigPath);
+ 				else args.push("-p", tsconfigPath);
+diff --git a/dist/types.d.ts b/dist/types.d.ts
+index cf9cc13e31adc8ac76e6cbfd427e2416c90c1301..bd9cb8b4c6f241ae4b15d8ef49f54d9849204018 100644
+--- a/dist/types.d.ts
++++ b/dist/types.d.ts
+@@ -24,6 +24,10 @@ interface TsConfigOptions {
+    * solution-style (`"files": []` with `references`), otherwise `false`.
+    */
+   buildMode: boolean;
++  /**
++   * Extra CLI flags passed to `tsc` (for example `['--runExternalCode']`).
++   */
++  flags: string[];
+ }
+ /**
+  * TypeScript checker configuration

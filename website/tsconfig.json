@@ -4,6 +4,12 @@
     "rootDir": "./src",
     "outDir": "./dist"
   },
+  "contentMappers": [
+    {
+      "package": "@astrojs/ts-content-mapper",
+      "extensions": [".astro"]
+    }
+  ],
   "include": ["src"],
   "exclude": ["dist"]
 }

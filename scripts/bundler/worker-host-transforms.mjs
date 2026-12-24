@@ -1,36 +1,56 @@
-export function applyWorkerHostTransforms(ts, filePath, source, transforms) {
-    const sourceFile = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true);
-    const headers = [];
-    const edits = [];
+import {
+    SyntaxKind,
+    isBinaryExpression,
+    isCallExpression,
+    isClassDeclaration,
+    isConstructorDeclaration,
+    isExpressionStatement,
+    isFunctionDeclaration,
+    isIdentifier,
+    isPropertyAccessExpression,
+    isStringLiteral,
+    isTryStatement,
+} from 'typescript/ast';
 
-    for (const transform of transforms) {
-        const result = transform(ts, sourceFile);
+export function applyWorkerHostTransforms(tsApi, filePath, source, transforms) {
+    const retained = tsApi.createSourceFile(filePath, source);
 
-        if (result?.headers) {
-            headers.push(...result.headers);
+    try {
+        const sourceFile = retained.sourceFile;
+        const headers = [];
+        const edits = [];
+
+        for (const transform of transforms) {
+            const result = transform(sourceFile);
+
+            if (result?.headers) {
+                headers.push(...result.headers);
+            }
+
+            if (result?.edits) {
+                edits.push(...result.edits);
+            }
         }
 
-        if (result?.edits) {
-            edits.push(...result.edits);
-        }
+        const transformedSource = applyTextEdits(source, edits);
+
+        return headers.length > 0 ? `${headers.join('\n')}\n${transformedSource}` : transformedSource;
+    } finally {
+        retained.dispose();
     }
-
-    const transformedSource = applyTextEdits(source, edits);
-
-    return headers.length > 0 ? `${headers.join('\n')}\n${transformedSource}` : transformedSource;
 }
 
 export function createWorkerFactoryTransform(workerId, entryLabel) {
-    return (ts, sourceFile) => {
+    return sourceFile => {
         const workerTry = sourceFile.statements.find(
-            statement => ts.isTryStatement(statement) && hasWorkerLoaderRequire(ts, statement.tryBlock),
+            statement => isTryStatement(statement) && hasWorkerLoaderRequire(statement.tryBlock),
         );
 
         if (!workerTry) {
             throw new Error(`Unable to locate worker-loader try/catch block for ${entryLabel}.`);
         }
 
-        const factoryName = findAssignedIdentifier(ts, workerTry.tryBlock);
+        const factoryName = findAssignedIdentifier(workerTry.tryBlock);
 
         if (!factoryName) {
             throw new Error(`Unable to locate worker factory assignment for ${entryLabel}.`);
@@ -49,13 +69,12 @@ export function createWorkerFactoryTransform(workerId, entryLabel) {
     };
 }
 
-export function guardNavigatorConcurrencyTransform(ts, sourceFile) {
+export function guardNavigatorConcurrencyTransform(sourceFile) {
     const node = findFirstNode(
-        ts,
         sourceFile,
         current =>
-            ts.isPropertyAccessExpression(current) &&
-            ts.isIdentifier(current.expression) &&
+            isPropertyAccessExpression(current) &&
+            isIdentifier(current.expression) &&
             current.expression.text === 'navigator' &&
             current.name.text === 'hardwareConcurrency',
     );
@@ -76,9 +95,9 @@ export function guardNavigatorConcurrencyTransform(ts, sourceFile) {
 }
 
 export function createLazySortWorkerInitTransform(sortWasmAssetId) {
-    return (ts, sourceFile) => {
+    return sourceFile => {
         const requestFn = sourceFile.statements.find(
-            statement => ts.isFunctionDeclaration(statement) && statement.name?.text === 'request',
+            statement => isFunctionDeclaration(statement) && statement.name?.text === 'request',
         );
 
         if (!requestFn?.body) {
@@ -86,14 +105,14 @@ export function createLazySortWorkerInitTransform(sortWasmAssetId) {
         }
 
         const sorterClass = sourceFile.statements.find(
-            statement => ts.isClassDeclaration(statement) && statement.name?.text === 'WorkerSplatSorter',
+            statement => isClassDeclaration(statement) && statement.name?.text === 'WorkerSplatSorter',
         );
-        const sorterCtor = sorterClass?.members.find(member => ts.isConstructorDeclaration(member));
+        const sorterCtor = sorterClass?.members.find(member => isConstructorDeclaration(member));
         const initCall = sorterCtor?.body?.statements.find(
             statement =>
-                ts.isExpressionStatement(statement) &&
-                ts.isCallExpression(statement.expression) &&
-                ts.isIdentifier(statement.expression.expression) &&
+                isExpressionStatement(statement) &&
+                isCallExpression(statement.expression) &&
+                isIdentifier(statement.expression.expression) &&
                 statement.expression.expression.text === 'request' &&
                 statement.getText(sourceFile).includes('sort-wasm/sort.js'),
         );
@@ -136,29 +155,28 @@ export function createLazySortWorkerInitTransform(sortWasmAssetId) {
     };
 }
 
-function hasWorkerLoaderRequire(ts, root) {
+function hasWorkerLoaderRequire(root) {
     return Boolean(
         findFirstNode(
-            ts,
             root,
             node =>
-                ts.isCallExpression(node) &&
-                ts.isIdentifier(node.expression) &&
+                isCallExpression(node) &&
+                isIdentifier(node.expression) &&
                 node.expression.text === 'require' &&
                 node.arguments.length > 0 &&
-                ts.isStringLiteral(node.arguments[0]) &&
+                isStringLiteral(node.arguments[0]) &&
                 node.arguments[0].text.startsWith('worker-loader?'),
         ),
     );
 }
 
-function findAssignedIdentifier(ts, block) {
+function findAssignedIdentifier(block) {
     for (const statement of block.statements) {
         if (
-            ts.isExpressionStatement(statement) &&
-            ts.isBinaryExpression(statement.expression) &&
-            statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-            ts.isIdentifier(statement.expression.left)
+            isExpressionStatement(statement) &&
+            isBinaryExpression(statement.expression) &&
+            statement.expression.operatorToken.kind === SyntaxKind.EqualsToken &&
+            isIdentifier(statement.expression.left)
         ) {
             return statement.expression.left.text;
         }
@@ -167,7 +185,7 @@ function findAssignedIdentifier(ts, block) {
     return undefined;
 }
 
-function findFirstNode(ts, root, predicate) {
+function findFirstNode(root, predicate) {
     let match;
 
     function visit(node) {
@@ -180,7 +198,7 @@ function findFirstNode(ts, root, predicate) {
             return;
         }
 
-        ts.forEachChild(node, visit);
+        node.forEachChild(visit);
     }
 
     visit(root);
