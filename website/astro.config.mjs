@@ -4,7 +4,6 @@ import { createReadStream, existsSync } from 'node:fs';
 import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import checker from 'vite-plugin-checker';
 import {
     assetsPrefix,
     astroAssetsDir,
@@ -47,8 +46,6 @@ const rendererInvalidationRules = {
     includes: ['/packages/renderer/dist/', '/node_modules/@manycore/aholo-viewer/', '@manycore/aholo-viewer'],
     endsWith: ['/packages/renderer/dist/index.js'],
 };
-
-const isProd = process.env.NODE_ENV === 'production';
 
 export default defineConfig({
     output: 'static',
@@ -100,12 +97,6 @@ export default defineConfig({
             },
         },
         plugins: [
-            !isProd &&
-                checker({
-                    typescript: {
-                        flags: ['--runExternalCode'],
-                    },
-                }),
             manualAssetsPlugin(),
             manualContentReloadPlugin(),
             examplesContentReloadPlugin(),

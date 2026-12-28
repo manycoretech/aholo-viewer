@@ -48,6 +48,3 @@ packageExtensions:
   typedoc:
     dependencies:
       typescript: '^6.0.3'
-
-patchedDependencies:
-  vite-plugin-checker@1.1.0: patches/vite-plugin-checker@1.1.0.patch

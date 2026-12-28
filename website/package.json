@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    ".dev": "astro dev --host",
+    ".dev": "astro sync && concurrently -k -n \"astro,tsc\" -c \"cyan,yellow\" \"astro dev --host\" \"tsc -p tsconfig.json --noEmit --watch --preserveWatchOutput --pretty --runExternalCode\"",
     ".build": "astro build",
     ".preview": "astro preview --host 127.0.0.1",
     ".check": "astro sync && tsc -p tsconfig.json --noEmit --runExternalCode",
@@ -26,7 +26,7 @@
   "devDependencies": {
     "@astrojs/ts-content-mapper": "^0.2.1",
     "@types/node": "^22.20.0",
-    "typescript": "catalog:",
-    "vite-plugin-checker": "^1.1.0"
+    "concurrently": "^10.1.0",
+    "typescript": "catalog:"
   }
 }
