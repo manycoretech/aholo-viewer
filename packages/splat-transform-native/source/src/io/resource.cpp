@@ -1,8 +1,9 @@
 #include <io/resource.h>
+#include "ca_probe.h"
 #include "file_stream.h"
 #include "zip_archive.h"
-#include <ankerl/unordered_dense.h>
 #include <utility/string.h>
+#include <ankerl/unordered_dense.h>
 #include <curl/curl.h>
 #include <algorithm>
 #include <array>
@@ -35,6 +36,11 @@ void http_get(const std::string& url, WriteCallback&& on_chunk) {
     curl_easy_setopt(handle.get(), CURLOPT_FAILONERROR, 1L);
     curl_easy_setopt(handle.get(), CURLOPT_PROTOCOLS_STR, "http,https");
     curl_easy_setopt(handle.get(), CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
+#if defined(__linux__)
+    static const LinuxCaConfig ca_config = probe_linux_ca_config();
+    curl_easy_setopt(handle.get(), CURLOPT_CAINFO, ca_config.ca_info.empty() ? nullptr : ca_config.ca_info.c_str());
+    curl_easy_setopt(handle.get(), CURLOPT_CAPATH, ca_config.ca_path.empty() ? nullptr : ca_config.ca_path.c_str());
+#endif
     curl_easy_setopt(handle.get(), CURLOPT_WRITEDATA, &state);
     curl_easy_setopt(
         handle.get(), CURLOPT_WRITEFUNCTION,

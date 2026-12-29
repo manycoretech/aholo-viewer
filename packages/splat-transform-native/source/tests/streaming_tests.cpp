@@ -1,3 +1,4 @@
+#include "io/ca_probe.h"
 #include "io/file_stream.h"
 #include "io/stream_reader.h"
 #include <codec/codec.h>
@@ -74,6 +75,189 @@ void file_backends(const std::filesystem::path& directory) {
     require(file.read(actual) == 0, "File EOF changed");
     require(std::equal(expected.begin(), expected.end(), actual.begin()), "Native file bytes changed");
     file.close();
+}
+void linux_ca_probing(const std::filesystem::path& directory) {
+    require(
+        io::default_linux_ca_files.size() == 7 &&
+            io::default_linux_ca_files[0] == "/etc/ssl/certs/ca-certificates.crt" &&
+            io::default_linux_ca_files[1] == "/etc/pki/tls/certs/ca-bundle.crt" &&
+            io::default_linux_ca_files[2] == "/etc/ssl/ca-bundle.pem" &&
+            io::default_linux_ca_files[3] == "/etc/pki/tls/cacert.pem" &&
+            io::default_linux_ca_files[4] == "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem" &&
+            io::default_linux_ca_files[5] == "/etc/ssl/cert.pem" &&
+            io::default_linux_ca_files[6] == "/etc/ssl/certs/ca-bundle.crt",
+        "Default Linux CA file candidates changed"
+    );
+    require(
+        io::default_linux_ca_dirs.size() == 3 && io::default_linux_ca_dirs[0] == "/etc/ssl/certs" &&
+            io::default_linux_ca_dirs[1] == "/etc/pki/tls/certs" &&
+            io::default_linux_ca_dirs[2] == "/system/etc/security/cacerts",
+        "Default Linux CA directory candidates changed"
+    );
+
+    struct ScopedCandidates {
+        std::filesystem::path root;
+        std::vector<std::string> file_storage;
+        std::vector<std::string_view> files;
+        std::vector<std::string> dir_storage;
+        std::vector<std::string_view> dirs;
+
+        explicit ScopedCandidates(const std::filesystem::path& base) : root(base) {
+            std::filesystem::create_directories(this->root);
+            this->file_storage.reserve(io::default_linux_ca_files.size());
+            for (const std::string_view entry : io::default_linux_ca_files) {
+                this->file_storage.push_back(io::path_utf8(this->root / entry.substr(1)));
+            }
+            for (const auto& entry : this->file_storage) {
+                this->files.emplace_back(entry);
+            }
+            this->dir_storage.reserve(io::default_linux_ca_dirs.size());
+            for (const std::string_view entry : io::default_linux_ca_dirs) {
+                this->dir_storage.push_back(io::path_utf8(this->root / entry.substr(1)));
+            }
+            for (const auto& entry : this->dir_storage) {
+                this->dirs.emplace_back(entry);
+            }
+        }
+    };
+
+    const auto touch_file = [](const std::filesystem::path& path) {
+        std::filesystem::create_directories(path.parent_path());
+        const std::array<std::byte, 4> pem {
+            std::byte { 'C' },
+            std::byte { 'E' },
+            std::byte { 'R' },
+            std::byte { 'T' },
+        };
+        io::write_bytes(path, pem);
+    };
+    const auto no_env = [](const char*) -> const char* { return nullptr; };
+
+    {
+        const ScopedCandidates empty_distro(directory / "ca-empty");
+        const auto config = io::probe_linux_ca_config(no_env, empty_distro.files, empty_distro.dirs);
+        require(config.ca_info.empty() && config.ca_path.empty(), "Missing CA paths must produce empty config");
+    }
+
+    {
+        const ScopedCandidates ubuntu(directory / "ca-ubuntu");
+        const auto ubuntu_bundle = ubuntu.root / "etc/ssl/certs/ca-certificates.crt";
+        const auto centos_bundle = ubuntu.root / "etc/pki/tls/certs/ca-bundle.crt";
+        touch_file(ubuntu_bundle);
+        touch_file(centos_bundle);
+        const auto config = io::probe_linux_ca_config(no_env, ubuntu.files, ubuntu.dirs);
+        require(config.ca_info == io::path_utf8(ubuntu_bundle), "Ubuntu CA bundle fallback mismatch");
+        require(config.ca_path == io::path_utf8(ubuntu.root / "etc/ssl/certs"), "Ubuntu CA dir fallback mismatch");
+    }
+
+    {
+        const ScopedCandidates centos(directory / "ca-centos");
+        const auto centos_bundle = centos.root / "etc/pki/tls/certs/ca-bundle.crt";
+        touch_file(centos_bundle);
+        const auto config = io::probe_linux_ca_config(no_env, centos.files, centos.dirs);
+        require(config.ca_info == io::path_utf8(centos_bundle), "CentOS CA bundle fallback mismatch");
+        require(config.ca_path == io::path_utf8(centos.root / "etc/pki/tls/certs"), "CentOS CA dir fallback mismatch");
+    }
+
+    {
+        const ScopedCandidates hash_only(directory / "ca-hash-only");
+        std::filesystem::create_directories(hash_only.root / "etc/ssl/certs");
+        std::filesystem::create_directories(hash_only.root / "etc/ssl/certs/ca-certificates.crt");
+        const auto config = io::probe_linux_ca_config(no_env, hash_only.files, hash_only.dirs);
+        require(config.ca_info.empty(), "Hash-dir-only layout must leave ca_info empty");
+        require(
+            config.ca_path == io::path_utf8(hash_only.root / "etc/ssl/certs"),
+            "Hash-dir-only layout lost ca_path"
+        );
+    }
+
+    {
+        const ScopedCandidates env_distro(directory / "ca-env-priority");
+        const auto distro_bundle = env_distro.root / "etc/pki/tls/certs/ca-bundle.crt";
+        const auto curl_bundle = directory / "ca-custom/curl-bundle.pem";
+        const auto ssl_file = directory / "ca-custom/ssl-cert-file.pem";
+        const auto missing_file = io::path_utf8(directory / "ca-custom/missing-bundle.pem");
+        touch_file(distro_bundle);
+        touch_file(curl_bundle);
+        touch_file(ssl_file);
+
+        std::unordered_map<std::string, std::string> env {
+            { "CURL_CA_BUNDLE", io::path_utf8(curl_bundle) },
+            { "SSL_CERT_FILE", io::path_utf8(ssl_file) },
+        };
+        const auto lookup = [&](const char* name) -> const char* {
+            const auto it = env.find(name);
+            return it == env.end() ? nullptr : it->second.c_str();
+        };
+
+        require(
+            io::probe_linux_ca_config(lookup, env_distro.files, env_distro.dirs).ca_info == io::path_utf8(curl_bundle),
+            "CURL_CA_BUNDLE must take priority over SSL_CERT_FILE and distro files"
+        );
+
+        env["CURL_CA_BUNDLE"] = missing_file;
+        require(
+            io::probe_linux_ca_config(lookup, env_distro.files, env_distro.dirs).ca_info == io::path_utf8(ssl_file),
+            "Missing CURL_CA_BUNDLE must fall back to SSL_CERT_FILE"
+        );
+
+        env.erase("CURL_CA_BUNDLE");
+        require(
+            io::probe_linux_ca_config(lookup, env_distro.files, env_distro.dirs).ca_info == io::path_utf8(ssl_file),
+            "SSL_CERT_FILE must take priority over distro files"
+        );
+
+        env["CURL_CA_BUNDLE"] = missing_file;
+        env["SSL_CERT_FILE"] = missing_file;
+        require(
+            io::probe_linux_ca_config(lookup, env_distro.files, env_distro.dirs).ca_info ==
+                io::path_utf8(distro_bundle),
+            "Missing CURL_CA_BUNDLE and SSL_CERT_FILE must fall back to distro files"
+        );
+    }
+
+    {
+        const ScopedCandidates dir_env_root(directory / "ca-dir-env");
+        const auto custom_dir_a = directory / "ca-custom-dirs/dir-a";
+        const auto custom_dir_b = directory / "ca-custom-dirs/dir-b";
+        const auto missing_dir_a = io::path_utf8(directory / "ca-custom-dirs/missing-a");
+        const auto missing_dir_b = io::path_utf8(directory / "ca-custom-dirs/missing-b");
+        const auto regular_file = directory / "ca-custom-dirs/not-a-dir.pem";
+        std::filesystem::create_directories(custom_dir_a);
+        std::filesystem::create_directories(custom_dir_b);
+        touch_file(regular_file);
+
+        std::string ssl_cert_dir = io::path_utf8(custom_dir_a);
+        const auto lookup = [&](const char* name) -> const char* {
+            return std::string_view(name) == "SSL_CERT_DIR" ? ssl_cert_dir.c_str() : nullptr;
+        };
+
+        require(
+            io::probe_linux_ca_config(lookup, dir_env_root.files, dir_env_root.dirs).ca_path == ssl_cert_dir,
+            "Single SSL_CERT_DIR directory was not selected"
+        );
+
+        ssl_cert_dir = ":" + missing_dir_a + ":" + io::path_utf8(custom_dir_b) + ":";
+        require(
+            io::probe_linux_ca_config(lookup, dir_env_root.files, dir_env_root.dirs).ca_path == ssl_cert_dir,
+            "Colon-separated SSL_CERT_DIR with an existing segment was rejected"
+        );
+
+        ssl_cert_dir = missing_dir_a + ":" + missing_dir_b + ":" + io::path_utf8(regular_file);
+        require(
+            io::probe_linux_ca_config(lookup, dir_env_root.files, dir_env_root.dirs).ca_path.empty(),
+            "Missing SSL_CERT_DIR without distro fallback must produce empty ca_path"
+        );
+
+        std::filesystem::create_directories(dir_env_root.root / "etc/pki/tls/certs");
+        require(
+            io::probe_linux_ca_config(lookup, dir_env_root.files, dir_env_root.dirs).ca_path ==
+                io::path_utf8(dir_env_root.root / "etc/pki/tls/certs"),
+            "Missing SSL_CERT_DIR must fall back to existing distro directory"
+        );
+    }
+
+    static_cast<void>(io::probe_linux_ca_config());
 }
 void compressed_windows() {
     io::Bytes expected(4 * 1024 * 1024 + 131);
@@ -251,8 +435,7 @@ void spz_shapes(const std::filesystem::path& directory) {
         for (size_t i = 0; i < decoded.size(); ++i) {
             require(std::isfinite(decoded.opacity(i)), "PLY emitted non-finite opacity for edge alpha");
         }
-        require(decoded.opacity(0) == 0.0f && decoded.opacity(2) == 1.0f && decoded.opacity(3) == 1.0f,
-            "PLY opacity endpoint round-trip failed");
+        require(decoded.opacity(0) == 0.0f && decoded.opacity(2) == 1.0f && decoded.opacity(3) == 1.0f, "PLY opacity endpoint round-trip failed");
     }
 }
 void format_streams(const std::filesystem::path& directory) {
@@ -331,6 +514,7 @@ int main() {
     } cleanup { directory };
     try {
         file_backends(directory);
+        linux_ca_probing(directory);
         compressed_windows();
         compressed_writes();
         spz_shapes(directory);

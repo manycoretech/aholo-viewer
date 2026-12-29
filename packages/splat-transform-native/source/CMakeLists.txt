@@ -201,6 +201,7 @@ set(SPLAT_TRANSFORM_PRIVATE_HEADER_FILES
     src/spatial/cluster_schedule.h
     src/spatial/cluster_gpu.h
     src/spatial/emeans_gpu.h
+    src/io/ca_probe.h
     src/io/zip_archive.h
     src/io/file_stream.h
     src/io/stream_reader.h
