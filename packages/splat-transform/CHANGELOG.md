@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.9.2
+
+- Probe Linux CA certificate bundle files and hashed certificate directories at runtime (`io::probe_linux_ca_config`) before HTTPS transfers so static Linux binaries built on Ubuntu work across Debian/Ubuntu, RHEL/CentOS/Rocky/AlmaLinux/Fedora/Amazon Linux, openSUSE/SLES, Alpine, and NixOS without Ubuntu's compile-time `/etc/ssl/certs/ca-certificates.crt` path: honor `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, and `SSL_CERT_DIR` (including colon-separated directory lists) before falling back to known distribution paths, clear missing `CURLOPT_CAINFO` / `CURLOPT_CAPATH` defaults with `nullptr` while keeping `CURLOPT_SSL_VERIFYPEER` enabled, and leave Windows Schannel and macOS SecTrust unchanged.
+
 ## 2.9.1
 
 - Add an atomic per-`Splat` L1 prepin pool (`TieredCache::try_claim_prepin`, `ScopedPrepinClaim`, `PinnedChunks`, and `IFile::prepin_extra_bytes`) and drop double-counted `WriteTask` compute reservations so chunk bundle writes pin fitting chunks directly in L1 RAM from a single parallel L2 read pass instead of running out-of-core `Splat::select` permutations and L2 writebacks, cutting 300.64M-point SH3 `AutoChunkLod` `Write` time by about 45% (1.82×) under `"8GB"` with byte-identical output while retaining the out-of-core fallback for oversized single clouds.
