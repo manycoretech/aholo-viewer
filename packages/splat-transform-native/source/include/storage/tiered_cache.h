@@ -34,6 +34,28 @@ struct TieredCacheStats {
     uint64_t page_evictions = 0;
 };
 
+class ScopedPrepinClaim {
+public:
+    ScopedPrepinClaim() noexcept = default;
+    ScopedPrepinClaim(const ScopedPrepinClaim&) = delete;
+    ScopedPrepinClaim& operator=(const ScopedPrepinClaim&) = delete;
+    ScopedPrepinClaim(ScopedPrepinClaim&& other) noexcept;
+    ScopedPrepinClaim& operator=(ScopedPrepinClaim&& other) noexcept;
+    ~ScopedPrepinClaim() noexcept;
+
+    void release() noexcept;
+    uint64_t bytes() const noexcept { return this->bytes_; }
+    explicit operator bool() const noexcept { return this->claimed_; }
+
+private:
+    friend class TieredCache;
+    ScopedPrepinClaim(std::shared_ptr<CacheState> state, uint64_t bytes, bool claimed) noexcept;
+
+    std::shared_ptr<CacheState> state_;
+    uint64_t bytes_ = 0;
+    bool claimed_ = false;
+};
+
 class TieredCache {
 public:
     explicit TieredCache(TieredCacheConfig config = {});
@@ -49,6 +71,10 @@ public:
     const MemoryBudget& budget() const noexcept;
     ScratchStore& scratch() noexcept;
     TieredCacheStats stats() const noexcept;
+
+    // Atomically claims L1 prepin budget (up to 75% of memory_limit_bytes) while preserving
+    // extra_working_bytes headroom above live compute reservations.
+    ScopedPrepinClaim try_claim_prepin(uint64_t pin_bytes, uint64_t extra_working_bytes = 64ULL << 20) noexcept;
 
     // Evicts up to target_free_bytes of unpinned L1 frames across priority tiers (Archive -> Cold -> Warm -> Hot).
     uint64_t evict_bytes(uint64_t target_bytes_to_free);

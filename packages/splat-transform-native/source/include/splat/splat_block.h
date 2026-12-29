@@ -11,5 +11,5 @@ enum class SplitNormal : uint8_t {
     Z
 };
 // Consume the input and partition it into spatially compact tiered blocks.
-std::vector<Splat> split(Splat&& input, float precision, SplitNormal normal);
+std::vector<Splat> split(Splat&& input, float precision, SplitNormal normal, bool compute_leaf_bounds = true);
 } // namespace splat_transform::splat::block

@@ -1,7 +1,7 @@
 #pragma once
 #include <io/file.h>
-#include <storage/tiered_cache.h>
 #include <utility/thread_pool.h>
+#include <storage/tiered_cache.h>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -13,6 +13,7 @@
 #include <limits>
 #include <span>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace splat_transform::io {
@@ -61,24 +62,73 @@ inline size_t io_worker_count(size_t pages, size_t bytes_per_page) {
     return max_workers;
 }
 
-inline bool can_prepin_l1(const splat::Splat& data, uint64_t extra_working_bytes = 64ULL << 20) noexcept {
-    if (data.empty()) {
-        return false;
+inline uint64_t splat_pin_bytes(const splat::Splat& data, uint32_t mask) noexcept {
+    const size_t pages = data.page_count();
+    if (pages == 0) {
+        return 0;
     }
-    const auto cache = data.table().cache() ? data.table().cache() : storage::TieredCache::current();
-    if (!cache || cache->budget().is_unlimited()) {
-        return true;
+    const auto& table = data.table();
+    const auto& partitions = table.layout().partitions;
+    uint64_t total = 0;
+    for (size_t p_idx = 0; p_idx < partitions.size(); ++p_idx) {
+        const auto& part = partitions[p_idx];
+        if ((mask & (1u << part.partition_group)) == 0) {
+            continue;
+        }
+        if (part.partition_group == 3 && data.sh_degree == 0) {
+            continue;
+        }
+        const uint32_t tail_cap = table.page_capacity_rows(p_idx, pages - 1);
+        const size_t tail_bytes = tail_cap > 0 ? part.frame_byte_size(tail_cap) : part.page_byte_size;
+        total += static_cast<uint64_t>(pages - 1) * static_cast<uint64_t>(part.page_byte_size) +
+                 static_cast<uint64_t>(tail_bytes);
     }
-    if (cache->stats().l2_allocated_disk_bytes != 0) {
-        return false;
-    }
-    const uint64_t splat_bytes =
-        static_cast<uint64_t>(data.size()) * static_cast<uint64_t>(data.attribute_count()) * sizeof(float);
-    const uint64_t available = cache->budget().headroom_bytes() + cache->budget().cache_bytes();
-    const uint64_t max_pinned = (available / 4) * 3 + ((available % 4) * 3) / 4;
-    return available > extra_working_bytes && splat_bytes <= max_pinned &&
-           extra_working_bytes <= max_pinned - splat_bytes;
+    return total;
 }
+
+struct PinnedChunks {
+    storage::ScopedPrepinClaim claim;
+    std::vector<splat::SplatChunkReadView> views;
+
+    bool empty() const noexcept { return this->views.empty(); }
+    size_t size() const noexcept { return this->views.size(); }
+    const splat::SplatChunkReadView* data() const noexcept { return this->views.data(); }
+    const splat::SplatChunkReadView* begin() const noexcept { return this->views.data(); }
+    const splat::SplatChunkReadView* end() const noexcept { return this->views.data() + this->views.size(); }
+    const splat::SplatChunkReadView& operator[](size_t index) const noexcept { return this->views[index]; }
+
+    void clear() noexcept {
+        this->views.clear();
+        this->claim.release();
+    }
+};
+
+namespace detail {
+struct PrepinHandoffSlot {
+    const splat::Splat* data = nullptr;
+    uint32_t mask = 0;
+    storage::ScopedPrepinClaim claim;
+};
+
+inline PrepinHandoffSlot& thread_prepin_handoff() noexcept {
+    thread_local PrepinHandoffSlot slot;
+    return slot;
+}
+} // namespace detail
+
+class ScopedPrepinHandoff {
+public:
+    ScopedPrepinHandoff(const splat::Splat& data, uint32_t mask, storage::ScopedPrepinClaim&& claim) noexcept
+        : prev_(std::exchange(detail::thread_prepin_handoff(), detail::PrepinHandoffSlot { &data, mask, std::move(claim) })) {}
+
+    ScopedPrepinHandoff(const ScopedPrepinHandoff&) = delete;
+    ScopedPrepinHandoff& operator=(const ScopedPrepinHandoff&) = delete;
+
+    ~ScopedPrepinHandoff() noexcept { detail::thread_prepin_handoff() = std::move(this->prev_); }
+
+private:
+    detail::PrepinHandoffSlot prev_;
+};
 
 struct RowOrder {
     std::span<const uint32_t> indices;
@@ -95,25 +145,6 @@ struct RowOrder {
         return this->indices.empty() ? i : static_cast<size_t>(this->indices[i]);
     }
 };
-
-inline Eigen::AlignedBox3f row_bounds(const splat::Splat& data, const RowOrder& order) {
-    return order.identity() ? splat::bounds(data) : splat::bounds(data, order.indices);
-}
-
-inline std::vector<splat::SplatChunkReadView> prepin_if_l1(
-    const splat::Splat& data, uint32_t mask, uint64_t extra_working_bytes = 64ULL << 20
-) {
-    std::vector<splat::SplatChunkReadView> pinned;
-    if (data.empty() || !can_prepin_l1(data, extra_working_bytes)) {
-        return pinned;
-    }
-    const size_t pages = data.page_count();
-    pinned.reserve(pages);
-    for (size_t page = 0; page < pages; ++page) {
-        pinned.push_back(data.pin_read_chunk(page, mask, storage::PinHint::Normal));
-    }
-    return pinned;
-}
 
 // Spans are borrowed until the next read. Callers must join parallel decoding
 // before advancing the reader. Compressed readers retain only a bounded window.
@@ -173,6 +204,93 @@ void parallel_rows(size_t rows, F&& run, size_t bytes_per_page = 0, size_t max_w
     }
 }
 
+inline Eigen::AlignedBox3f row_bounds(
+    const splat::Splat& data, std::span<const splat::SplatChunkReadView> pinned_chunks, const RowOrder& order
+) {
+    if (order.identity()) {
+        return splat::bounds(data);
+    }
+    if (pinned_chunks.empty()) {
+        return splat::bounds(data, order.indices);
+    }
+    Eigen::AlignedBox3f result(Eigen::Vector3f::Zero(), Eigen::Vector3f::Zero());
+    if (order.empty()) {
+        return result;
+    }
+    struct SliceBounds {
+        float min_x = std::numeric_limits<float>::infinity();
+        float min_y = std::numeric_limits<float>::infinity();
+        float min_z = std::numeric_limits<float>::infinity();
+        float max_x = -std::numeric_limits<float>::infinity();
+        float max_y = -std::numeric_limits<float>::infinity();
+        float max_z = -std::numeric_limits<float>::infinity();
+    };
+    const auto* chunks = pinned_chunks.data();
+    const auto scan_slice = [&](size_t begin, size_t end) -> SliceBounds {
+        SliceBounds sb;
+        for (size_t i = begin; i < end; ++i) {
+            const size_t idx = static_cast<size_t>(order.indices[i]);
+            const auto& chunk = chunks[idx >> splat::Splat::PAGE_SHIFT];
+            const size_t local = idx & splat::Splat::PAGE_MASK;
+            const float vx = chunk.x()[local];
+            const float vy = chunk.y()[local];
+            const float vz = chunk.z()[local];
+            if (vx < sb.min_x) {
+                sb.min_x = vx;
+            }
+            if (vx > sb.max_x) {
+                sb.max_x = vx;
+            }
+            if (vy < sb.min_y) {
+                sb.min_y = vy;
+            }
+            if (vy > sb.max_y) {
+                sb.max_y = vy;
+            }
+            if (vz < sb.min_z) {
+                sb.min_z = vz;
+            }
+            if (vz > sb.max_z) {
+                sb.max_z = vz;
+            }
+        }
+        return sb;
+    };
+    SliceBounds total;
+    if (order.size() > splat::Splat::PAGE_ROWS) {
+        const size_t pages = (order.size() + splat::Splat::PAGE_ROWS - 1) / splat::Splat::PAGE_ROWS;
+        std::vector<SliceBounds> partials(pages);
+        parallel_rows(order.size(), [&](size_t begin, size_t end) {
+            partials[begin >> splat::Splat::PAGE_SHIFT] = scan_slice(begin, end);
+        });
+        for (const auto& sb : partials) {
+            if (sb.min_x < total.min_x) {
+                total.min_x = sb.min_x;
+            }
+            if (sb.max_x > total.max_x) {
+                total.max_x = sb.max_x;
+            }
+            if (sb.min_y < total.min_y) {
+                total.min_y = sb.min_y;
+            }
+            if (sb.max_y > total.max_y) {
+                total.max_y = sb.max_y;
+            }
+            if (sb.min_z < total.min_z) {
+                total.min_z = sb.min_z;
+            }
+            if (sb.max_z > total.max_z) {
+                total.max_z = sb.max_z;
+            }
+        }
+    } else {
+        total = scan_slice(0, order.size());
+    }
+    result.min() = Eigen::Vector3f(total.min_x, total.min_y, total.min_z);
+    result.max() = Eigen::Vector3f(total.max_x, total.max_y, total.max_z);
+    return result;
+}
+
 template<std::invocable<size_t, size_t> F>
 void parallel_subrange(size_t count, size_t min_per_worker, size_t max_workers, F&& run_slice) {
     if (count < min_per_worker * 2 || max_workers <= 1) {
@@ -193,6 +311,42 @@ void parallel_subrange(size_t count, size_t min_per_worker, size_t max_workers, 
     for (size_t i = 0; i < pending.size(); ++i) {
         pending.get(i);
     }
+}
+
+inline PinnedChunks prepin_if_l1(
+    const splat::Splat& data, uint32_t mask, uint64_t extra_working_bytes = 64ULL << 20
+) {
+    PinnedChunks pinned;
+    if (data.empty()) {
+        return pinned;
+    }
+    auto& handoff = detail::thread_prepin_handoff();
+    if (handoff.data == &data && handoff.claim && (mask & ~handoff.mask) == 0) {
+        pinned.claim = std::move(handoff.claim);
+        handoff.data = nullptr;
+        handoff.mask = 0;
+    } else {
+        const auto cache = data.table().cache() ? data.table().cache() : storage::TieredCache::current();
+        if (cache) {
+            pinned.claim = cache->try_claim_prepin(splat_pin_bytes(data, mask), extra_working_bytes);
+            if (!pinned.claim) {
+                return pinned;
+            }
+        }
+    }
+    const size_t pages = data.page_count();
+    if (pages == 1) {
+        pinned.views.reserve(1);
+        pinned.views.push_back(data.pin_read_chunk(0, mask, storage::PinHint::Normal));
+    } else {
+        pinned.views.resize(pages);
+        parallel_subrange(pages, 1, std::min<size_t>(pages, 8), [&](size_t b, size_t e) {
+            for (size_t page = b; page < e; ++page) {
+                pinned.views[page] = data.pin_read_chunk(page, mask, storage::PinHint::Normal);
+            }
+        });
+    }
+    return pinned;
 }
 
 template<std::invocable<size_t, const splat::SplatChunkReadView&, size_t> F>

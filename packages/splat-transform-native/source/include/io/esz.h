@@ -13,6 +13,7 @@ public:
     void write(
         const std::filesystem::path& path, const splat::Splat& splat, std::span<const uint32_t> indices
     ) const override;
+    uint64_t prepin_extra_bytes(size_t row_count, uint32_t sh_degree) const noexcept override;
 
 private:
     bool high_precision_;

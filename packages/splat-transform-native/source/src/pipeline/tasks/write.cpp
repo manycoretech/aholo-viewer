@@ -1,7 +1,7 @@
 #include <pipeline/tasks/write.h>
-#include <storage/tiered_cache.h>
 #include <utility/logger.h>
 #include <utility/thread_pool.h>
+#include <storage/tiered_cache.h>
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
@@ -31,8 +31,38 @@ io::FileOptions file_options(const Json& config) {
     return options;
 }
 
-uint64_t estimate_write_working_bytes(const SplatPtr& data) noexcept {
-    return std::max<uint64_t>(48ULL << 20, static_cast<uint64_t>(data->size()) * 260ULL);
+uint64_t estimate_splat_pin_bytes(const splat::Splat& data, uint32_t degree) noexcept {
+    const size_t pages = data.page_count();
+    if (pages == 0) {
+        return 0;
+    }
+    const uint32_t mask = splat::ColBase | (degree > 0 ? splat::ColSH : 0);
+    const auto& table = data.table();
+    const auto& partitions = table.layout().partitions;
+    uint64_t total = 0;
+    for (size_t p_idx = 0; p_idx < partitions.size(); ++p_idx) {
+        const auto& part = partitions[p_idx];
+        if ((mask & (1u << part.partition_group)) == 0) {
+            continue;
+        }
+        if (part.partition_group == 3 && data.sh_degree == 0) {
+            continue;
+        }
+        const uint32_t tail_cap = table.page_capacity_rows(p_idx, pages - 1);
+        const size_t tail_bytes = tail_cap > 0 ? part.frame_byte_size(tail_cap) : part.page_byte_size;
+        total += static_cast<uint64_t>(pages - 1) * static_cast<uint64_t>(part.page_byte_size) +
+                 static_cast<uint64_t>(tail_bytes);
+    }
+    return total;
+}
+
+uint64_t estimate_write_working_bytes(const splat::Splat& data, const io::IFile& format) noexcept {
+    const uint32_t degree = std::min(data.sh_degree, format.max_sh_degree());
+    const uint64_t pin_bytes = estimate_splat_pin_bytes(data, degree);
+    const uint64_t rows = static_cast<uint64_t>(data.size());
+    const uint64_t extra = format.prepin_extra_bytes(data.size(), degree);
+    const uint64_t extra_headroom = extra > (64ULL << 20) ? extra : (16ULL << 20);
+    return std::max<uint64_t>(24ULL << 20, pin_bytes + rows * 8ULL + extra_headroom);
 }
 
 uint64_t compute_usable_write_limit(
@@ -43,8 +73,8 @@ uint64_t compute_usable_write_limit(
         return std::numeric_limits<uint64_t>::max();
     }
     const uint64_t limit = cache->budget().limit_bytes();
-    // Reserve 20% headroom for C++ allocator, OS overhead, and active L1 cache pages.
-    const uint64_t usable = (limit / 5) * 4 + ((limit % 5) * 4) / 5;
+    // Match TieredCache's 75% prepin pool so admitted workers never contend on try_claim_prepin.
+    const uint64_t usable = (limit / 4) * 3 + ((limit % 4) * 3) / 4;
     const uint64_t total_reserved = cache->budget().reserved_bytes();
     const uint64_t other_reserved =
         total_reserved > active_write_bytes ? (total_reserved - active_write_bytes) : 0;
@@ -64,6 +94,7 @@ struct SplatWrite {
     std::filesystem::path path;
     SplatPtr data;
     io::FileOptions options;
+    uint64_t working_bytes = 0;
     void operator()() const {
         io::write_splat(this->path, *this->data, this->options);
         this->data->demote_to_archive();
@@ -118,7 +149,13 @@ void write_resource(
                 continue;
             }
             const auto format = io::create_file(destination.extension().string(), options, io::FileOperation::Write);
-            SplatWrite write { destination, std::get<SplatPtr>(file.content), options };
+            const auto& splat_ptr = std::get<SplatPtr>(file.content);
+            SplatWrite write {
+                destination,
+                splat_ptr,
+                options,
+                estimate_write_working_bytes(*splat_ptr, *format),
+            };
             sh_truncated |= write.data->sh_degree > format->max_sh_degree();
             if (file.preserve_order || format->preserve_bundle_order()) {
                 write.options.enable_morton_sort = false;
@@ -149,12 +186,12 @@ void write_resource(
                             return;
                         }
                         const auto& write = cpu_files[file_idx];
-                        const uint64_t working_bytes = estimate_write_working_bytes(write.data);
+                        const uint64_t working_bytes = write.working_bytes;
                         uint64_t reserve_bytes = 0;
 
                         if (!unlimited) {
                             const uint64_t limit = cache->budget().limit_bytes();
-                            const uint64_t usable_cap = (limit / 5) * 4 + ((limit % 5) * 4) / 5;
+                            const uint64_t usable_cap = (limit / 4) * 3 + ((limit % 4) * 3) / 4;
                             std::unique_lock lock(gate.mutex);
                             gate.cv.wait(lock, [&] {
                                 if (gate.failed.load(std::memory_order_acquire)) {
@@ -197,10 +234,6 @@ void write_resource(
                         } release_guard { gate, reserve_bytes, !unlimited };
 
                         try {
-                            storage::ScopedReservation write_reservation;
-                            if (!unlimited) {
-                                write_reservation = cache->budget().reserve_compute(reserve_bytes);
-                            }
                             progress(write.path);
                             write();
                         } catch (...) {

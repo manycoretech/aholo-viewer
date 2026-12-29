@@ -5,9 +5,9 @@
 #include <codec/quantization.h>
 #include <io/resource.h>
 #include <spatial/clustering.h>
-#include <storage/tiered_cache.h>
 #include <utility/logger.h>
 #include <utility/thread_pool.h>
+#include <storage/tiered_cache.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -331,7 +331,7 @@ EncodedTextures encode_sog_means(
 ) {
     auto elapsed = utility::logger().time("SOG encoding means");
     EncodedTextures result;
-    const auto bounds = row_bounds(data, order);
+    const auto bounds = row_bounds(data, pinned_chunks, order);
     Bytes low(image_size, std::byte { 255 }), high(image_size, std::byte { 255 });
     std::array<float, 3> mins {}, scales {};
     for (size_t c = 0; c < 3; ++c) {
@@ -470,7 +470,7 @@ void write_sog_to_zip(
     }
 
     auto pinned_chunks = order.empty()
-                             ? std::vector<splat::SplatChunkReadView> {}
+                             ? PinnedChunks {}
                              : prepin_if_l1(
                                    data, splat::ColBase,
                                    std::max<uint64_t>(64ULL << 20, per_task_bytes * texture_workers)

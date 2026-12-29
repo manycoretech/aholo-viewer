@@ -1,11 +1,11 @@
-#include <splat/attribute_view.h>
 #include <splat/splat.h>
-#include <storage/memory_budget.h>
-#include <storage/tiered_cache.h>
+#include <splat/attribute_view.h>
 #include <utility/parallel.h>
 #include <utility/radix_sort.h>
 #include <utility/thread_pool.h>
 #include <Eigen/Dense>
+#include <storage/memory_budget.h>
+#include <storage/tiered_cache.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -39,8 +39,7 @@ storage::TableSchema make_splat_schema(uint32_t sh_degree) {
                 .arity = 1,
                 .tier = storage::ResidencyTier::Hot,
                 .pattern = storage::AccessPattern::ColumnarSoA,
-                .partition_group = 0
-            }
+                .partition_group = 0 }
         );
     }
 
@@ -53,8 +52,7 @@ storage::TableSchema make_splat_schema(uint32_t sh_degree) {
                 .arity = 1,
                 .tier = storage::ResidencyTier::Warm,
                 .pattern = storage::AccessPattern::ColumnarSoA,
-                .partition_group = 1
-            }
+                .partition_group = 1 }
         );
     }
     {
@@ -79,8 +77,7 @@ storage::TableSchema make_splat_schema(uint32_t sh_degree) {
                 .arity = 1,
                 .tier = storage::ResidencyTier::Warm,
                 .pattern = storage::AccessPattern::ColumnarSoA,
-                .partition_group = 2
-            }
+                .partition_group = 2 }
         );
     }
 
@@ -93,8 +90,7 @@ storage::TableSchema make_splat_schema(uint32_t sh_degree) {
                 .arity = static_cast<uint32_t>(SH_COUNTS[sh_degree]),
                 .tier = storage::ResidencyTier::Cold,
                 .pattern = storage::AccessPattern::RowMajorTuple,
-                .partition_group = 3
-            }
+                .partition_group = 3 }
         );
     }
 
@@ -135,21 +131,36 @@ template<typename Chunk>
 auto scalar_column(Chunk& chunk, size_t attr) noexcept {
     using Elem = std::conditional_t<std::is_const_v<Chunk>, const float, float>;
     switch (attr) {
-    case X: return chunk.x();
-    case Y: return chunk.y();
-    case Z: return chunk.z();
-    case ScaleX: return chunk.scale_x();
-    case ScaleY: return chunk.scale_y();
-    case ScaleZ: return chunk.scale_z();
-    case QuatX: return chunk.quat_x();
-    case QuatY: return chunk.quat_y();
-    case QuatZ: return chunk.quat_z();
-    case QuatW: return chunk.quat_w();
-    case Red: return chunk.red();
-    case Green: return chunk.green();
-    case Blue: return chunk.blue();
-    case Alpha: return chunk.alpha();
-    default: return std::span<Elem> {};
+    case X:
+        return chunk.x();
+    case Y:
+        return chunk.y();
+    case Z:
+        return chunk.z();
+    case ScaleX:
+        return chunk.scale_x();
+    case ScaleY:
+        return chunk.scale_y();
+    case ScaleZ:
+        return chunk.scale_z();
+    case QuatX:
+        return chunk.quat_x();
+    case QuatY:
+        return chunk.quat_y();
+    case QuatZ:
+        return chunk.quat_z();
+    case QuatW:
+        return chunk.quat_w();
+    case Red:
+        return chunk.red();
+    case Green:
+        return chunk.green();
+    case Blue:
+        return chunk.blue();
+    case Alpha:
+        return chunk.alpha();
+    default:
+        return std::span<Elem> {};
     }
 }
 
@@ -587,8 +598,8 @@ void Gaussian::set_covariance(const Eigen::Matrix3f& covariance) {
     }
 
     for (int iter = 0;
-         iter < 16 && (eigen_values[0] == 0.0f || eigen_values[1] == 0.0f || eigen_values[2] == 0.0f);
-         ++iter) {
+        iter < 16 && (eigen_values[0] == 0.0f || eigen_values[1] == 0.0f || eigen_values[2] == 0.0f);
+        ++iter) {
         matrix(0, 0) += std::max(std::abs(matrix(0, 0)) * 0.0001f, std::numeric_limits<float>::epsilon());
         matrix(1, 1) += std::max(std::abs(matrix(1, 1)) * 0.0001f, std::numeric_limits<float>::epsilon());
         matrix(2, 2) += std::max(std::abs(matrix(2, 2)) * 0.0001f, std::numeric_limits<float>::epsilon());
@@ -1362,22 +1373,50 @@ void Splat::compute_compact_bounding_box() {
         ref_res = cache->budget().reserve_compute(ref_bytes);
     }
 
-    std::vector<std::pair<uint32_t, float>> ref;
-    ref.reserve(n);
+    auto area_metric = [](float sx, float sy, float sz) noexcept -> float {
+        constexpr float P = 1.6075f;
+        const float ax = std::abs(sx);
+        const float ay = std::abs(sy);
+        const float az = std::abs(sz);
+        return std::pow(ax * ay, P) + std::pow(ax * az, P) + std::pow(ay * az, P);
+    };
+
+    auto ref = std::make_unique_for_overwrite<std::pair<uint32_t, float>[]>(n);
     const size_t pages = this->page_count();
-    for (size_t page = 0; page < pages; ++page) {
-        const auto chunk = this->pin_read_chunk(page, ColShape, storage::PinHint::Streaming);
-        const size_t start = chunk.start_row();
-        const size_t count = chunk.count();
-        const auto sxs = chunk.scale_x();
-        const auto sys = chunk.scale_y();
-        const auto szs = chunk.scale_z();
-        for (size_t i = 0; i < count; ++i) {
-            ref.emplace_back(
-                static_cast<uint32_t>(start + i), Gaussian::area(Eigen::Vector3f(sxs[i], sys[i], szs[i]))
-            );
-        }
+    auto& pool = utility::threading::default_pool();
+    const size_t max_page_w =
+        pages <= 1 ? size_t { 1 }
+                   : (pool.owns_current_thread() ? std::min<size_t>(pages, 4)
+                                                 : std::min<size_t>(pages, pool.thread_count()));
+    const auto& parts = this->table_.layout().partitions;
+    const uint64_t shape_page_bytes = parts.size() > 1 ? static_cast<uint64_t>(parts[1].page_byte_size) : 0ULL;
+    const uint64_t geom_page_bytes =
+        (parts.size() > 0 ? static_cast<uint64_t>(parts[0].page_byte_size) : 0ULL) + shape_page_bytes;
+
+    uint32_t pass1_workers = static_cast<uint32_t>(max_page_w);
+    if (pass1_workers > 1 && cache) {
+        pass1_workers =
+            cache->budget().recommended_concurrency(std::max<uint64_t>(1, shape_page_bytes), pass1_workers);
     }
+    utility::threading::parallel_chunks(
+        pages,
+        1,
+        [&](size_t pb, size_t pe) {
+            auto* ref_ptr = ref.get();
+            for (size_t page = pb; page < pe; ++page) {
+                const auto chunk = this->pin_read_chunk(page, ColShape, storage::PinHint::Streaming);
+                const size_t start = chunk.start_row();
+                const size_t count = chunk.count();
+                const auto sxs = chunk.scale_x();
+                const auto sys = chunk.scale_y();
+                const auto szs = chunk.scale_z();
+                for (size_t i = 0; i < count; ++i) {
+                    ref_ptr[start + i] = { static_cast<uint32_t>(start + i), area_metric(sxs[i], sys[i], szs[i]) };
+                }
+            }
+        },
+        pass1_workers
+    );
 
     size_t needed = static_cast<size_t>(static_cast<double>(n) * 0.95);
     if (needed == 0) {
@@ -1395,7 +1434,7 @@ void Splat::compute_compact_bounding_box() {
             }
             return a.first < b.first;
         };
-        std::nth_element(ref.begin(), ref.begin() + static_cast<std::ptrdiff_t>(needed), ref.end(), cmp_area);
+        std::nth_element(ref.get(), ref.get() + static_cast<std::ptrdiff_t>(needed), ref.get() + n, cmp_area);
     }
 
     if (pages == 1) {
@@ -1410,8 +1449,9 @@ void Splat::compute_compact_bounding_box() {
         const auto qys = chunk.quat_y();
         const auto qzs = chunk.quat_z();
         const auto qws = chunk.quat_w();
+        const auto* ref_ptr = ref.get();
         for (size_t i = 0; i < needed; ++i) {
-            const uint32_t idx = ref[i].first;
+            const uint32_t idx = ref_ptr[i].first;
             Eigen::Quaternionf rot;
             rot.coeffs() = Eigen::Vector4f(qxs[idx], qys[idx], qzs[idx], qws[idx]);
             this->bounding_box.extend(
@@ -1426,14 +1466,24 @@ void Splat::compute_compact_bounding_box() {
     // Multi-page: record kept rows in a compact bitset (N/8 bytes) and free `ref` before Pass 2
     // so Pass 2 streams ColGeometry pages sequentially with zero random page faults.
     std::vector<uint64_t> kept((n + 63) / 64, 0);
-    for (size_t i = 0; i < needed; ++i) {
-        const uint32_t idx = ref[i].first;
-        kept[idx >> 6] |= (uint64_t { 1 } << (idx & 63));
+    {
+        const auto* ref_ptr = ref.get();
+        for (size_t i = 0; i < needed; ++i) {
+            const uint32_t idx = ref_ptr[i].first;
+            kept[idx >> 6] |= (uint64_t { 1 } << (idx & 63));
+        }
     }
-    std::vector<std::pair<uint32_t, float>>().swap(ref);
+    ref.reset();
     ref_res.release();
 
-    for (size_t page = 0; page < pages; ++page) {
+    uint32_t pass2_workers = static_cast<uint32_t>(max_page_w);
+    if (pass2_workers > 1 && cache) {
+        pass2_workers =
+            cache->budget().recommended_concurrency(std::max<uint64_t>(1, geom_page_bytes), pass2_workers);
+    }
+
+    auto scan_kept_page = [&](size_t page) -> Eigen::AlignedBox3f {
+        Eigen::AlignedBox3f page_box;
         const auto chunk = this->pin_read_chunk(page, ColGeometry, storage::PinHint::Streaming);
         const size_t start = chunk.start_row();
         const size_t count = chunk.count();
@@ -1454,12 +1504,35 @@ void Splat::compute_compact_bounding_box() {
             }
             Eigen::Quaternionf rot;
             rot.coeffs() = Eigen::Vector4f(qxs[i], qys[i], qzs[i], qws[i]);
-            this->bounding_box.extend(
+            page_box.extend(
                 Gaussian::bounding_box(
                     Eigen::Vector3f(xs[i], ys[i], zs[i]), Eigen::Vector3f(sxs[i], sys[i], szs[i]), rot
                 )
             );
         }
+        return page_box;
+    };
+
+    if (pass2_workers <= 1) {
+        for (size_t page = 0; page < pages; ++page) {
+            this->bounding_box.extend(scan_kept_page(page));
+        }
+        return;
+    }
+
+    std::vector<Eigen::AlignedBox3f> page_boxes(pages);
+    utility::threading::parallel_chunks(
+        pages,
+        1,
+        [&](size_t pb, size_t pe) {
+            for (size_t page = pb; page < pe; ++page) {
+                page_boxes[page] = scan_kept_page(page);
+            }
+        },
+        pass2_workers
+    );
+    for (size_t page = 0; page < pages; ++page) {
+        this->bounding_box.extend(page_boxes[page]);
     }
 }
 
@@ -1848,12 +1921,24 @@ Eigen::AlignedBox3f bounds(const Splat& data, std::span<const uint32_t> indices)
     HotPointCursor cursor(data);
     for (uint32_t index : indices) {
         const auto p = cursor.at(index);
-        if (p.x() < min_x) min_x = p.x();
-        if (p.x() > max_x) max_x = p.x();
-        if (p.y() < min_y) min_y = p.y();
-        if (p.y() > max_y) max_y = p.y();
-        if (p.z() < min_z) min_z = p.z();
-        if (p.z() > max_z) max_z = p.z();
+        if (p.x() < min_x) {
+            min_x = p.x();
+        }
+        if (p.x() > max_x) {
+            max_x = p.x();
+        }
+        if (p.y() < min_y) {
+            min_y = p.y();
+        }
+        if (p.y() > max_y) {
+            max_y = p.y();
+        }
+        if (p.z() < min_z) {
+            min_z = p.z();
+        }
+        if (p.z() > max_z) {
+            max_z = p.z();
+        }
     }
     result.min() = Eigen::Vector3f(min_x, min_y, min_z);
     result.max() = Eigen::Vector3f(max_x, max_y, max_z);
@@ -1933,7 +2018,7 @@ Eigen::AlignedBox3f dense_bounds(const Splat& data, float ratio) {
                 for (size_t w = wb; w < we; ++w) {
                     if (w == 0) {
                         for (size_t page = next_page.fetch_add(1, std::memory_order_relaxed); page < pages;
-                             page = next_page.fetch_add(1, std::memory_order_relaxed)) {
+                            page = next_page.fetch_add(1, std::memory_order_relaxed)) {
                             accumulate_page(page, bins);
                         }
                     } else {
@@ -1942,7 +2027,7 @@ Eigen::AlignedBox3f dense_bounds(const Splat& data, float ratio) {
                             local_bins[axis].assign(BIN_COUNT, 0u);
                         }
                         for (size_t page = next_page.fetch_add(1, std::memory_order_relaxed); page < pages;
-                             page = next_page.fetch_add(1, std::memory_order_relaxed)) {
+                            page = next_page.fetch_add(1, std::memory_order_relaxed)) {
                             accumulate_page(page, local_bins);
                         }
                     }

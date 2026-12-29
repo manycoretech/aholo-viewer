@@ -266,6 +266,137 @@ void compact_block_bounds() {
         }
     }
 }
+void split_random_vs_morton_and_plane_culling() {
+    // Multi-page (> 140,000 SH1 rows = 3 pages) block::split parity across:
+    // 1) Completely uniformly shuffled random order vs Morton-sorted spatial order,
+    // 2) Boundary-straddling rotated ellipsoids, non-unit quaternions, zero/negative scales,
+    // 3) Both compute_leaf_bounds = true and compute_leaf_bounds = false under tight L2 spill budget.
+    constexpr size_t N = 140000;
+    auto build_cloud = [&]() {
+        splat::Splat cloud(N, 1);
+        uint32_t rng = 0xA5A5F00Du;
+        auto next_u01 = [&]() -> float {
+            rng = rng * 1664525u + 1013904223u;
+            return static_cast<float>(rng >> 8) * (1.0f / 16777216.0f);
+        };
+        for (size_t page = 0; page < cloud.page_count(); ++page) {
+            auto chunk = cloud.pin_write_chunk(page, splat::ColAll, true);
+            auto xs = chunk.x(), ys = chunk.y(), zs = chunk.z(), alphas = chunk.alpha();
+            auto sxs = chunk.scale_x(), sys = chunk.scale_y(), szs = chunk.scale_z();
+            auto qxs = chunk.quat_x(), qys = chunk.quat_y(), qzs = chunk.quat_z(), qws = chunk.quat_w();
+            auto rs = chunk.red(), gs = chunk.green(), bs = chunk.blue();
+            for (size_t local = 0; local < chunk.count(); ++local) {
+                const size_t i = chunk.start_row() + local;
+                // Mix 4 spatial quadrants + intentional split-plane straddlers near x=0, y=0, z=0.
+                const bool straddler = (i % 17 == 0);
+                xs[local] = straddler ? (next_u01() - 0.5f) * 0.08f : ((i & 1) ? 10.0f : -10.0f) + (next_u01() - 0.5f) * 4.0f;
+                ys[local] = straddler ? (next_u01() - 0.5f) * 0.08f : ((i & 2) ? 10.0f : -10.0f) + (next_u01() - 0.5f) * 4.0f;
+                zs[local] = straddler ? (next_u01() - 0.5f) * 0.08f : ((i & 4) ? 5.0f : -5.0f) + (next_u01() - 0.5f) * 2.0f;
+                sxs[local] = (i % 53 == 0) ? -0.15f : 0.05f + next_u01() * 0.1f;
+                sys[local] = (i % 61 == 0) ? 0.0f : 0.04f + next_u01() * 0.08f;
+                szs[local] = 0.03f + next_u01() * 0.07f;
+
+                Eigen::Quaternionf q(
+                    Eigen::AngleAxisf(next_u01() * 3.1415926f, Eigen::Vector3f(0.4f, -0.7f, 0.5f).normalized())
+                );
+                q.normalize();
+                // Exercise non-unit quaternions on a subset of rows to test fallback path parity.
+                const float q_scale = (i % 41 == 0) ? 1.35f : ((i % 43 == 0) ? 0.65f : 1.0f);
+                qxs[local] = q.x() * q_scale;
+                qys[local] = q.y() * q_scale;
+                qzs[local] = q.z() * q_scale;
+                qws[local] = q.w() * q_scale;
+
+                // Encode unique row tag in red/alpha/sh_rest to verify lossless permutation across multi-page scatter.
+                rs[local] = static_cast<float>(i);
+                gs[local] = static_cast<float>(i % 1024) * 0.25f;
+                bs[local] = -static_cast<float>(i % 512) * 0.5f;
+                alphas[local] = 0.85f;
+                auto sh = chunk.sh_row(local);
+                for (size_t k = 0; k < sh.size(); ++k) {
+                    sh[k] = static_cast<float>((i + k) % 251) * 0.01f;
+                }
+            }
+        }
+        return cloud;
+    };
+
+    for (const auto normal : { splat::block::SplitNormal::None, splat::block::SplitNormal::Z }) {
+        storage::ScopedCacheScope scope(
+            storage::TieredCacheConfig { .memory_limit_bytes = 12ULL * 1024ULL * 1024ULL, .cache_dir = {} }
+        );
+        splat::Splat random_cloud = build_cloud();
+        const auto morton_perm = splat::morton_order(random_cloud);
+        splat::Splat morton_cloud = random_cloud.select(morton_perm);
+
+        random_cloud.compute_bounding_box();
+        morton_cloud.compute_bounding_box();
+        require(
+            random_cloud.bounding_box.min().isApprox(morton_cloud.bounding_box.min(), 1e-5f) &&
+                random_cloud.bounding_box.max().isApprox(morton_cloud.bounding_box.max(), 1e-5f),
+            "Bounding box differed between random and Morton-ordered clouds"
+        );
+        // Align root bounding box identically so octree split planes match bit-for-bit.
+        morton_cloud.bounding_box = random_cloud.bounding_box;
+
+        splat::Splat random_copy = random_cloud;
+        const auto random_leaves = splat::block::split(std::move(random_cloud), 0.28f, normal, true);
+        const auto random_no_bbox = splat::block::split(std::move(random_copy), 0.28f, normal, false);
+        const auto morton_leaves = splat::block::split(std::move(morton_cloud), 0.28f, normal, true);
+
+        require(
+            random_leaves.size() > 1 && random_leaves.size() == morton_leaves.size() &&
+                random_leaves.size() == random_no_bbox.size(),
+            "Leaf count diverged between random order, Morton order, or compute_leaf_bounds=false"
+        );
+
+        std::vector<uint8_t> seen(N, 0);
+        size_t total_rows = 0;
+        for (size_t l = 0; l < random_leaves.size(); ++l) {
+            require(
+                random_leaves[l].size() == morton_leaves[l].size() &&
+                    random_leaves[l].size() == random_no_bbox[l].size(),
+                "Per-leaf Gaussian count diverged between random order and Morton order"
+            );
+            require(
+                random_leaves[l].bounding_box.min().isApprox(morton_leaves[l].bounding_box.min(), 1e-5f) &&
+                    random_leaves[l].bounding_box.max().isApprox(morton_leaves[l].bounding_box.max(), 1e-5f),
+                "Compact leaf bounding box diverged between random order and Morton order"
+            );
+            total_rows += random_leaves[l].size();
+
+            std::vector<uint32_t> ids_rand, ids_morton;
+            ids_rand.reserve(random_leaves[l].size());
+            ids_morton.reserve(morton_leaves[l].size());
+            for (size_t p = 0; p < random_leaves[l].page_count(); ++p) {
+                const auto cr = random_leaves[l].pin_read_chunk(p, splat::ColAll);
+                const auto cn = random_no_bbox[l].pin_read_chunk(p, splat::ColAll);
+                const auto cm = morton_leaves[l].pin_read_chunk(p, splat::ColAll);
+                for (size_t r = 0; r < cr.count(); ++r) {
+                    require(
+                        cr.red()[r] == cn.red()[r] && cr.sh_row(r)[0] == cn.sh_row(r)[0] &&
+                            cr.sh_row(r)[8] == cn.sh_row(r)[8],
+                        "compute_leaf_bounds=false scatter output differed from compute_leaf_bounds=true"
+                    );
+                    const auto id_r = static_cast<uint32_t>(cr.red()[r]);
+                    const auto id_m = static_cast<uint32_t>(cm.red()[r]);
+                    require(id_r < N && seen[id_r] == 0, "Duplicate or out-of-range Gaussian ID in split output");
+                    seen[id_r] = 1;
+                    ids_rand.push_back(id_r);
+                    ids_morton.push_back(id_m);
+                }
+            }
+            // Within random_leaves[l], original row IDs must remain strictly increasing!
+            require(
+                std::is_sorted(ids_rand.begin(), ids_rand.end()),
+                "Multi-page destination-parallel scatter broke deterministic source row ordering"
+            );
+            std::sort(ids_morton.begin(), ids_morton.end());
+            require(ids_rand == ids_morton, "Leaf membership set differed between random and Morton inputs");
+        }
+        require(total_rows == N, "Total split rows did not equal input count");
+    }
+}
 void voxel_geometry() {
     splat::Gaussian point;
     point.scale = { 1, 2, 3 };
@@ -878,6 +1009,7 @@ int main() {
         center_bounds();
         gaussian_bounds();
         compact_block_bounds();
+        split_random_vs_morton_and_plane_culling();
         lod_memory_limit_warning();
         voxel_geometry();
         voxel_selection();

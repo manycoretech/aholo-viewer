@@ -8,9 +8,9 @@
 #include <io/sog.h>
 #include <io/splat.h>
 #include <io/spz.h>
-#include <storage/tiered_cache.h>
 #include <utility/logger.h>
 #include <utility/string.h>
+#include <storage/tiered_cache.h>
 #include <cstdint>
 #include <limits>
 
@@ -132,21 +132,30 @@ void write_splat(const std::filesystem::path& path, const splat::Splat& splat, c
     }
     // Pre-permute out-of-core clouds partition-by-partition so multi-pass writers
     // scan sequentially without random L2 cold-SH page thrashing. Skip when all
-    // pages can be pre-pinned in L1 RAM (avoiding an extra full Splat copy), and
-    // skip SOG because its SH clustering reads sequentially via FeatureView and
-    // depends on input row ordering.
-    const bool should_pre_permute = format->name() != "SOG" && !can_prepin_l1(splat);
-    if (should_pre_permute) {
-        splat::Splat source = splat;
-        if (maximum < source.sh_degree) {
-            source.limit_sh_degree(maximum);
-        }
-        splat::Splat ordered = std::move(source).select(indices);
-        std::vector<uint32_t>().swap(indices);
-        index_reservation.release();
-        format->write(path, ordered, {});
+    // pages can be atomically claimed and pre-pinned in L1 RAM (avoiding an extra
+    // full Splat copy and L2 spill), and skip SOG because its SH clustering reads
+    // sequentially via FeatureView and depends on input row ordering.
+    if (format->name() == "SOG") {
+        format->write(path, splat, indices);
         return;
     }
-    format->write(path, splat, indices);
+    const uint32_t degree = std::min(splat.sh_degree, maximum);
+    const uint32_t pin_mask = splat::ColBase | (degree > 0 ? splat::ColSH : 0);
+    const uint64_t extra = format->prepin_extra_bytes(indices.size(), degree);
+    storage::ScopedPrepinClaim claim =
+        cache ? cache->try_claim_prepin(splat_pin_bytes(splat, pin_mask), extra) : storage::ScopedPrepinClaim {};
+    if (!cache || claim) {
+        ScopedPrepinHandoff handoff(splat, pin_mask, std::move(claim));
+        format->write(path, splat, indices);
+        return;
+    }
+    splat::Splat source = splat;
+    if (maximum < source.sh_degree) {
+        source.limit_sh_degree(maximum);
+    }
+    splat::Splat ordered = std::move(source).select(indices);
+    std::vector<uint32_t>().swap(indices);
+    index_reservation.release();
+    format->write(path, ordered, {});
 }
 } // namespace splat_transform::io

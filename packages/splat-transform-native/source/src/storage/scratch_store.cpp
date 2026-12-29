@@ -1,6 +1,6 @@
-#include <storage/schema.h>
 #include <storage/scratch_store.h>
 #include <utility/logger.h>
+#include <storage/schema.h>
 #include <zstd.h>
 #include <algorithm>
 #include <array>
@@ -27,10 +27,10 @@
 #endif
 #include <Windows.h>
 #else
-#include <cerrno>
 #include <fcntl.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <cerrno>
 #endif
 
 namespace splat_transform::storage {
@@ -38,7 +38,7 @@ namespace {
 
 constexpr size_t EXTENT_ALIGNMENT = PAGE_ALIGNMENT;
 constexpr size_t COMPRESSION_MIN_BYTES = 65536;
-constexpr size_t MAX_RETAINED_TLS_SCRATCH_BYTES = 1ULL << 20; // 1 MiB cap per worker thread
+constexpr size_t MAX_RETAINED_TLS_SCRATCH_BYTES = 20ULL << 20; // 20 MiB cap covers 65536-row SH4 ZSTD_compressBound
 constexpr int32_t ZSTD_SCRATCH_LEVEL = -4;
 constexpr size_t MAX_IO_CHUNK_BYTES = 1ULL << 30; // 1 GiB per syscall
 constexpr uint64_t SPACE_RECHECK_INTERVAL = 16ULL * 1024ULL * 1024ULL;
@@ -463,8 +463,7 @@ struct ScratchStore::Impl {
     }
 
     template<bool Write>
-    void transfer_all(uint64_t offset, std::conditional_t<Write, const std::byte*, std::byte*> ptr, size_t remaining)
-        const {
+    void transfer_all(uint64_t offset, std::conditional_t<Write, const std::byte*, std::byte*> ptr, size_t remaining) const {
         uint64_t pos = offset;
 #if defined(_WIN32)
         const HANDLE ev = thread_local_io_event();

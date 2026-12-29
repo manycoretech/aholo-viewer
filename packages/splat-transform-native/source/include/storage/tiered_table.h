@@ -154,6 +154,7 @@ public:
 
     // Drops or replaces a single partition without touching other partitions (e.g., O(1) SH truncation).
     void drop_tail_partitions(size_t keep_partition_count);
+    void reset_partition_pages(size_t partition_index, size_t page_begin, size_t page_end);
     std::shared_ptr<PageControlBlock> share_page_block(size_t partition_index, size_t page_index) const noexcept;
     void set_shared_page_block(size_t partition_index, size_t page_index, std::shared_ptr<PageControlBlock> block);
 
@@ -231,7 +232,7 @@ private:
 
 // Convenience 1-partition typed out-of-core array backed by TieredTable.
 template<typename T>
-    requires (std::is_trivially_copyable_v<T> && alignof(T) <= SIMD_ALIGNMENT)
+    requires(std::is_trivially_copyable_v<T> && alignof(T) <= SIMD_ALIGNMENT)
 class TieredArray {
 public:
     TieredArray() = default;

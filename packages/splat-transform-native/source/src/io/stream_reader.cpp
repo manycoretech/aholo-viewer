@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <exception>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -34,7 +35,8 @@ struct GzipState {
             remaining == std::numeric_limits<size_t>::max()) {
             return;
         }
-        size_t slot_bytes = GZIP_BUFFER_BYTES;
+        size_t num_slots = 8;
+        size_t slot_bytes = 16ULL << 20;
         const auto cache = storage::TieredCache::current();
         const bool constrained = cache && !cache->budget().is_unlimited();
         if (constrained) {
@@ -42,13 +44,28 @@ struct GzipState {
             if (limit < (128ULL << 20)) {
                 return;
             }
-            if (limit <= (1ULL << 30)) {
+            if (limit < (1ULL << 30)) {
+                num_slots = 4;
                 slot_bytes = 2ULL << 20;
+            } else if (limit < (2ULL << 30)) {
+                num_slots = 4;
+                slot_bytes = GZIP_BUFFER_BYTES;
             }
-            this->buffer_reservation_ = cache->budget().reserve_compute(static_cast<uint64_t>(slot_bytes) * 2);
         }
-        this->front_.resize(slot_bytes);
-        this->back_.resize(slot_bytes);
+        const uint64_t scaled_remaining = remaining > std::numeric_limits<uint64_t>::max() / 4
+                                              ? std::numeric_limits<uint64_t>::max()
+                                              : static_cast<uint64_t>(remaining) * 4;
+        const uint64_t max_ring = std::max<uint64_t>(static_cast<uint64_t>(slot_bytes) * 2, scaled_remaining);
+        num_slots = static_cast<size_t>(std::clamp<uint64_t>(max_ring / slot_bytes, 2, num_slots));
+        if (constrained) {
+            this->buffer_reservation_ =
+                cache->budget().reserve_compute(static_cast<uint64_t>(num_slots) * static_cast<uint64_t>(slot_bytes));
+        }
+        this->slot_bytes_ = slot_bytes;
+        this->slots_.resize(num_slots);
+        for (auto& slot : this->slots_) {
+            slot.data = std::make_unique_for_overwrite<std::byte[]>(slot_bytes);
+        }
         this->async_ = true;
         this->producer_ = std::jthread([this](std::stop_token stop) { this->producer_loop(std::move(stop)); });
     }
@@ -57,6 +74,11 @@ struct GzipState {
     }
 
 private:
+    struct Slot {
+        std::unique_ptr<std::byte[]> data;
+        size_t len = 0;
+    };
+
     size_t inflate_some(std::span<std::byte> output) {
         if (this->finished_) {
             return 0;
@@ -102,23 +124,29 @@ private:
     }
 
     void producer_loop(std::stop_token stop) {
+        const size_t num_slots = this->slots_.size();
+        size_t write_idx = 0;
         try {
             while (!stop.stop_requested()) {
                 {
                     std::unique_lock lock(this->mutex_);
-                    this->cv_.wait(lock, stop, [&] { return !this->back_ready_; });
+                    this->cv_.wait(lock, stop, [&] { return this->filled_ < num_slots; });
                     if (stop.stop_requested()) {
                         return;
                     }
                 }
-                const size_t got = this->inflate_some(this->back_);
+                const size_t got =
+                    this->inflate_some(std::span<std::byte>(this->slots_[write_idx].data.get(), this->slot_bytes_));
                 {
                     std::lock_guard lock(this->mutex_);
-                    this->back_len_ = got;
-                    this->back_ready_ = got > 0;
+                    if (got > 0) {
+                        this->slots_[write_idx].len = got;
+                        write_idx = (write_idx + 1) % num_slots;
+                        ++this->filled_;
+                    }
                     if (got == 0 || this->finished_) {
                         this->producer_done_ = true;
-                        this->cv_.notify_one();
+                        this->cv_.notify_all();
                         return;
                     }
                 }
@@ -128,32 +156,42 @@ private:
             std::lock_guard lock(this->mutex_);
             this->producer_error_ = std::current_exception();
             this->producer_done_ = true;
-            this->cv_.notify_one();
+            this->cv_.notify_all();
         }
     }
 
     size_t read_async(std::span<std::byte> output) {
+        const size_t num_slots = this->slots_.size();
         size_t copied = 0;
         while (copied < output.size()) {
-            if (this->front_pos_ == this->front_len_) {
+            if (!this->has_active_slot_) {
                 std::unique_lock lock(this->mutex_);
-                this->cv_.wait(lock, [&] { return this->back_ready_ || this->producer_done_; });
-                if (!this->back_ready_) {
+                this->cv_.wait(lock, [&] { return this->filled_ > 0 || this->producer_done_; });
+                if (this->filled_ == 0) {
                     if (this->producer_error_) {
                         std::rethrow_exception(this->producer_error_);
                     }
                     break;
                 }
-                this->front_.swap(this->back_);
-                this->front_len_ = this->back_len_;
-                this->front_pos_ = 0;
-                this->back_ready_ = false;
+                this->active_pos_ = 0;
+                this->active_len_ = this->slots_[this->read_idx_].len;
+                this->has_active_slot_ = true;
+            }
+            const size_t take = std::min(output.size() - copied, this->active_len_ - this->active_pos_);
+            std::memcpy(
+                output.data() + copied, this->slots_[this->read_idx_].data.get() + this->active_pos_, take
+            );
+            copied += take;
+            this->active_pos_ += take;
+            if (this->active_pos_ == this->active_len_) {
+                this->has_active_slot_ = false;
+                this->read_idx_ = (this->read_idx_ + 1) % num_slots;
+                {
+                    std::lock_guard lock(this->mutex_);
+                    --this->filled_;
+                }
                 this->cv_.notify_one();
             }
-            const size_t take = std::min(output.size() - copied, this->front_len_ - this->front_pos_);
-            std::memcpy(output.data() + copied, this->front_.data() + this->front_pos_, take);
-            copied += take;
-            this->front_pos_ += take;
         }
         return copied;
     }
@@ -162,11 +200,13 @@ private:
     InflateHandle inflate_;
     bool finished_ = false, input_ended_ = false, async_ = false;
     storage::ScopedReservation buffer_reservation_;
-    Bytes front_, back_;
-    size_t front_pos_ = 0, front_len_ = 0, back_len_ = 0;
+    size_t slot_bytes_ = 0;
+    std::vector<Slot> slots_;
+    size_t read_idx_ = 0, active_pos_ = 0, active_len_ = 0, filled_ = 0;
+    bool has_active_slot_ = false;
     std::mutex mutex_;
     std::condition_variable_any cv_;
-    bool back_ready_ = false, producer_done_ = false;
+    bool producer_done_ = false;
     std::exception_ptr producer_error_;
     std::jthread producer_;
 };

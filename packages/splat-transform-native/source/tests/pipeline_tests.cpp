@@ -7,8 +7,8 @@
 #include <pipeline/runner.h>
 #include <pipeline/task.h>
 #include <pipeline/tasks/write.h>
-#include <storage/tiered_cache.h>
 #include <voxel/voxel.h>
+#include <storage/tiered_cache.h>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -1014,6 +1014,242 @@ void auto_lod_adaptive_paths(const std::filesystem::path& directory) {
         validate_reduced_splat(decoded, 0.0049f, "64MB AutoLod pipeline::run wrote invalid Gaussian attributes");
     }
 }
+
+void chunk_bundle_write_l1_prepin(const std::filesystem::path& directory) {
+    const auto prepin_dir = directory / "chunk-write-prepin";
+    std::filesystem::create_directories(prepin_dir);
+
+    // 1. Direct TieredCache::try_claim_prepin budget, concurrency cap (75%), reservation interaction, and RAII moves.
+    {
+        const auto cache_claim_dir = prepin_dir / "cache-claim";
+        std::filesystem::create_directories(cache_claim_dir);
+        constexpr uint64_t MIB = 1024ULL * 1024ULL;
+        storage::TieredCache bounded(storage::TieredCacheConfig { 100 * MIB, cache_claim_dir });
+
+        require(static_cast<bool>(bounded.try_claim_prepin(0, 64 * MIB)), "Zero-byte prepin claim must succeed");
+        require(
+            !bounded.try_claim_prepin(80 * MIB, 0),
+            "Prepin claim exceeding 75% max_pinned_pool must fail"
+        );
+
+        auto c1 = bounded.try_claim_prepin(30 * MIB, 64 * MIB);
+        require(static_cast<bool>(c1) && c1.bytes() == 30 * MIB, "30 MiB + 64 MiB extra within 100 MiB must succeed");
+        require(
+            !bounded.try_claim_prepin(10 * MIB, 64 * MIB),
+            "Concurrent prepin claim violating extra_working_bytes headroom must fail"
+        );
+
+        auto c2 = bounded.try_claim_prepin(20 * MIB, 32 * MIB);
+        require(static_cast<bool>(c2), "30 MiB + 20 MiB + 32 MiB extra within 100 MiB must succeed");
+
+        {
+            auto rsv = bounded.budget().reserve_compute(25 * MIB);
+            require(
+                !bounded.try_claim_prepin(10 * MIB, 20 * MIB),
+                "Prepin claim must respect live MemoryBudget::reserved_bytes"
+            );
+        }
+
+        storage::ScopedPrepinClaim moved(std::move(c1));
+        require(!c1 && static_cast<bool>(moved), "Move-constructed ScopedPrepinClaim must transfer ownership");
+        moved = std::move(c2);
+        require(!c2 && static_cast<bool>(moved), "Move-assigned ScopedPrepinClaim must release previous claim");
+        moved.release();
+        require(!moved && moved.bytes() == 0, "Released ScopedPrepinClaim must reset state");
+
+        auto c3 = bounded.try_claim_prepin(35 * MIB, 64 * MIB);
+        require(static_cast<bool>(c3), "Prepin budget leaked bytes across move/release lifecycle");
+
+        storage::TieredCache unlimited(storage::TieredCacheConfig { 0, cache_claim_dir });
+        require(
+            static_cast<bool>(unlimited.try_claim_prepin(512ULL << 30, 64 * MIB)),
+            "Unlimited pure-in-memory cache must always grant prepin claims"
+        );
+    }
+
+    // Build a 2-page synthetic SH3 cloud (~18.9 MiB raw > 8 MiB tight budget).
+    constexpr size_t COUNT = 80000;
+    const auto input_path = prepin_dir / "bundle_scene.ply";
+    {
+        splat::Splat cloud(COUNT, 3);
+        const Eigen::Quaternionf rot =
+            Eigen::Quaternionf(Eigen::AngleAxisf(0.4f, Eigen::Vector3f(1, -2, 2).normalized())).normalized();
+        for (size_t page = 0; page < cloud.page_count(); ++page) {
+            auto chunk = cloud.pin_write_chunk(page, splat::ColAll, true);
+            const auto x = chunk.x(), y = chunk.y(), z = chunk.z(), alpha = chunk.alpha();
+            const auto sx = chunk.scale_x(), sy = chunk.scale_y(), sz = chunk.scale_z();
+            const auto qx = chunk.quat_x(), qy = chunk.quat_y(), qz = chunk.quat_z(), qw = chunk.quat_w();
+            const auto r = chunk.red(), g = chunk.green(), b = chunk.blue();
+            for (size_t local = 0; local < chunk.count(); ++local) {
+                const size_t i = chunk.start_row() + local;
+                x[local] = static_cast<float>(static_cast<int32_t>(i % 40) - 20) * 0.09f;
+                y[local] = static_cast<float>(static_cast<int32_t>((i / 40) % 40) - 20) * 0.09f;
+                z[local] = static_cast<float>(static_cast<int32_t>(i / 1600) - 25) * 0.09f;
+                sx[local] = 0.035f;
+                sy[local] = 0.030f;
+                sz[local] = 0.040f;
+                qx[local] = rot.x();
+                qy[local] = rot.y();
+                qz[local] = rot.z();
+                qw[local] = rot.w();
+                alpha[local] = 0.7f + 0.05f * static_cast<float>(i % 5);
+                r[local] = 0.2f + static_cast<float>(i % 7) * 0.08f;
+                g[local] = 0.25f + static_cast<float>((i + 3) % 7) * 0.07f;
+                b[local] = 0.3f + static_cast<float>((i + 5) % 7) * 0.06f;
+                const auto sh = chunk.sh_row(local);
+                for (size_t c = 0; c < sh.size(); ++c) {
+                    sh[c] = static_cast<float>(static_cast<int32_t>((i * 7 + c * 5) % 29) - 14) * 0.005f;
+                }
+            }
+        }
+        io::write_splat(input_path, cloud, { .enable_morton_sort = false });
+    }
+
+    const io::Json levels = io::Json::array(
+        { { { "precision", 1.0 }, { "scaleBoost", 1.0 } }, { { "precision", 0.25 }, { "scaleBoost", 1.01 } } }
+    );
+
+    const auto count_bundle_gaussians = [](const std::filesystem::path& bundle_dir) -> size_t {
+        const auto meta_path = bundle_dir / "lod-meta.json";
+        require(
+            std::filesystem::is_regular_file(meta_path) && std::filesystem::file_size(meta_path) > 0,
+            "Bundle output missing non-empty lod-meta.json"
+        );
+        const auto meta = io::read_json(meta_path);
+        const auto& files = meta.at("files");
+        require(files.is_array() && !files.empty(), "Bundle lod-meta.json files array is empty");
+        size_t total = 0;
+        for (const auto& entry : files) {
+            const auto file_path = bundle_dir / entry.get<std::filesystem::path>();
+            require(
+                std::filesystem::is_regular_file(file_path) && std::filesystem::file_size(file_path) > 0,
+                "Bundle chunk output file is missing or empty"
+            );
+            const auto decoded = io::read_splat(file_path);
+            require(!decoded.empty() && decoded.sh_degree == 3, "Decoded bundle chunk is empty or lost SH3");
+            total += decoded.size();
+        }
+        return total;
+    };
+
+    // 2. Dual Write (#low ESZ highPrecision=false -> #high ESZ highPrecision=true) under tight "8MB" budget.
+    const auto out_dual_low = prepin_dir / "esz-8mb-low";
+    const auto out_dual_high = prepin_dir / "esz-8mb-high";
+    const auto cache_dual = prepin_dir / "cache-8mb-dual";
+    std::filesystem::create_directories(cache_dual);
+    pipeline::run(
+        { { "version", 1 },
+            { "memoryLimit", "8MB" },
+            { "cacheDir", cache_dual.generic_string() },
+            { "tasks",
+                io::Json::array(
+                    { { { "id", "read" }, { "type", "Read" },
+                          { "config",
+                              { { "inputs", io::Json::array({ input_path.generic_string() }) },
+                                  { "output", "source" } } } },
+                        { { "id", "chunk-lod" }, { "type", "AutoChunkLod" },
+                            { "config",
+                                { { "input", "source" }, { "output", "lod" }, { "type", "esz" },
+                                    { "maxChunkCounts", 28000 }, { "levels", levels } } },
+                            { "release", io::Json::array({ "source" }) } },
+                        { { "id", "low" }, { "type", "Write" },
+                            { "config",
+                                { { "input", "lod" }, { "output", out_dual_low.generic_string() },
+                                    { "highPrecision", false }, { "enableMortonSort", true } } } },
+                        { { "id", "high" }, { "type", "Write" },
+                            { "config",
+                                { { "input", "lod" }, { "output", out_dual_high.generic_string() },
+                                    { "highPrecision", true }, { "enableMortonSort", true } } } } }
+                ) } }
+    );
+    require(
+        std::filesystem::exists(cache_dual) && std::filesystem::is_empty(cache_dual),
+        "8MB dual ESZ Write pipeline left temporary files in cacheDir"
+    );
+    const size_t total_low = count_bundle_gaussians(out_dual_low);
+    const size_t total_high = count_bundle_gaussians(out_dual_high);
+    require(
+        total_low > COUNT && total_low == total_high,
+        "Dual ESZ Write (#low -> #high) under 8MB budget lost chunks or mismatched Gaussian counts"
+    );
+    require(
+        io::read_json(out_dual_low / "lod-meta.json").at("files") ==
+            io::read_json(out_dual_high / "lod-meta.json").at("files"),
+        "Dual ESZ Write (#low -> #high) produced mismatched lod-meta.json file lists"
+    );
+
+    // 3. Direct L1 prepin when chunks sit on L2 disk (l2_allocated_disk_bytes > 0) and fit in 75% prepin pool:
+    //    Morton-sorted WriteTask must fault chunks once into L1 with ZERO redundant L2 writes.
+    const auto cache_prepin = prepin_dir / "cache-96mb-prepin";
+    const auto out_spz = prepin_dir / "spz-96mb";
+    std::filesystem::create_directories(cache_prepin);
+    {
+        constexpr uint64_t BUDGET_96MIB = 96ULL * 1024ULL * 1024ULL;
+        auto cache = std::make_shared<storage::TieredCache>(
+            storage::TieredCacheConfig { BUDGET_96MIB, cache_prepin }
+        );
+        storage::ScopedCacheScope scope(cache);
+        pipeline::TaskContext context;
+        const auto run_step = [&](std::string_view type, const io::Json& config,
+                                  const io::Json& release = io::Json::array()) {
+            context.begin_task(release);
+            pipeline::create_task(type)->exec(config, context);
+            context.finish_task();
+        };
+
+        run_step(
+            "Read",
+            { { "inputs", io::Json::array({ input_path.generic_string() }) }, { "output", "source" } }
+        );
+        run_step(
+            "AutoChunkLod",
+            { { "input", "source" }, { "output", "lod" }, { "type", "spz" }, { "maxChunkCounts", 28000 },
+                { "levels", levels } },
+            io::Json::array({ "source" })
+        );
+
+        // Spill all unpinned bundle chunks to L2 disk before WriteTask so l2_allocated_disk_bytes > 0.
+        cache->evict_bytes(std::numeric_limits<uint64_t>::max());
+        const auto before_write = cache->stats();
+        require(
+            before_write.l2_allocated_disk_bytes > 0 && before_write.l1_resident_bytes == 0,
+            "Pre-write eviction did not spill AutoChunkLod chunks to L2 disk"
+        );
+
+        run_step(
+            "Write",
+            { { "input", "lod" }, { "output", out_spz.generic_string() }, { "version", 3 },
+                { "compressLevel", 1 }, { "enableMortonSort", true } }
+        );
+
+        const auto after_write = cache->stats();
+        require(
+            after_write.page_fault_reads > before_write.page_fault_reads,
+            "WriteTask did not fault spilled bundle chunks from L2 into L1"
+        );
+        require(
+            after_write.l2_bytes_written == before_write.l2_bytes_written,
+            "WriteTask performed redundant L2 swap writes for chunks that fit in 75% L1 prepin pool"
+        );
+        require(
+            count_bundle_gaussians(out_spz) == total_high,
+            "96MB L1-prepinned SPZ bundle Gaussian count differed from reference"
+        );
+
+        // Releasing the final resource must drop both L1 and L2 allocated bytes cleanly to zero.
+        context.begin_task(io::Json::array({ "lod" }));
+        context.finish_task();
+        const auto after_release = cache->stats();
+        require(
+            after_release.l1_resident_bytes == 0 && after_release.l2_allocated_disk_bytes == 0,
+            "Releasing bundle resource left residual L1 or L2 bytes allocated"
+        );
+    }
+    require(
+        std::filesystem::exists(cache_prepin) && std::filesystem::is_empty(cache_prepin),
+        "96MB L1 prepin test left temporary files in cacheDir"
+    );
+}
 } // namespace
 int main() {
     const auto directory =
@@ -1248,6 +1484,7 @@ int main() {
         }
         out_of_core_low_memory_pipeline(directory);
         auto_lod_adaptive_paths(directory);
+        chunk_bundle_write_l1_prepin(directory);
         std::cout << "Pipeline, formats, short scores, and voxel topology contracts passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

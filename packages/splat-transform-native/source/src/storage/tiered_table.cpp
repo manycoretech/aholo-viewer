@@ -310,6 +310,31 @@ void TieredTable::drop_tail_partitions(size_t keep_partition_count) {
     this->layout_ = std::move(next_layout);
 }
 
+void TieredTable::reset_partition_pages(size_t partition_index, size_t page_begin, size_t page_end) {
+    if (partition_index >= this->partitions_.size() || !this->cache_ || !this->layout_) {
+        return;
+    }
+    auto& storage = this->partitions_[partition_index];
+    const size_t clamped_end = std::min(page_end, storage.pages.size());
+    if (page_begin >= clamped_end) {
+        return;
+    }
+    const auto& plan = this->layout_->partitions[partition_index];
+    const ResidencyTier eff_tier = this->tier_override_.value_or(plan.tier);
+    for (size_t page = page_begin; page < clamped_end; ++page) {
+        auto& ref = storage.pages[page];
+        if (ref && TieredCache::page_is_prototype(*ref) && !ref.is_shared()) {
+            continue;
+        }
+        const size_t valid_rows = this->page_valid_rows(page);
+        const uint32_t cap_rows = compact_page_capacity_rows(valid_rows, plan.page_rows);
+        auto proto = this->prototype_for_capacity(plan, storage, cap_rows);
+        ref = TablePageRef(
+            this->cache_->create_page(plan.frame_byte_size(cap_rows), cap_rows, eff_tier, std::move(proto))
+        );
+    }
+}
+
 std::shared_ptr<PageControlBlock> TieredTable::share_page_block(
     size_t partition_index,
     size_t page_index

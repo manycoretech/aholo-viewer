@@ -124,6 +124,7 @@ public:
     virtual void write(
         const std::filesystem::path& path, const splat::Splat& splat, std::span<const uint32_t> indices
     ) const;
+    virtual uint64_t prepin_extra_bytes(size_t, uint32_t) const noexcept { return 64ULL << 20; }
     virtual bool requires_gpu() const noexcept { return false; }
     virtual bool preserve_bundle_order() const noexcept { return false; }
 };

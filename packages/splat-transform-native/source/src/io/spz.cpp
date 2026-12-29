@@ -22,11 +22,15 @@ constexpr float COLOR_SCALE = splat::SH_C0 / 0.15f;
 constexpr uint32_t spz_field_column_mask(size_t field) noexcept {
     switch (field) {
     case 0:
-    case 1: return splat::ColHot;
-    case 2: return splat::ColColor;
+    case 1:
+        return splat::ColHot;
+    case 2:
+        return splat::ColColor;
     case 3:
-    case 4: return splat::ColShape;
-    default: return splat::ColSH;
+    case 4:
+        return splat::ColShape;
+    default:
+        return splat::ColSH;
     }
 }
 
@@ -458,7 +462,7 @@ private:
     std::array<size_t, 6> strides_ { 9, 1, 3, 3, 4, 0 };
     std::array<size_t, 7> offsets_ {};
     Bytes header_;
-    std::vector<splat::SplatChunkReadView> pinned_chunks_;
+    PinnedChunks pinned_chunks_;
 };
 } // namespace
 void SpzFile::write(

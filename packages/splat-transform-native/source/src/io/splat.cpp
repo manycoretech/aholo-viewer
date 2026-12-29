@@ -86,8 +86,7 @@ void SplatFile::write(
     const std::filesystem::path& path, const splat::Splat& data, std::span<const uint32_t> indices
 ) const {
     const RowOrder order(data, indices);
-    const auto pinned_chunks =
-        order.empty() ? std::vector<splat::SplatChunkReadView> {} : prepin_if_l1(data, splat::ColBase);
+    const auto pinned_chunks = order.empty() ? PinnedChunks {} : prepin_if_l1(data, splat::ColBase);
     const size_t batch_rows = std::min(order.size(), splat::Splat::PAGE_ROWS);
     Bytes buffer(batch_rows * 32);
     FileStream stream(path, FileStream::Access::Write);

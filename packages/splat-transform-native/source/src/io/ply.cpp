@@ -2,8 +2,8 @@
 #include "file_stream.h"
 #include "stream_reader.h"
 #include <io/file.h>
-#include <storage/tiered_cache.h>
 #include <utility/thread_pool.h>
+#include <storage/tiered_cache.h>
 #include <algorithm>
 #include <cmath>
 #include <concepts>
@@ -86,12 +86,16 @@ size_t scalar_kind_size(ScalarKind kind) noexcept {
     switch (kind) {
     case ScalarKind::Float:
     case ScalarKind::UInt:
-    case ScalarKind::Int: return 4;
-    case ScalarKind::Double: return 8;
+    case ScalarKind::Int:
+        return 4;
+    case ScalarKind::Double:
+        return 8;
     case ScalarKind::UChar:
-    case ScalarKind::Char: return 1;
+    case ScalarKind::Char:
+        return 1;
     case ScalarKind::UShort:
-    case ScalarKind::Short: return 2;
+    case ScalarKind::Short:
+        return 2;
     }
     return 0;
 }
@@ -99,14 +103,22 @@ template<typename T>
     requires(std::integral<T> || std::floating_point<T>)
 T decode_typed_scalar(const std::byte* src, ScalarKind kind, bool little) noexcept {
     switch (kind) {
-    case ScalarKind::Float: return static_cast<T>(decode_scalar<float>(src, little));
-    case ScalarKind::Double: return static_cast<T>(decode_scalar<double>(src, little));
-    case ScalarKind::UChar: return static_cast<T>(decode_scalar<uint8_t>(src, little));
-    case ScalarKind::Char: return static_cast<T>(decode_scalar<int8_t>(src, little));
-    case ScalarKind::UShort: return static_cast<T>(decode_scalar<uint16_t>(src, little));
-    case ScalarKind::Short: return static_cast<T>(decode_scalar<int16_t>(src, little));
-    case ScalarKind::UInt: return static_cast<T>(decode_scalar<uint32_t>(src, little));
-    case ScalarKind::Int: return static_cast<T>(decode_scalar<int32_t>(src, little));
+    case ScalarKind::Float:
+        return static_cast<T>(decode_scalar<float>(src, little));
+    case ScalarKind::Double:
+        return static_cast<T>(decode_scalar<double>(src, little));
+    case ScalarKind::UChar:
+        return static_cast<T>(decode_scalar<uint8_t>(src, little));
+    case ScalarKind::Char:
+        return static_cast<T>(decode_scalar<int8_t>(src, little));
+    case ScalarKind::UShort:
+        return static_cast<T>(decode_scalar<uint16_t>(src, little));
+    case ScalarKind::Short:
+        return static_cast<T>(decode_scalar<int16_t>(src, little));
+    case ScalarKind::UInt:
+        return static_cast<T>(decode_scalar<uint32_t>(src, little));
+    case ScalarKind::Int:
+        return static_cast<T>(decode_scalar<int32_t>(src, little));
     }
     return T {};
 }
@@ -619,7 +631,7 @@ void PlyFile::write(
     const RowOrder order(data, indices);
     const size_t sh_count = data.sh_count();
     const uint32_t mask = splat::ColBase | (sh_count ? splat::ColSH : 0);
-    const auto pinned_chunks = order.empty() ? std::vector<splat::SplatChunkReadView> {} : prepin_if_l1(data, mask);
+    const auto pinned_chunks = order.empty() ? PinnedChunks {} : prepin_if_l1(data, mask);
     const auto text = build_ply_header(order.size(), sh_count);
     const size_t stride = data.attribute_count() * sizeof(float);
     const size_t batch_rows = std::min(order.size(), splat::Splat::PAGE_ROWS);

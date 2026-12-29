@@ -162,6 +162,7 @@ struct CacheState {
     std::array<std::atomic<int64_t>, 4> tier_resident_counts {};
     std::atomic<uint64_t> page_fault_reads { 0 };
     std::atomic<uint64_t> page_evictions { 0 };
+    std::atomic<uint64_t> prepin_claimed_bytes { 0 };
 
     std::shared_mutex proto_mutex;
     ankerl::unordered_dense::map<size_t, std::weak_ptr<const std::byte[]>> zero_prototypes;
@@ -418,9 +419,9 @@ uint64_t evict_bytes_impl(CacheState& state, uint64_t target_bytes_to_free, bool
                     const uint64_t remaining_need = target_bytes_to_free - total_freed;
 
                     for (size_t scanned = 0;
-                         scanned < scan_budget && !shard.ring.empty() && victims.size() < EVICT_BATCH_LIMIT &&
-                         planned_bytes < remaining_need;
-                         ++scanned) {
+                        scanned < scan_budget && !shard.ring.empty() && victims.size() < EVICT_BATCH_LIMIT &&
+                        planned_bytes < remaining_need;
+                        ++scanned) {
                         if (shard.hand >= shard.ring.size()) {
                             shard.hand = 0;
                         }
@@ -737,6 +738,37 @@ std::shared_ptr<const std::byte[]> get_or_create_zero_prototype(CacheState& cs, 
 
 } // namespace
 
+ScopedPrepinClaim::ScopedPrepinClaim(
+    std::shared_ptr<CacheState> state, uint64_t bytes, bool claimed
+) noexcept
+    : state_(std::move(state)), bytes_(bytes), claimed_(claimed) {}
+
+ScopedPrepinClaim::ScopedPrepinClaim(ScopedPrepinClaim&& other) noexcept
+    : state_(std::move(other.state_)),
+      bytes_(std::exchange(other.bytes_, 0)),
+      claimed_(std::exchange(other.claimed_, false)) {}
+
+ScopedPrepinClaim& ScopedPrepinClaim::operator=(ScopedPrepinClaim&& other) noexcept {
+    if (this != &other) {
+        this->release();
+        this->state_ = std::move(other.state_);
+        this->bytes_ = std::exchange(other.bytes_, 0);
+        this->claimed_ = std::exchange(other.claimed_, false);
+    }
+    return *this;
+}
+
+ScopedPrepinClaim::~ScopedPrepinClaim() noexcept { this->release(); }
+
+void ScopedPrepinClaim::release() noexcept {
+    if (this->state_ && this->bytes_ > 0) {
+        this->state_->prepin_claimed_bytes.fetch_sub(this->bytes_, std::memory_order_acq_rel);
+    }
+    this->state_.reset();
+    this->bytes_ = 0;
+    this->claimed_ = false;
+}
+
 TieredCache::TieredCache(TieredCacheConfig config) {
     const uint64_t limit = config.memory_limit_bytes.has_value()
                                ? *config.memory_limit_bytes
@@ -775,6 +807,37 @@ TieredCacheStats TieredCache::stats() const noexcept {
         .page_fault_reads = cs.page_fault_reads.load(std::memory_order_relaxed),
         .page_evictions = cs.page_evictions.load(std::memory_order_relaxed)
     };
+}
+
+ScopedPrepinClaim TieredCache::try_claim_prepin(uint64_t pin_bytes, uint64_t extra_working_bytes) noexcept {
+    if (!this->state_) {
+        return {};
+    }
+    auto& cs = *this->state_;
+    if (cs.pure_in_memory || cs.budget.is_unlimited() || pin_bytes == 0) {
+        return ScopedPrepinClaim(nullptr, 0, true);
+    }
+    const uint64_t limit = cs.budget.limit_bytes();
+    const uint64_t max_pinned_pool = (limit / 4) * 3 + ((limit % 4) * 3) / 4;
+    if (pin_bytes > max_pinned_pool) {
+        return {};
+    }
+    uint64_t cur = cs.prepin_claimed_bytes.load(std::memory_order_relaxed);
+    while (true) {
+        if (cur > max_pinned_pool - pin_bytes) {
+            return {};
+        }
+        const uint64_t reserved = cs.budget.reserved_bytes();
+        if (reserved >= limit || cur + pin_bytes > limit - reserved ||
+            extra_working_bytes > limit - reserved - cur - pin_bytes) {
+            return {};
+        }
+        if (cs.prepin_claimed_bytes.compare_exchange_weak(
+                cur, cur + pin_bytes, std::memory_order_acq_rel, std::memory_order_relaxed
+            )) {
+            return ScopedPrepinClaim(this->state_, pin_bytes, true);
+        }
+    }
 }
 
 uint64_t TieredCache::evict_bytes(uint64_t target_bytes_to_free) {

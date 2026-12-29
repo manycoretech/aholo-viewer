@@ -6,8 +6,8 @@
 #include <codec/quantization.h>
 #include <io/file.h>
 #include <io/json.h>
-#include <storage/tiered_cache.h>
 #include <utility/logger.h>
+#include <storage/tiered_cache.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -396,14 +396,43 @@ void encode_esz_high_rows(
     );
 }
 
+uint64_t esz_low_prepin_extra_bytes(size_t row_count, uint32_t degree) noexcept {
+    if (row_count == 0) {
+        return 64ULL << 20;
+    }
+    const auto [w, h] = codec::texture_size(row_count);
+    uint64_t peak_working_bytes = static_cast<uint64_t>(w) * h * 4 * 5;
+    if (degree) {
+        const auto coefficients = splat::SH_COUNTS[degree] / 3;
+        const auto [sh_w, sh_h] = codec::texture_size(row_count * coefficients);
+        peak_working_bytes = std::max(peak_working_bytes, static_cast<uint64_t>(sh_w) * sh_h * 4 * 4);
+    }
+    return std::max<uint64_t>(64ULL << 20, peak_working_bytes + (16ULL << 20));
+}
+
 void write_esz_stream(
     const splat::Splat& data, const RowOrder& order, bool high_precision, const ShBits& sh_bits,
     uint32_t degree, const codec::WriteChunk& write_chunk
 ) {
     auto& logger = utility::logger();
     logger.info(high_precision ? "ESZ encoding high mode" : "ESZ encoding low mode");
-    const auto bounds = row_bounds(data, order);
     const auto coefficients = splat::SH_COUNTS[degree] / 3;
+    uint32_t low_width = 0;
+    uint32_t low_height = 0;
+    size_t low_rgba_size = 0;
+    uint64_t prepin_extra = 64ULL << 20;
+    if (!high_precision) {
+        const auto [w, h] = codec::texture_size(order.size());
+        low_width = w;
+        low_height = h;
+        low_rgba_size = static_cast<size_t>(low_width) * low_height * 4;
+        prepin_extra = esz_low_prepin_extra_bytes(order.size(), degree);
+    }
+
+    const uint32_t pin_mask = splat::ColBase | (degree > 0 ? splat::ColSH : 0);
+    auto pinned_chunks = order.empty() ? PinnedChunks {} : prepin_if_l1(data, pin_mask, prepin_extra);
+
+    const auto bounds = row_bounds(data, pinned_chunks, order);
     const Json meta { { "version", 2 }, { "layout", high_precision ? "high" : "low" }, { "counts", order.size() },
         { "shDegree", degree }, { "box", bounds_json(bounds) } };
     const auto text = meta.dump();
@@ -413,27 +442,6 @@ void write_esz_stream(
     append(header, static_cast<uint32_t>(text.size()));
     const auto meta_bytes = std::as_bytes(std::span(text));
     header.insert(header.end(), meta_bytes.begin(), meta_bytes.end());
-
-    uint64_t prepin_extra_bytes = 64ULL << 20;
-    uint32_t low_width = 0;
-    uint32_t low_height = 0;
-    size_t low_rgba_size = 0;
-    if (!high_precision) {
-        const auto [w, h] = codec::texture_size(order.size());
-        low_width = w;
-        low_height = h;
-        low_rgba_size = static_cast<size_t>(low_width) * low_height * 4;
-        uint64_t peak_texture_bytes = static_cast<uint64_t>(low_rgba_size) * 2;
-        if (degree) {
-            const auto [sh_w, sh_h] = codec::texture_size(order.size() * coefficients);
-            peak_texture_bytes = std::max(peak_texture_bytes, static_cast<uint64_t>(sh_w) * sh_h * 4);
-        }
-        prepin_extra_bytes = std::max<uint64_t>(64ULL << 20, peak_texture_bytes + (32ULL << 20));
-    }
-
-    const uint32_t pin_mask = splat::ColBase | (degree > 0 ? splat::ColSH : 0);
-    auto pinned_chunks =
-        order.empty() ? std::vector<splat::SplatChunkReadView> {} : prepin_if_l1(data, pin_mask, prepin_extra_bytes);
 
     if (high_precision) {
         const uint64_t seg_bytes_u64 = static_cast<uint64_t>(order.size()) * 16;
@@ -512,7 +520,9 @@ void write_esz_stream(
     std::vector<Bytes> encoded_segments;
     encoded_segments.reserve(6);
     auto push_image = [&](const Bytes& bytes, uint32_t w, uint32_t h) {
+        auto webp_reservation = reserve_rgba(static_cast<uint64_t>(bytes.size()) * 3);
         auto webp = codec::encode_webp(bytes, w, h);
+        webp_reservation.release();
         require_u32_segment(webp.size());
         encoded_segments.push_back(std::move(webp));
     };
@@ -678,5 +688,11 @@ void EszFile::write(
         [&](std::span<const std::byte> chunk) { stream.write(chunk); }
     );
     stream.close();
+}
+uint64_t EszFile::prepin_extra_bytes(size_t row_count, uint32_t sh_degree) const noexcept {
+    if (this->high_precision_) {
+        return 64ULL << 20;
+    }
+    return esz_low_prepin_extra_bytes(row_count, std::min(sh_degree, this->max_sh_degree()));
 }
 } // namespace splat_transform::io

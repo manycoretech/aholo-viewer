@@ -1,9 +1,9 @@
 #include <splat/splat_block.h>
-#include <storage/memory_budget.h>
-#include <storage/tiered_cache.h>
 #include <utility/parallel.h>
 #include <utility/thread_pool.h>
 #include <Eigen/Dense>
+#include <storage/memory_budget.h>
+#include <storage/tiered_cache.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -81,7 +81,7 @@ struct ChildMeta {
     void compute_need_split(const Eigen::AlignedBox3f& parent_box, size_t max_block_size) {
         this->need_split = this->count > max_block_size &&
                            ((this->box.min() - parent_box.min()).norm() > 0.001f ||
-                            (this->box.max() - parent_box.max()).norm() > 0.001f);
+                               (this->box.max() - parent_box.max()).norm() > 0.001f);
     }
 };
 
@@ -133,7 +133,7 @@ MergePairs find_mergeable_pairs(
 } // namespace splat_transform::splat
 
 namespace splat_transform::splat::block {
-std::vector<Splat> split(Splat&& input, float precision, SplitNormal normal) {
+std::vector<Splat> split(Splat&& input, float precision, SplitNormal normal, bool compute_leaf_bounds) {
     if (!(precision > 0.0f)) {
         throw std::runtime_error("Invalid block split precision");
     }
@@ -154,6 +154,29 @@ std::vector<Splat> split(Splat&& input, float precision, SplitNormal normal) {
     const auto cache = input.table().cache() ? input.table().cache() : storage::TieredCache::current();
     const size_t pages = input.page_count();
     const size_t fanout = (normal == SplitNormal::None) ? 8 : 4;
+
+    auto outside_split_planes = [normal](
+                                    const Eigen::Vector3f& mean,
+                                    const Eigen::Vector3f& p_center,
+                                    float r_bound
+                                ) noexcept -> bool {
+        switch (normal) {
+        case SplitNormal::None:
+            return std::abs(mean.x() - p_center.x()) > r_bound &&
+                   std::abs(mean.y() - p_center.y()) > r_bound &&
+                   std::abs(mean.z() - p_center.z()) > r_bound;
+        case SplitNormal::X:
+            return std::abs(mean.y() - p_center.y()) > r_bound &&
+                   std::abs(mean.z() - p_center.z()) > r_bound;
+        case SplitNormal::Y:
+            return std::abs(mean.x() - p_center.x()) > r_bound &&
+                   std::abs(mean.z() - p_center.z()) > r_bound;
+        case SplitNormal::Z:
+            return std::abs(mean.x() - p_center.x()) > r_bound &&
+                   std::abs(mean.y() - p_center.y()) > r_bound;
+        }
+        return false;
+    };
 
     // Phase 1: Level-synchronous BFS partitioning using a single compact uint32_t[N] assignment
     // array, streaming ONLY ColGeometry (Hot + Shape) 1 page at a time. ColColor and ColdSH stay
@@ -178,8 +201,17 @@ std::vector<Splat> split(Splat&& input, float precision, SplitNormal normal) {
         }
 
         std::vector<Eigen::AlignedBox3f> child_boxes(total_slots);
+        std::vector<Eigen::Vector3f> active_centers(active_count);
+        std::vector<uint8_t> active_box_finite(active_count, 0);
         for (size_t u = 0; u < active_count; ++u) {
             split_box(active_boxes[u], normal, child_boxes.data() + u * fanout);
+            const Eigen::Vector3f c = active_boxes[u].center();
+            active_centers[u] = c;
+            active_box_finite[u] = (active_boxes[u].min().allFinite() && active_boxes[u].max().allFinite() &&
+                                       c.allFinite() &&
+                                       (active_boxes[u].min().array() <= active_boxes[u].max().array()).all())
+                                       ? uint8_t { 1 }
+                                       : uint8_t { 0 };
         }
         std::vector<size_t> child_counts(total_slots, 0);
 
@@ -218,23 +250,45 @@ std::vector<Splat> split(Splat&& input, float precision, SplitNormal normal) {
                 }
                 const size_t base = static_cast<size_t>(tag) * fanout;
                 const Eigen::Vector3f mean(xs[i], ys[i], zs[i]);
-                Eigen::Quaternionf rot;
-                rot.coeffs() = Eigen::Vector4f(qxs[i], qys[i], qzs[i], qws[i]);
-                const auto box = Gaussian::bounding_box(mean, Eigen::Vector3f(sxs[i], sys[i], szs[i]), rot);
-                float max_interaction = -1.0f;
+                const Eigen::Vector3f& p_center = active_centers[tag];
+                const float ax = std::abs(sxs[i]);
+                const float ay = std::abs(sys[i]);
+                const float az = std::abs(szs[i]);
+                const float qx = qxs[i];
+                const float qy = qys[i];
+                const float qz = qzs[i];
+                const float qw = qws[i];
+                const float q_norm2 = qx * qx + qy * qy + qz * qz + qw * qw;
+
+                bool assigned_fast = false;
                 size_t best_child = 0;
-                for (size_t c = 0; c < fanout; ++c) {
-                    const auto intersection = child_boxes[base + c].intersection(box);
-                    if (!intersection.isEmpty()) {
-                        const float current = intersection.volume();
-                        if (current > max_interaction) {
-                            max_interaction = current;
-                            best_child = c;
-                        }
+                if (active_box_finite[tag] != 0 && mean.allFinite() && ax <= 1e18f && ay <= 1e18f && az <= 1e18f &&
+                    q_norm2 >= 0.999f && q_norm2 <= 1.001f) {
+                    const float max_s = std::max({ ax, ay, az });
+                    const float r_bound = 3.03f * max_s;
+                    if (outside_split_planes(mean, p_center, r_bound)) {
+                        best_child = center_octant(mean, p_center, normal);
+                        assigned_fast = true;
                     }
                 }
-                if (max_interaction <= 0.0f) {
-                    best_child = center_octant(mean, active_boxes[tag].center(), normal);
+                if (!assigned_fast) {
+                    Eigen::Quaternionf rot;
+                    rot.coeffs() = Eigen::Vector4f(qx, qy, qz, qw);
+                    const auto box = Gaussian::bounding_box(mean, Eigen::Vector3f(sxs[i], sys[i], szs[i]), rot);
+                    float max_interaction = -1.0f;
+                    for (size_t c = 0; c < fanout; ++c) {
+                        const auto intersection = child_boxes[base + c].intersection(box);
+                        if (!intersection.isEmpty()) {
+                            const float current = intersection.volume();
+                            if (current > max_interaction) {
+                                max_interaction = current;
+                                best_child = c;
+                            }
+                        }
+                    }
+                    if (max_interaction <= 0.0f) {
+                        best_child = center_octant(mean, p_center, normal);
+                    }
                 }
                 const uint32_t slot = static_cast<uint32_t>(base + best_child);
                 page_nodes[i] = slot;
@@ -270,7 +324,7 @@ std::vector<Splat> split(Splat&& input, float precision, SplitNormal normal) {
                         auto& local_counts = worker_counts[w];
                         local_counts.assign(total_slots, 0);
                         for (size_t page = next_page.fetch_add(1, std::memory_order_relaxed); page < pages;
-                             page = next_page.fetch_add(1, std::memory_order_relaxed)) {
+                            page = next_page.fetch_add(1, std::memory_order_relaxed)) {
                             process_page(page, local_counts);
                         }
                     }
@@ -369,13 +423,23 @@ std::vector<Splat> split(Splat&& input, float precision, SplitNormal normal) {
     }
 
     static_assert(Splat::PAGE_ROWS <= 65536, "local_rows assumes page row index fits in uint16_t");
+    struct DstPageTask {
+        uint32_t leaf_b;
+        uint32_t prefix_slot;
+        size_t dst_page;
+        size_t row_begin;
+        size_t row_end;
+    };
+
     auto& pool = utility::threading::default_pool();
     const size_t pool_threads = pool.thread_count();
     const size_t part_count = input.table().partition_count();
     std::vector<size_t> leaf_cursors(num_leaves, 0);
     std::vector<size_t> batch_win_totals;
     std::vector<size_t> leaf_win_start;
-    std::vector<size_t> active_leaves;
+    std::vector<DstPageTask> dst_tasks;
+    std::vector<uint32_t> multi_leaf_b;
+    std::vector<size_t> w_prefix;
 
     for (size_t part = part_count; part-- > 0;) {
         const auto& plan = input.table().layout().partitions[part];
@@ -423,11 +487,18 @@ std::vector<Splat> split(Splat&& input, float precision, SplitNormal normal) {
                     size_t { 1 },
                     pages
                 );
+                if (full_batch) {
+                    const uint64_t target_stream_bytes = std::min<uint64_t>(uint64_t { 768 } << 20, remaining / 3);
+                    const size_t stream_cap = std::max<size_t>(
+                        pool_threads * 2,
+                        static_cast<size_t>(target_stream_bytes / std::max<uint64_t>(bytes_per_win_page, 1))
+                    );
+                    win_pages = std::min(win_pages, std::max<size_t>(1, stream_cap));
+                }
             }
 
             batch_win_totals.resize(batch_count);
             leaf_win_start.resize(batch_count);
-            active_leaves.reserve(batch_count);
 
             for (size_t p_begin = 0; p_begin < pages; p_begin += win_pages) {
                 const size_t p_end = std::min(pages, p_begin + win_pages);
@@ -507,16 +578,21 @@ std::vector<Splat> split(Splat&& input, float precision, SplitNormal normal) {
                     [&](size_t, size_t) {
                         std::vector<uint32_t> cursors(batch_count);
                         for (size_t w = next_w.fetch_add(1, std::memory_order_relaxed); w < W;
-                             w = next_w.fetch_add(1, std::memory_order_relaxed)) {
+                            w = next_w.fetch_add(1, std::memory_order_relaxed)) {
                             build_source_page(w, cursors);
                         }
                     },
                     step1_workers
                 );
 
-                // Step 2: Deterministic per-leaf window totals & cursor advancement.
+                // Step 2: Deterministic per-leaf window totals, cursor advancement, and disjoint
+                // (leaf, dst_page) task decomposition (works identically on random and clustered inputs).
                 std::fill(batch_win_totals.begin(), batch_win_totals.end(), size_t { 0 });
+                uint64_t actual_pinned_src_pages = 0;
                 for (size_t w = 0; w < W; ++w) {
+                    if (src_leases[w]) {
+                        ++actual_pinned_src_pages;
+                    }
                     const uint32_t* off_w = win_offsets.get() + w * stride_off;
                     if (off_w[batch_count] == 0) {
                         continue;
@@ -525,25 +601,63 @@ std::vector<Splat> split(Splat&& input, float precision, SplitNormal normal) {
                         batch_win_totals[b] += static_cast<size_t>(off_w[b + 1] - off_w[b]);
                     }
                 }
-                active_leaves.clear();
+
+                dst_tasks.clear();
+                multi_leaf_b.clear();
                 for (size_t b = 0; b < batch_count; ++b) {
+                    const size_t total = batch_win_totals[b];
                     leaf_win_start[b] = leaf_cursors[leaf_begin + b];
-                    if (batch_win_totals[b] > 0) {
-                        leaf_cursors[leaf_begin + b] += batch_win_totals[b];
-                        active_leaves.push_back(b);
+                    if (total == 0) {
+                        continue;
+                    }
+                    const size_t leaf_start = leaf_win_start[b];
+                    const size_t leaf_end_row = leaf_start + total;
+                    leaf_cursors[leaf_begin + b] = leaf_end_row;
+
+                    const size_t first_dp = leaf_start >> Splat::PAGE_SHIFT;
+                    const size_t last_dp = (leaf_end_row - 1) >> Splat::PAGE_SHIFT;
+                    if (first_dp == last_dp) {
+                        dst_tasks.push_back(DstPageTask { .leaf_b = static_cast<uint32_t>(b), .prefix_slot = std::numeric_limits<uint32_t>::max(), .dst_page = first_dp, .row_begin = leaf_start, .row_end = leaf_end_row });
+                    } else {
+                        const auto slot = static_cast<uint32_t>(multi_leaf_b.size());
+                        multi_leaf_b.push_back(static_cast<uint32_t>(b));
+                        for (size_t dp = first_dp; dp <= last_dp; ++dp) {
+                            dst_tasks.push_back(DstPageTask { .leaf_b = static_cast<uint32_t>(b), .prefix_slot = slot, .dst_page = dp, .row_begin = std::max(leaf_start, dp * Splat::PAGE_ROWS), .row_end = std::min(leaf_end_row, (dp + 1) * Splat::PAGE_ROWS) });
+                        }
                     }
                 }
-                if (active_leaves.empty()) {
+
+                if (dst_tasks.empty()) {
+                    src_leases.clear();
+                    if (full_batch) {
+                        input.table().reset_partition_pages(part, p_begin, p_end);
+                    }
                     continue;
                 }
 
-                // Step 3: Scatter in parallel across disjoint active leaves; each worker writes
-                // its assigned leaf across w = 0..W-1 in ascending order for 100% deterministic
-                // row ordering and balanced multi-socket NUMA first-touch page allocation.
-                const size_t max_scatter = std::min(pool_threads, active_leaves.size());
+                const size_t multi_count = multi_leaf_b.size();
+                if (multi_count > 0) {
+                    w_prefix.resize(multi_count * (W + 1));
+                    for (size_t m = 0; m < multi_count; ++m) {
+                        w_prefix[m * (W + 1)] = leaf_win_start[multi_leaf_b[m]];
+                    }
+                    for (size_t w = 0; w < W; ++w) {
+                        const uint32_t* off_w = win_offsets.get() + w * stride_off;
+                        for (size_t m = 0; m < multi_count; ++m) {
+                            const uint32_t b = multi_leaf_b[m];
+                            size_t* pref = w_prefix.data() + m * (W + 1);
+                            pref[w + 1] = pref[w] + static_cast<size_t>(off_w[b + 1] - off_w[b]);
+                        }
+                    }
+                }
+
+                // Step 3: Scatter in parallel across disjoint (leaf, dst_page) tasks; each task pins
+                // its unique destination PageControlBlock once and copies rows across ascending source
+                // pages w for 100% deterministic row ordering and full multi-core saturation.
+                const size_t max_scatter = std::min(pool_threads, dst_tasks.size());
                 size_t scatter_workers = max_scatter;
                 if (scatter_workers > 1 && !is_unlimited) {
-                    const uint64_t pinned_src = static_cast<uint64_t>(W) * static_cast<uint64_t>(page_bytes);
+                    const uint64_t pinned_src = actual_pinned_src_pages * static_cast<uint64_t>(page_bytes);
                     const uint64_t cur_reserved = cache->budget().reserved_bytes();
                     const uint64_t after_res = limit > cur_reserved ? (limit - cur_reserved) : 0;
                     const uint64_t headroom = after_res > pinned_src ? (after_res - pinned_src) : 0;
@@ -559,82 +673,79 @@ std::vector<Splat> split(Splat&& input, float precision, SplitNormal normal) {
                     ));
                 }
 
-                if (scatter_workers > 1 && active_leaves.size() > 1) {
-                    std::sort(active_leaves.begin(), active_leaves.end(), [&](size_t a, size_t b) {
-                        return batch_win_totals[a] > batch_win_totals[b];
-                    });
-                }
-
-                auto scatter_leaf = [&](size_t b) {
+                auto run_dst_page_task = [&](const DstPageTask& task) {
+                    const size_t b = task.leaf_b;
                     const size_t leaf_idx = leaf_begin + b;
                     auto& leaf_table = results[leaf_idx].table();
-                    size_t dst_pos = leaf_win_start[b];
-                    const size_t leaf_win_end = dst_pos + batch_win_totals[b];
-                    size_t cached_dst_page = std::numeric_limits<size_t>::max();
-                    storage::PartitionWriteLease dst_lease;
+                    const size_t dst_page = task.dst_page;
+                    const size_t dst_page_rows = leaf_table.page_valid_rows(dst_page);
+                    size_t dst_local = task.row_begin & Splat::PAGE_MASK;
+                    size_t need = task.row_end - task.row_begin;
 
-                    for (size_t w = 0; w < W; ++w) {
+                    const bool overwrite_full = (dst_local == 0) && (need == dst_page_rows);
+                    const bool page_completed = (dst_local + need == dst_page_rows);
+                    const auto dst_hint = page_completed ? storage::PinHint::Streaming : storage::PinHint::Normal;
+                    auto dst_lease = leaf_table.pin_write_partition(part, dst_page, overwrite_full, dst_hint);
+
+                    size_t w = 0;
+                    size_t skip = 0;
+                    if (task.prefix_slot != std::numeric_limits<uint32_t>::max()) {
+                        const size_t* pref = w_prefix.data() + static_cast<size_t>(task.prefix_slot) * (W + 1);
+                        const size_t* it = std::upper_bound(pref, pref + W + 1, task.row_begin);
+                        w = static_cast<size_t>(it - pref) - 1;
+                        skip = task.row_begin - pref[w];
+                    }
+
+                    for (; w < W && need > 0; ++w) {
                         const uint32_t* off_w = win_offsets.get() + w * stride_off;
-                        const size_t off_begin = off_w[b];
-                        const size_t off_end = off_w[b + 1];
-                        if (off_begin == off_end) {
+                        const size_t off_begin = static_cast<size_t>(off_w[b]) + skip;
+                        const size_t off_end = static_cast<size_t>(off_w[b + 1]);
+                        skip = 0;
+                        if (off_begin >= off_end) {
                             continue;
                         }
+                        const size_t take = std::min(need, off_end - off_begin);
                         const auto& src_lease = src_leases[w];
-                        const uint16_t* local_ptr = win_local_rows[w].data();
-                        size_t remaining = off_end - off_begin;
-                        size_t local_cursor = off_begin;
-
-                        while (remaining > 0) {
-                            const size_t dst_page = dst_pos >> Splat::PAGE_SHIFT;
-                            const size_t dst_local = dst_pos & Splat::PAGE_MASK;
-                            const size_t dst_page_rows = leaf_table.page_valid_rows(dst_page);
-                            const size_t take = std::min(remaining, dst_page_rows - dst_local);
-                            if (dst_page != cached_dst_page) {
-                                dst_lease.reset();
-                                const bool overwrite_full =
-                                    (dst_local == 0) && (leaf_win_end >= dst_page * Splat::PAGE_ROWS + dst_page_rows);
-                                dst_lease = leaf_table.pin_write_partition(
-                                    part, dst_page, overwrite_full, storage::PinHint::Streaming
-                                );
-                                cached_dst_page = dst_page;
-                            }
-                            if (plan.layout == storage::AccessPattern::ColumnarSoA) {
-                                for (size_t f = 0; f < field_count; ++f) {
-                                    const float* src_col = src_lease.column<float>(f).data();
-                                    float* dst_col = dst_lease.column<float>(f).data() + dst_local;
-                                    for (size_t k = 0; k < take; ++k) {
-                                        dst_col[k] = src_col[local_ptr[local_cursor + k]];
-                                    }
-                                }
-                            } else {
-                                const float* src_ptr = src_lease.tuples<float>().data();
-                                float* dst_ptr = dst_lease.tuples<float>().data() + dst_local * stride;
+                        const uint16_t* idx_ptr = win_local_rows[w].data() + off_begin;
+                        if (plan.layout == storage::AccessPattern::ColumnarSoA) {
+                            for (size_t f = 0; f < field_count; ++f) {
+                                const float* src_col = src_lease.column<float>(f).data();
+                                float* dst_col = dst_lease.column<float>(f).data() + dst_local;
                                 for (size_t k = 0; k < take; ++k) {
-                                    std::copy_n(
-                                        src_ptr + static_cast<size_t>(local_ptr[local_cursor + k]) * stride,
-                                        stride,
-                                        dst_ptr + k * stride
-                                    );
+                                    dst_col[k] = src_col[idx_ptr[k]];
                                 }
                             }
-                            dst_pos += take;
-                            local_cursor += take;
-                            remaining -= take;
+                        } else {
+                            const float* src_ptr = src_lease.tuples<float>().data();
+                            float* dst_ptr = dst_lease.tuples<float>().data() + dst_local * stride;
+                            for (size_t k = 0; k < take; ++k) {
+                                std::copy_n(
+                                    src_ptr + static_cast<size_t>(idx_ptr[k]) * stride,
+                                    stride,
+                                    dst_ptr + k * stride
+                                );
+                            }
                         }
+                        dst_local += take;
+                        need -= take;
                     }
                 };
 
                 utility::threading::parallel_chunks(
-                    active_leaves.size(),
+                    dst_tasks.size(),
                     1,
                     [&](size_t begin, size_t end) {
-                        for (size_t idx = begin; idx < end; ++idx) {
-                            scatter_leaf(active_leaves[idx]);
+                        for (size_t t = begin; t < end; ++t) {
+                            run_dst_page_task(dst_tasks[t]);
                         }
                     },
                     scatter_workers
                 );
+
+                src_leases.clear();
+                if (full_batch) {
+                    input.table().reset_partition_pages(part, p_begin, p_end);
+                }
             }
         }
 
@@ -649,36 +760,38 @@ std::vector<Splat> split(Splat&& input, float precision, SplitNormal normal) {
     row_node.reset();
     node_res.release();
 
-    // Parallel compact bounding box computation across disjoint leaves, throttled for
-    // 2 active pages of ColHot + ColShape + per-leaf area-sort `ref` scratch per worker.
-    const size_t max_leaf_rows = *std::max_element(leaf_counts.begin(), leaf_counts.end());
-    const uint32_t max_bbox_workers = static_cast<uint32_t>(std::min(pool_threads, num_leaves));
-    uint32_t bbox_workers = max_bbox_workers;
-    if (bbox_workers > 1 && cache) {
-        const auto& res_parts = results[0].table().layout().partitions;
-        const uint64_t geom_page_bytes =
-            (res_parts.size() > 0 ? static_cast<uint64_t>(res_parts[0].page_byte_size) : 0ULL) +
-            (res_parts.size() > 1 ? static_cast<uint64_t>(res_parts[1].page_byte_size) : 0ULL);
-        const uint64_t per_worker_bytes = std::max<uint64_t>(
-            1,
-            2ULL * geom_page_bytes +
-                static_cast<uint64_t>(max_leaf_rows) * sizeof(std::pair<uint32_t, float>)
-        );
-        bbox_workers = cache->budget().recommended_concurrency(per_worker_bytes, max_bbox_workers);
-    }
+    if (compute_leaf_bounds) {
+        // Parallel compact bounding box computation across disjoint leaves, throttled for
+        // 2 active pages of ColHot + ColShape + per-leaf area-sort `ref` scratch per worker.
+        const size_t max_leaf_rows = *std::max_element(leaf_counts.begin(), leaf_counts.end());
+        const uint32_t max_bbox_workers = static_cast<uint32_t>(std::min(pool_threads, num_leaves));
+        uint32_t bbox_workers = max_bbox_workers;
+        if (bbox_workers > 1 && cache) {
+            const auto& res_parts = results[0].table().layout().partitions;
+            const uint64_t geom_page_bytes =
+                (res_parts.size() > 0 ? static_cast<uint64_t>(res_parts[0].page_byte_size) : 0ULL) +
+                (res_parts.size() > 1 ? static_cast<uint64_t>(res_parts[1].page_byte_size) : 0ULL);
+            const uint64_t per_worker_bytes = std::max<uint64_t>(
+                1,
+                2ULL * geom_page_bytes +
+                    static_cast<uint64_t>(max_leaf_rows) * sizeof(std::pair<uint32_t, float>)
+            );
+            bbox_workers = cache->budget().recommended_concurrency(per_worker_bytes, max_bbox_workers);
+        }
 
-    utility::threading::parallel_chunks(
-        num_leaves,
-        1,
-        [&](size_t begin, size_t end) {
-            for (size_t idx = begin; idx < end; ++idx) {
-                // Use compacted bounding box to reduce outlier influence.
-                results[idx].compute_compact_bounding_box();
-                results[idx].demote_to_archive();
-            }
-        },
-        bbox_workers
-    );
+        utility::threading::parallel_chunks(
+            num_leaves,
+            1,
+            [&](size_t begin, size_t end) {
+                for (size_t idx = begin; idx < end; ++idx) {
+                    // Use compacted bounding box to reduce outlier influence.
+                    results[idx].compute_compact_bounding_box();
+                    results[idx].demote_to_archive();
+                }
+            },
+            bbox_workers
+        );
+    }
 
     return results;
 }
