@@ -14,7 +14,7 @@ Rendering large-scale `3DGS` scenes requires far more system resources than most
 
 `chunk-lod` data used by `@manycore/aholo-viewer` is usually generated with [`@manycore/aholo-splat-transform`](./splat-transform.md). ESZ output is recommended.
 
-Chunk splitting and LOD fusion run on CPU; generating ESZ/SPZ chunks does not require a GPU. Top-level pipeline `cpuWorkers` configures CPU workers and file-output concurrency; the former `parallelCounts` option is no longer used. Writing SOG with SH coefficients or generating associated voxels on GPU must also meet the [GPU environment requirements](./splat-transform.md#environment-requirements).
+Chunk splitting and LOD fusion run on CPU; generating ESZ/SPZ chunks does not require a GPU. Top-level pipeline `cpuWorkers` configures CPU workers and file-output concurrency; the former `parallelCounts` option is no longer used. Ultra-large scenes (hundreds of millions of Gaussians) automatically spill inactive and cold pages to disk within pipeline `memoryLimit` and `cacheDir`; see [Pipeline Structure and Resource Lifetime](./splat-transform.md#pipeline-structure-and-resource-lifetime). Writing SOG with SH coefficients or generating associated voxels on GPU must also meet the [GPU environment requirements](./splat-transform.md#environment-requirements).
 
 Generation mainly includes these steps:
 

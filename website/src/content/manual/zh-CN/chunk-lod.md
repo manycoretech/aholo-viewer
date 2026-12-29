@@ -14,7 +14,7 @@ order: 8
 
 `@manycore/aholo-viewer`使用的`chunk-lod`数据主要可以通过[`@manycore/aholo-splat-transform`](./splat-transform.md)生成，推荐使用 `esz` 输出。
 
-分块和 LOD 融合在 CPU 上执行，生成 ESZ/SPZ 分块无需 GPU。通过 pipeline 根级 `cpuWorkers` 统一设置 CPU 工作线程和文件写出并发，旧 `parallelCounts` 不再生效。写出含 SH 的 SOG 或使用 GPU 生成关联体素时，还需要满足 [GPU 环境要求](./splat-transform.md#环境需求)。
+分块和 LOD 融合在 CPU 上执行，生成 ESZ/SPZ 分块无需 GPU。通过 pipeline 根级 `cpuWorkers` 统一设置 CPU 工作线程和文件写出并发，旧 `parallelCounts` 不再生效。处理超大规模场景（数亿级高斯）时，非活跃与冷数据页会在 pipeline 的 `memoryLimit` 与 `cacheDir` 约束下自动溢写到磁盘，详见 [Pipeline 描述与资源生命周期](./splat-transform.md#pipeline-描述与资源生命周期)。写出含 SH 的 SOG 或使用 GPU 生成关联体素时，还需要满足 [GPU 环境要求](./splat-transform.md#环境需求)。
 
 生成主要经过以下几个步骤：
 

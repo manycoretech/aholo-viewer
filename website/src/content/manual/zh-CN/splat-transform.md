@@ -14,9 +14,10 @@ order: 5
 - Windows：Windows 22H2+，x86_64 或 ARM64。
 - Linux：x86_64 或 ARM64，Ubuntu 22.04 / glibc >= 2.35；C++ 运行库静态链接。
 - macOS：macOS 13+，苹果芯片 ARM64。
+- CPU 指令集基线：`x86_64` 需要 `x86-64-v3`（AVX2）；Linux `ARM64` 需要 `armv8.2-a`。
 - GPU 加速在 Windows 上支持 Direct3D 12（安装包自带 DirectX 12 Agility SDK `D3D12Core.dll`，需要支持 Shader Model 6.0 与 Enhanced Barriers 的显卡驱动，优先于 Vulkan；不支持 Enhanced Barriers 的旧驱动会自动跳过并由 Vulkan 兜底）和 Vulkan 1.2+；Linux 和 macOS 使用 Vulkan 1.2+。使用 Vulkan 时需要用户自行安装 Vulkan 1.2+ loader、支持 Vulkan 1.2+ 的计算设备以及 `timelineSemaphore` 特性（macOS 需要支持上述要求的 MoltenVK）；安装包不携带 Vulkan 运行时或 GPU 驱动。
 
-含 SH 系数的 SOG 输出使用 GPU 聚类，设备初始化失败时任务报错；SH0 SOG 编码可在 CPU 上执行。其他格式转换和 LOD 处理无需 GPU。Voxel 的后端和回退规则见 [Voxel](#voxel)。
+含 SH 系数的 SOG 输出使用 GPU 聚类，设备初始化失败时任务报错；SH0 SOG 编码可在 CPU 上执行。其他格式转换和 LOD 处理无需 GPU。在 Windows 上，`d3d12.dll`、`dxgi.dll` 和 `vulkan-1.dll` 仅在执行 GPU 任务或 `list:gpu` 时按需加载，因此 CPU 任务可在未安装图形 DLL 的无头（headless）Windows 环境中正常运行。Voxel 的后端和回退规则见 [Voxel](#voxel)。
 
 运行 `splat-transform list:gpu` 查询可用 GPU 设备。Windows 枚举时优先列出 Direct3D 12 设备再列出 Vulkan 设备，且各后端枚举错误相互隔离（Vulkan loader 缺失或异常时仍会正常列出 D3D12 设备）。Vulkan 枚举只保留支持计算队列与 `timelineSemaphore` 的设备；实际设备初始化与显存检查在 GPU 任务启动时执行。从仅含 Vulkan 的旧版本或旧版 Dawn 迁移时，应重新确认保存的 GPU 下标。
 
@@ -99,23 +100,27 @@ Get-Content -Raw pipeline.json | splat-transform -
 }
 ```
 
-| 字段              | 类型 / 默认值                  | 说明                                                                                                                        |
-| ----------------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| `version`         | `1` 或 `2`                     | 必填。新配置使用 `2`。                                                                                                      |
-| `base`            | `"pipelineDir"` 或 `"workDir"` | 相对路径的基准。V2 文件默认 `pipelineDir`，标准输入默认 `workDir`。其他字符串会触发一行警告并回退到 `pipelineDir`。         |
-| `gpu`             | `number` / `0`                 | `list:gpu` 或 `enumerateAdapters()` 返回的设备下标；实际 GPU 工作开始时使用，存在可用设备但下标越界时输出警告并回退到 `0`。 |
-| `cpuWorkers`      | 正整数 / 自动选择              | 全局 CPU 线程池的工作线程数；超过硬件线程数减一时自动截断，至少为 1。                                                       |
-| `tasks`           | `PipelineTask[]`               | 按数组顺序执行；任务失败时终止后续任务。                                                                                    |
-| `tasks[].id`      | `string`                       | 任务日志标识，TypeScript 接口要求提供。                                                                                     |
-| `tasks[].type`    | `string`                       | 下文列出的任务名称，区分大小写。                                                                                            |
-| `tasks[].config`  | `object`                       | 对应任务的参数。                                                                                                            |
-| `tasks[].release` | `string[]` / `[]`              | 当前任务成功完成后删除这些内存资源键。                                                                                      |
+| 字段              | 类型 / 默认值                             | 说明                                                                                                                        |
+| ----------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `version`         | `1` 或 `2`                                | 必填。新配置使用 `2`。                                                                                                      |
+| `base`            | `"pipelineDir"` 或 `"workDir"`            | 相对路径的基准。V2 文件默认 `pipelineDir`，标准输入默认 `workDir`。其他字符串会触发一行警告并回退到 `pipelineDir`。         |
+| `gpu`             | `number` / `0`                            | `list:gpu` 或 `enumerateAdapters()` 返回的设备下标；实际 GPU 工作开始时使用，存在可用设备但下标越界时输出警告并回退到 `0`。 |
+| `cpuWorkers`      | 正整数 / 自动选择                         | 全局 CPU 线程池的工作线程数；超过有效硬件线程数减一时自动截断，至少为 1。                                                   |
+| `memoryLimit`     | `number \| string` / 可用物理内存的 `80%` | 二级缓存（RAM + 磁盘）的内存预算上限；设为 `0` 或 `"0"` 表示不限制内存（纯内存模式）。                                      |
+| `cacheDir`        | `string` / 系统临时目录                   | 二级缓存临时会话目录的父目录，按 `base` 与 V2 `${pipelineDir}` / `${workDir}` 占位符解析，进程退出时自动清理。              |
+| `tasks`           | `PipelineTask[]`                          | 按数组顺序执行；任务失败时终止后续任务。                                                                                    |
+| `tasks[].id`      | `string`                                  | 任务日志标识，TypeScript 接口要求提供。                                                                                     |
+| `tasks[].type`    | `string`                                  | 下文列出的任务名称，区分大小写。                                                                                            |
+| `tasks[].config`  | `object`                                  | 对应任务的参数。                                                                                                            |
+| `tasks[].release` | `string[]` / `[]`                         | 当前任务成功完成后删除这些内存资源键。                                                                                      |
 
-`cpuWorkers` 为可选字段，在执行任务前配置，线程池仍在首次使用时创建，供 LOD、聚类更新、文件写出、CPU 体素和 gzip 等任务共享。显式配置的上限为 `max(1, std::thread::hardware_concurrency() - 1)`；例如硬件线程数返回 28 时最多使用 27 个工作线程。省略时保持原有默认行为：硬件线程数向上取 2 的幂后除以 2，再限制到 1–16。启动日志会显示生效的线程数；0、负数、小数及非整数类型会报错。zstd 使用独立线程池，并以相同线程数初始化。
+`cpuWorkers` 为可选字段，在执行任务前配置，线程池仍在首次使用时创建，供 LOD、聚类更新、文件写出、CPU 体素和 gzip 等任务共享。显式正整数的上限仍为 `max(1, effective_hardware_concurrency - 1)`；例如有效硬件线程数为 28 时最多使用 27 个工作线程。省略时默认取 `clamp(effective_hardware_concurrency - 1, 1, 256)`（遵守操作系统进程亲和性、Windows 多处理器组及 JobObject CPU 速率上限、Linux cgroup v1/v2 CPU 配额），替代原有的 `1–16` 上限。启动日志会显示生效的线程数；0、负数、小数及非整数类型会报错。zstd 使用独立线程池，并以相同线程数初始化。
+
+`memoryLimit` 支持非负整数字节数、不区分大小写的容量单位字符串（`B`、`KB`/`K`、`MB`/`M`、`GB`/`G`、`TB`/`T`、`KiB`、`MiB`、`GiB`、`TiB`，如 `"8GB"`、`"512MB"`）或物理总内存百分比（如 `"50%"`，遵守容器 cgroup 与 Windows JobObject 内存上限；`"0%"` 及负数会报错）。省略 `memoryLimit` 时默认使用当前可用物理内存的 `80%`；设为 `0`（或 `"0"`、`"0B"`、`"0GB"`）启用无限制的纯内存模式，不会创建临时缓存目录，也不会向磁盘溢写数据页。启用预算（`memoryLimit > 0`）时，非活跃资源与冷列数据页（如高阶 SH）会自动经 Zstd 压缩后溢写到独立会话目录 `<cacheDir>/splat-transform-cache-<pid>-<seq>`，同时文件读取器、`AutoLod` / `AutoChunkLod` 分块准入以及 bundle `Write` 并发均按同一预算协同调度。pipeline 退出时会自动关闭所有临时句柄并删除会话目录。启动日志（`[Task:Memory]`）会输出生效预算；若显式配置的 `memoryLimit` 超过当前可用物理内存的 `95%`，会向 stderr 输出警告。此外，若最大 LOD 分块的估算工作集超过 `memoryLimit`（逐块执行期间可能短暂超出预算），或退出时删除临时缓存目录失败，也会向 stderr 输出警告。
 
 同一 pipeline 的 GPU 任务复用所选设备上下文，首次需要 GPU 计算时才初始化，pipeline 结束时释放。SOG 聚类和 Voxel 的工作缓冲在各自计算过程中复用，完成后由任务释放。每次 `run()` 启动独立原生进程，设备上下文和工作缓存不跨调用共享。
 
-`Read.inputs`、`Write.output`、`Voxel.output`、`Modify.modifyPaths`、`Select.indicesPath` 和 `FlexLod` 的 `scorePath`、`originalIndices` 都使用 `base` 解析。绝对路径直接使用。`Read.output`、处理任务的输入输出和 `release` 引用内存资源键，按原字符串匹配。
+`cacheDir`、`Read.inputs`、`Write.output`、`Voxel.output`、`Modify.modifyPaths`、`Select.indicesPath` 和 `FlexLod` 的 `scorePath`、`originalIndices` 都使用 `base` 与 V2 `${pipelineDir}` / `${workDir}` 占位符解析。绝对路径直接使用。`Read.output`、处理任务的输入输出和 `release` 引用内存资源键，按原字符串匹配。
 
 `${pipelineDir}` 和 `${workDir}` 是 V2 专用的路径占位符，分别表示配置文件所在目录和进程工作目录。例如，`"inputs": ["${pipelineDir}/data/input.ply"]` 从配置旁读取，`"output": "${workDir}/out/result.ply"` 写到启动目录。通过 `-` 或 JavaScript `run()` 从标准输入传入配置时，两个变量均指向子进程的工作目录。`run(config, { cwd })` 可以指定该目录。
 
@@ -294,7 +299,7 @@ patch 中的索引相对于对应输入块。`deletedIndices` 是位图，不是
 | `counts`          | `number` / 不限制                  | 与比例共同限制目标数量。         |
 | `splitNormal`     | `None/X/Y/Z` 或 `0/1/2/3` / `None` | 分块参考轴；字符串不区分大小写。 |
 
-目标点数为 `min(ceil(输入点数 × ratio), counts)`。小块停止条件和迭代上限可能使实际点数高于目标。对应 CLI 为 `lod:auto`。
+目标点数为 `min(ceil(输入点数 × ratio), counts)`。当输入规模超过受 `memoryLimit` 约束的单块阈值（按内存预算自动取 `250,000–3,000,000` 点）时，`AutoLod` 会自动沿 `splitNormal` 分块、在预算内分别简化后再合并结果。小块停止条件和迭代上限可能使实际点数高于目标。对应 CLI 为 `lod:auto`。
 
 ### AutoChunkLod
 
@@ -538,5 +543,5 @@ npm 包 2.0 移除了 `SplatData`、`injectCustomTask` 和深层模块导入等�
 - 生成 `chunk-lod` 推荐使用 `esz`：pipeline 设置 `type: "esz"`，CLI 使用 `--type esz`。
 - SOG 的 Lloyd 聚类按可用显存和设备限制自动分批，缓存可容纳的输入，其余输入分批传输。传输暂存和驱动分配也占用内存，显存不足以容纳聚类中心和一个批次时会报错。相同数据多次 SOG 导出可能因随机聚类而不同。
 - Voxel 在单个任务内复用过滤、生成和导航所需的工作缓冲，任务结束后释放。网格规模较大时会按设备的存储和调度限制分块处理；选择更大的体素边长可减少网格规模。
-- 大场景 LOD 和体素处理需要足够的系统内存。及时 `release` 不再使用的资源，用 `cpuWorkers` 控制 CPU 写出并发，并按场景调整分块规模和体素尺寸。`release` 删除的是 pipeline 资源键；仍被其他键共享的数据会继续保留。
+- 超大场景（如 1 亿以上高斯）会在 `memoryLimit` 预算内自动将冷数据页溢写到 L2 磁盘缓存。在系统临时分区较小的机器上处理超大数据集时，应将 `cacheDir` 指向空间充足的本地高速 SSD/NVMe 目录；在大内存机器上也可将 `memoryLimit` 设为 `0` 以启用纯内存模式。pipeline 的反向活跃度分析会自动降级并释放不再使用的中间资源键，同时仍支持显式 `release`（`release` 删除的是 pipeline 资源键，仍被其他键共享的数据会继续保留）。此外可按需用 `cpuWorkers` 控制 CPU 并发，并按场景调整分块规模和体素尺寸。
 - CPU 和 GPU 体素在阈值附近可能产生不同占用结果。设备初始化失败时选择 CPU，可在没有可用 GPU 的环境中继续生成，但不保证两种后端逐位一致。
