@@ -1,13 +1,13 @@
-#include <splat/splat.h>
 #include <splat/splat_lod.h>
-#include <storage/memory_budget.h>
-#include <storage/tiered_cache.h>
+#include <splat/splat.h>
 #include <utility/logger.h>
 #include <utility/parallel.h>
 #include <utility/radix_sort.h>
 #include <utility/thread_pool.h>
 #include <Eigen/Dense>
 #include <nanoflann.hpp>
+#include <storage/memory_budget.h>
+#include <storage/tiered_cache.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -92,15 +92,22 @@ constexpr uint64_t estimate_lod_bytes(size_t rows, size_t attr_count) noexcept {
     return static_cast<uint64_t>(rows) * (664ULL + static_cast<uint64_t>(attr_count) * 4ULL);
 }
 
+// Mean single-block Step-0 physical working set for user-facing budget warnings
+// (WorkingCloud + 184 B GaussianCache + typical K/2 = 8 undirected edges + ~40 B heap overhead).
+constexpr uint64_t estimate_lod_warning_bytes(size_t rows, size_t attr_count) noexcept {
+    return static_cast<uint64_t>(rows) * (352ULL + static_cast<uint64_t>(attr_count) * 4ULL);
+}
+
 void warn_if_lod_block_exceeds_budget(
     const std::shared_ptr<storage::TieredCache>& cache,
     size_t block_rows,
-    uint64_t block_bytes,
+    size_t attr_count,
     bool retain_base_level
 ) {
     if (!cache || cache->budget().is_unlimited()) {
         return;
     }
+    const uint64_t block_bytes = estimate_lod_warning_bytes(block_rows, attr_count);
     const uint64_t limit = cache->budget().limit_bytes();
     if (block_bytes <= limit) {
         return;
@@ -281,9 +288,15 @@ struct WorkingCloud {
                             if (!sanitize_scales) {
                                 continue;
                             }
-                            if (!ok_x) sx = 1e-6f;
-                            if (!ok_y) sy = 1e-6f;
-                            if (!ok_z) sz = 1e-6f;
+                            if (!ok_x) {
+                                sx = 1e-6f;
+                            }
+                            if (!ok_y) {
+                                sy = 1e-6f;
+                            }
+                            if (!ok_z) {
+                                sz = 1e-6f;
+                            }
                         }
                         out.mean[dst] = Eigen::Vector3f(xs[i], ys[i], zs[i]);
                         out.scale[dst] = Eigen::Vector3f(sx, sy, sz);
@@ -905,11 +918,11 @@ void reduce_working_cloud_inplace(
                 scratch = std::make_unique_for_overwrite<SortEntry[]>(finite_count);
                 const size_t sort_chunks = compute_helper_chunks(finite_count, hooks.active_blocks);
                 sorted_entries = utility::radix_sort<64>(
-                                     std::span(entries.get(), finite_count),
-                                     std::span(scratch.get(), finite_count),
-                                     [](const SortEntry& e) noexcept { return e.key; },
-                                     sort_chunks
-                                 )
+                    std::span(entries.get(), finite_count),
+                    std::span(scratch.get(), finite_count),
+                    [](const SortEntry& e) noexcept { return e.key; },
+                    sort_chunks
+                )
                                      .data();
                 if (sorted_entries == entries.get()) {
                     scratch.reset();
@@ -1407,8 +1420,8 @@ BlockedSplat generate_blocked_lod(
     });
     if (!order.empty()) {
         const size_t max_rows = blocks[order[0]].size();
-        const uint64_t max_req = estimate_lod_bytes(max_rows, blocks[order[0]].attribute_count());
-        warn_if_lod_block_exceeds_budget(cache, max_rows, max_req, retain_base_level);
+        const size_t max_attrs = blocks[order[0]].attribute_count();
+        warn_if_lod_block_exceeds_budget(cache, max_rows, max_attrs, retain_base_level);
     }
 
     auto& pool = utility::threading::default_pool();
@@ -1531,8 +1544,8 @@ Splat generate_single_lod(Splat input, size_t target_count, block::SplitNormal n
     if (input_size <= b_max) {
         storage::ScopedReservation reservation;
         if (!unlimited) {
+            warn_if_lod_block_exceeds_budget(cache, input_size, attr_count, /*retain_base_level=*/false);
             const uint64_t req = estimate_lod_bytes(input_size, attr_count);
-            warn_if_lod_block_exceeds_budget(cache, input_size, req, /*retain_base_level=*/false);
             if (req > 0) {
                 reservation = cache->budget().reserve_compute(req);
             }
@@ -1571,8 +1584,7 @@ Splat generate_single_lod(Splat input, size_t target_count, block::SplitNormal n
     const std::array levels {
         SplatLevelParameters { 1.0f, 1.0f },
         SplatLevelParameters {
-            static_cast<float>(static_cast<double>(target_count) / static_cast<double>(input_size)), 1.0f
-        }
+            static_cast<float>(static_cast<double>(target_count) / static_cast<double>(input_size)), 1.0f }
     };
     auto blocked = generate_blocked_lod(
         std::move(input), levels, block_precision, normal, /*retain_base_level=*/false

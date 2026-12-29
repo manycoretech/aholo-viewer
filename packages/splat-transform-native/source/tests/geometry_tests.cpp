@@ -766,10 +766,7 @@ void lod_memory_limit_warning() {
     std::string blocked_tiny_err;
     std::array<size_t, 2> blocked_tiny_sizes {};
     {
-        storage::ScopedCacheScope scope(storage::TieredCacheConfig {
-            .memory_limit_bytes = 512ULL * 1024ULL,
-            .cache_dir = {}
-        });
+        storage::ScopedCacheScope scope(storage::TieredCacheConfig { .memory_limit_bytes = 512ULL * 1024ULL, .cache_dir = {} });
         splat::lod::BlockedSplat lod;
         {
             ScopedCerrCapture cerr_capture;
@@ -800,10 +797,7 @@ void lod_memory_limit_warning() {
     std::string single_tiny_err;
     size_t single_tiny_size = 0;
     {
-        storage::ScopedCacheScope scope(storage::TieredCacheConfig {
-            .memory_limit_bytes = 512ULL * 1024ULL,
-            .cache_dir = {}
-        });
+        storage::ScopedCacheScope scope(storage::TieredCacheConfig { .memory_limit_bytes = 512ULL * 1024ULL, .cache_dir = {} });
         splat::Splat reduced;
         {
             ScopedCerrCapture cerr_capture;
@@ -824,13 +818,36 @@ void lod_memory_limit_warning() {
         "Single LOD under tiny memoryLimit must emit exceeds memoryLimit warning once without maxChunkCounts"
     );
 
+    // Intermediate budget (1.25 MiB: above ~837 KiB mean warning estimate, below ~1,477 KiB admission estimate
+    // per 2100-row SH0 block): serializes blocks safely while emitting no user-facing warning.
+    std::string intermediate_err;
+    {
+        storage::ScopedCacheScope scope(storage::TieredCacheConfig { .memory_limit_bytes = 1280ULL * 1024ULL, .cache_dir = {} });
+        splat::lod::BlockedSplat blocked;
+        {
+            ScopedCerrCapture cerr_capture;
+            blocked = splat::lod::generate_blocked_lod(
+                make_two_cluster_cloud(), levels, 0.5f, splat::block::SplitNormal::None, /*retain_base_level=*/true
+            );
+            intermediate_err = cerr_capture.str();
+        }
+        require(blocked.blocks.size() == 2, "Intermediate-budget blocked LOD block count mismatch");
+        for (size_t b = 0; b < blocked.blocks.size(); ++b) {
+            require(
+                blocked.splats[blocked.blocks[b].references[1]].size() == blocked_tiny_sizes[b],
+                "Intermediate-budget blocked LOD count diverged from tiny-budget run"
+            );
+        }
+    }
+    require(
+        intermediate_err.find("exceeds memoryLimit") == std::string::npos,
+        "Intermediate memoryLimit above mean working-set estimate must not emit exceeds memoryLimit warning"
+    );
+
     // Sufficient budget (64 MiB) matches tiny-budget counts and emits no warning.
     std::string sufficient_err;
     {
-        storage::ScopedCacheScope scope(storage::TieredCacheConfig {
-            .memory_limit_bytes = 64ULL * 1024ULL * 1024ULL,
-            .cache_dir = {}
-        });
+        storage::ScopedCacheScope scope(storage::TieredCacheConfig { .memory_limit_bytes = 64ULL * 1024ULL * 1024ULL, .cache_dir = {} });
         splat::lod::BlockedSplat blocked;
         splat::Splat single;
         {
