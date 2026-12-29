@@ -7,7 +7,6 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <numeric>
 #include <optional>
 #include <utility>
 
@@ -44,20 +43,77 @@ std::pair<bool, bool> transform(splat::Splat& data, std::span<const uint32_t> in
     for (int32_t c = 0; c < 3; ++c) {
         rotation.col(c) = matrix.block<3, 1>(0, c) / scale[c];
     }
-    const Eigen::Quaternionf quaternion(rotation);
-    spatial::ShRotation sh_rotation(quaternion.toRotationMatrix());
+    const Eigen::Quaternionf quaternion = Eigen::Quaternionf(rotation).normalized();
     const bool rotate = quaternion.coeffs() != Eigen::Quaternionf::Identity().coeffs();
     const bool resize = scale != Eigen::Vector3f::Ones();
-    for (auto index : indices) {
-        auto& gaussian = data.gaussians[index];
-        const Eigen::Vector4f center = matrix * gaussian.mean.homogeneous();
-        gaussian.mean = center.head<3>() / center.w();
-        if (resize) {
-            gaussian.scale.array() *= scale.array();
+    if (indices.empty()) {
+        return { resize, rotate };
+    }
+    // Group indices stably by page so each Splat page is pinned at most once.
+    std::vector<uint32_t> ordered;
+    std::span<const uint32_t> active = indices;
+    const bool page_monotonic = std::is_sorted(indices.begin(), indices.end(), [](uint32_t a, uint32_t b) {
+        return (a >> splat::Splat::PAGE_SHIFT) < (b >> splat::Splat::PAGE_SHIFT);
+    });
+    if (!page_monotonic) {
+        ordered.assign(indices.begin(), indices.end());
+        std::stable_sort(ordered.begin(), ordered.end(), [](uint32_t a, uint32_t b) {
+            return (a >> splat::Splat::PAGE_SHIFT) < (b >> splat::Splat::PAGE_SHIFT);
+        });
+        active = ordered;
+    }
+
+    const uint32_t geom_mask = splat::ColHot | ((resize || rotate) ? splat::ColShape : splat::ColNone);
+    for (size_t pos = 0; pos < active.size();) {
+        const size_t page = static_cast<size_t>(active[pos]) >> splat::Splat::PAGE_SHIFT;
+        auto view = data.pin_write_chunk(page, geom_mask, false, storage::PinHint::Streaming);
+        auto x = view.x(), y = view.y(), z = view.z();
+        auto sx = view.scale_x(), sy = view.scale_y(), sz = view.scale_z();
+        auto qx = view.quat_x(), qy = view.quat_y(), qz = view.quat_z(), qw = view.quat_w();
+        while (pos < active.size() && (static_cast<size_t>(active[pos]) >> splat::Splat::PAGE_SHIFT) == page) {
+            const size_t local = static_cast<size_t>(active[pos++]) & splat::Splat::PAGE_MASK;
+            const Eigen::Vector4f center = matrix * Eigen::Vector4f(x[local], y[local], z[local], 1.0f);
+            x[local] = center.x() / center.w();
+            y[local] = center.y() / center.w();
+            z[local] = center.z() / center.w();
+            if (resize) {
+                sx[local] *= scale.x();
+                sy[local] *= scale.y();
+                sz[local] *= scale.z();
+            }
+            if (rotate) {
+                Eigen::Quaternionf q(qw[local], qx[local], qy[local], qz[local]);
+                q = (quaternion * q).normalized();
+                qx[local] = q.x();
+                qy[local] = q.y();
+                qz[local] = q.z();
+                qw[local] = q.w();
+            }
         }
-        if (rotate) {
-            gaussian.rotation = (quaternion * gaussian.rotation).normalized();
-            sh_rotation.apply(gaussian.sh);
+    }
+
+    if (rotate && data.sh_degree > 0) {
+        const spatial::ShRotation sh_rotation(quaternion.toRotationMatrix());
+        bool is_full_cloud = active.size() == data.size();
+        if (is_full_cloud) {
+            for (size_t i = 0; i < active.size(); ++i) {
+                if (active[i] != static_cast<uint32_t>(i)) {
+                    is_full_cloud = false;
+                    break;
+                }
+            }
+        }
+        if (is_full_cloud) {
+            sh_rotation.apply(data);
+        } else {
+            for (size_t pos = 0; pos < active.size();) {
+                const size_t page = static_cast<size_t>(active[pos]) >> splat::Splat::PAGE_SHIFT;
+                auto view = data.pin_write_chunk(page, splat::ColSH, false, storage::PinHint::Streaming);
+                while (pos < active.size() && (static_cast<size_t>(active[pos]) >> splat::Splat::PAGE_SHIFT) == page) {
+                    const size_t local = static_cast<size_t>(active[pos++]) & splat::Splat::PAGE_MASK;
+                    sh_rotation.apply_rest(view.sh_row(local));
+                }
+            }
         }
     }
     return { resize, rotate };
@@ -172,12 +228,23 @@ bool modify(splat::Splat& data, const io::Json& config, const PathResolver& reso
         data.block_offsets = std::move(offsets);
         data.block_counts = std::move(counts);
     }
-    if (std::any_of(rgba.begin(), rgba.end(), [](const auto& item) { return item.has_value(); })) {
-        for (auto& gaussian : data.gaussians) {
-            for (size_t i = 0; i < rgba.size(); ++i) {
-                if (rgba[i]) {
-                    gaussian.attribute(splat::Red + i) = *rgba[i];
-                }
+    const bool has_rgb = rgba[0].has_value() || rgba[1].has_value() || rgba[2].has_value();
+    const bool has_alpha = rgba[3].has_value();
+    if (has_rgb || has_alpha) {
+        const uint32_t mask = (has_alpha ? splat::ColHot : splat::ColNone) | (has_rgb ? splat::ColColor : splat::ColNone);
+        for (size_t page = 0; page < data.page_count(); ++page) {
+            auto view = data.pin_write_chunk(page, mask, false, storage::PinHint::Streaming);
+            if (rgba[0]) {
+                std::ranges::fill(view.red(), *rgba[0]);
+            }
+            if (rgba[1]) {
+                std::ranges::fill(view.green(), *rgba[1]);
+            }
+            if (rgba[2]) {
+                std::ranges::fill(view.blue(), *rgba[2]);
+            }
+            if (rgba[3]) {
+                std::ranges::fill(view.alpha(), *rgba[3]);
             }
         }
     }

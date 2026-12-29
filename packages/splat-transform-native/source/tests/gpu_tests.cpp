@@ -23,11 +23,15 @@ splat::Splat feature_splats(
 ) {
     splat::Splat result(static_cast<size_t>(matrix.rows()), degree);
     const auto coefficients = result.sh_count() / 3;
-    for (size_t row = 0; row < result.size(); ++row) {
-        for (size_t channel = 0; channel < 3; ++channel) {
-            for (size_t coefficient = 0; coefficient < coefficients; ++coefficient) {
-                result.gaussians[row].sh[3 + coefficient * 3 + channel] =
-                    matrix(row, channel * coefficients + coefficient);
+    for (size_t page = 0; page < result.page_count(); ++page) {
+        auto chunk = result.pin_write_chunk(page, splat::ColSH, true);
+        for (size_t local = 0; local < chunk.count(); ++local) {
+            const size_t row = chunk.start_row() + local;
+            const auto sh = chunk.sh_row(local);
+            for (size_t channel = 0; channel < 3; ++channel) {
+                for (size_t coefficient = 0; coefficient < coefficients; ++coefficient) {
+                    sh[coefficient * 3 + channel] = matrix(row, channel * coefficients + coefficient);
+                }
             }
         }
     }
@@ -107,8 +111,10 @@ void emeans_device_updates(uint32_t degree) {
         auto row = order[index];
         weights[row] = index % 5 ? (index % 3 + 1) * 0.25f : 0;
         for (size_t column = 0; column < columns; ++column) {
-            source.gaussians[row].sh[3 + (column % (columns / 3)) * 3 + column / (columns / 3)] =
-                signal(index) * pattern(column);
+            source.set_attribute(
+                row, splat::ShOffset + (column % (columns / 3)) * 3 + column / (columns / 3),
+                signal(index) * pattern(column)
+            );
         }
     }
     decltype(spatial::Clustering::centroids) seeds(3, columns);
@@ -284,20 +290,23 @@ int main(int argc, char** argv) {
         {
             splat::Splat points(3, 0);
             for (size_t i = 0; i < points.size(); ++i) {
-                auto& g = points.gaussians[i];
-                g.mean = { static_cast<float>(i) * 0.25f - 0.25f, 0.1f, -0.1f };
-                g.scale = { 0.18f, 0.07f, 0.11f };
-                g.opacity = 0.8f;
-                g.rotation = Eigen::Quaternionf(
-                    Eigen::AngleAxisf(0.6f + static_cast<float>(i) * 0.3f, Eigen::Vector3f(1, 2, 3).normalized())
+                points.set_mean(i, { static_cast<float>(i) * 0.25f - 0.25f, 0.1f, -0.1f });
+                points.set_scale(i, { 0.18f, 0.07f, 0.11f });
+                points.set_opacity(i, 0.8f);
+                points.set_rotation(
+                    i, Eigen::Quaternionf(
+                           Eigen::AngleAxisf(0.6f + static_cast<float>(i) * 0.3f, Eigen::Vector3f(1, 2, 3).normalized())
+                       )
                 );
             }
             const Eigen::AlignedBox3f bounds(Eigen::Vector3f::Constant(-1), Eigen::Vector3f::Ones());
             const auto prepared = voxel::prepare(points);
             const auto cpu = voxel::cpu_backend()->voxelize(prepared, bounds, 0.125f, 0.2f);
             const auto gpu = voxel::gpu_backend()->voxelize(prepared, bounds, 0.125f, 0.2f);
-            for (auto& g : points.gaussians) {
-                g.rotation.coeffs() *= -1;
+            for (size_t i = 0; i < points.size(); ++i) {
+                auto q = points.rotation(i);
+                q.coeffs() *= -1;
+                points.set_rotation(i, q);
             }
             const auto opposite = voxel::prepare(points);
             if (cpu.masks != voxel::cpu_backend()->voxelize(opposite, bounds, 0.125f, 0.2f).masks ||
@@ -307,12 +316,24 @@ int main(int argc, char** argv) {
         }
         {
             splat::Splat points(512, 0);
-            for (size_t i = 0; i < points.size(); ++i) {
-                auto& g = points.gaussians[i];
-                g.mean = { static_cast<float>(i) * 1.6f + 0.05f, 0.05f, 0.05f };
-                g.scale = { 0.02f, 0.02f, 0.02f };
-                g.rotation = Eigen::Quaternionf::Identity();
-                g.opacity = 0.9f;
+            {
+                auto chunk = points.pin_write_chunk(0, splat::ColGeometry, true);
+                const auto x = chunk.x(), y = chunk.y(), z = chunk.z(), alpha = chunk.alpha();
+                const auto sx = chunk.scale_x(), sy = chunk.scale_y(), sz = chunk.scale_z();
+                const auto qx = chunk.quat_x(), qy = chunk.quat_y(), qz = chunk.quat_z(), qw = chunk.quat_w();
+                for (size_t i = 0; i < chunk.count(); ++i) {
+                    x[i] = static_cast<float>(i) * 1.6f + 0.05f;
+                    y[i] = 0.05f;
+                    z[i] = 0.05f;
+                    sx[i] = 0.02f;
+                    sy[i] = 0.02f;
+                    sz[i] = 0.02f;
+                    qx[i] = 0.0f;
+                    qy[i] = 0.0f;
+                    qz[i] = 0.0f;
+                    qw[i] = 1.0f;
+                    alpha[i] = 0.9f;
+                }
             }
             const auto grid = voxel::gpu_backend()->voxelize(
                 voxel::prepare(points),
@@ -333,12 +354,24 @@ int main(int argc, char** argv) {
             // voxel in every isolated bin, including the final partial chunk.
             constexpr size_t bins = 257, copies = 32;
             splat::Splat points(bins * copies, 0);
-            for (size_t i = 0; i < points.size(); ++i) {
-                auto& g = points.gaussians[i];
-                g.mean = { static_cast<float>(i % bins) * 1.6f + 0.05f, 0.05f, 0.05f };
-                g.scale.setConstant(0.005f);
-                g.rotation.setIdentity();
-                g.opacity = 0.02f;
+            {
+                auto chunk = points.pin_write_chunk(0, splat::ColGeometry, true);
+                const auto x = chunk.x(), y = chunk.y(), z = chunk.z(), alpha = chunk.alpha();
+                const auto sx = chunk.scale_x(), sy = chunk.scale_y(), sz = chunk.scale_z();
+                const auto qx = chunk.quat_x(), qy = chunk.quat_y(), qz = chunk.quat_z(), qw = chunk.quat_w();
+                for (size_t i = 0; i < chunk.count(); ++i) {
+                    x[i] = static_cast<float>(i % bins) * 1.6f + 0.05f;
+                    y[i] = 0.05f;
+                    z[i] = 0.05f;
+                    sx[i] = 0.005f;
+                    sy[i] = 0.005f;
+                    sz[i] = 0.005f;
+                    qx[i] = 0.0f;
+                    qy[i] = 0.0f;
+                    qz[i] = 0.0f;
+                    qw[i] = 1.0f;
+                    alpha[i] = 0.02f;
+                }
             }
             const auto prepared = voxel::prepare(points);
             const auto backend = voxel::gpu_backend();
@@ -501,12 +534,17 @@ int main(int argc, char** argv) {
                 constexpr size_t rows = 1024 * 1024 + 3, count = 32768, columns = 45;
                 splat::Splat input(rows, 3);
                 Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> centroids(count, columns);
-                for (size_t row = 0; row < rows; ++row) {
-                    for (size_t c = 0; c < columns; ++c) {
-                        const float value = ((row % count) >> (c % 15)) & 1 ? 0.25f : -0.25f;
-                        input.gaussians[row].sh[3 + (c % 15) * 3 + c / 15] = value;
-                        if (row < count) {
-                            centroids(row, c) = value;
+                for (size_t page = 0; page < input.page_count(); ++page) {
+                    auto chunk = input.pin_write_chunk(page, splat::ColSH, true);
+                    for (size_t local = 0; local < chunk.count(); ++local) {
+                        const size_t row = chunk.start_row() + local;
+                        const auto sh = chunk.sh_row(local);
+                        for (size_t c = 0; c < columns; ++c) {
+                            const float value = ((row % count) >> (c % 15)) & 1 ? 0.25f : -0.25f;
+                            sh[(c % 15) * 3 + c / 15] = value;
+                            if (row < count) {
+                                centroids(row, c) = value;
+                            }
                         }
                     }
                 }
@@ -580,7 +618,8 @@ int main(int argc, char** argv) {
                     }
                 }
                 voxel::VoxelBatch padded { 0, 0, 65535, 1, 1, 0, 0, 0 };
-                const auto empty = session.voxelize({}, {}, std::span(&padded, 1), 1, 0, 65536);
+                const auto empty =
+                    session.voxelize(std::span<const voxel::Gaussian> {}, {}, std::span(&padded, 1), 1, 0, 65536);
                 if (empty.size() != 65536 * 2 || empty[65535 * 2] || empty.back() ||
                     std::ranges::any_of(empty.begin(), empty.end() - 2, [](uint32_t word) {
                         return word != std::numeric_limits<uint32_t>::max();
@@ -706,11 +745,11 @@ int main(int argc, char** argv) {
         }
         splat::Splat source(1, 0);
         for (int32_t a = 0; a < 3; ++a) {
-            source.gaussians[0].attribute(a) = 0.8f;
-            source.gaussians[0].attribute(splat::ScaleX + a) = 0.2f;
+            source.set_attribute(0, a, 0.8f);
+            source.set_attribute(0, splat::ScaleX + a, 0.2f);
         }
-        source.gaussians[0].attribute(splat::QuatW) = 1;
-        source.gaussians[0].attribute(splat::Alpha) = 1;
+        source.set_attribute(0, splat::QuatW, 1);
+        source.set_attribute(0, splat::Alpha, 1);
         const auto prepared = voxel::prepare(source);
         const Eigen::AlignedBox3f box(Eigen::Vector3f::Zero(), Eigen::Vector3f::Constant(1.6f));
         const auto grid = voxel::gpu_backend()->voxelize(prepared, box, 0.1, 0.1);
@@ -729,17 +768,47 @@ int main(int argc, char** argv) {
             // The GPU density cap keeps cutoff=1 empty, while CPU accumulation
             // can produce occupied cells. Backend selection must stay fixed.
             splat::Splat opaque(32, 0);
-            for (auto& gaussian : opaque.gaussians) {
-                gaussian.mean.setConstant(0.5f);
-                gaussian.scale.setConstant(0.125f);
-                gaussian.rotation.setIdentity();
-                gaussian.opacity = 1;
+            for (size_t i = 0; i < opaque.size(); ++i) {
+                opaque.set_mean(i, Eigen::Vector3f::Constant(0.5f));
+                opaque.set_scale(i, Eigen::Vector3f::Constant(0.125f));
+                opaque.set_rotation(i, Eigen::Quaternionf::Identity());
+                opaque.set_opacity(i, 1);
             }
             const auto data = voxel::prepare(opaque);
             const Eigen::AlignedBox3f bounds(Eigen::Vector3f::Zero(), Eigen::Vector3f::Ones());
             if (!voxel::cpu_backend()->voxelize(data, bounds, 0.125f, 1).voxel_count() ||
                 backend->voxelize(data, bounds, 0.125f, 1).voxel_count() != 0) {
                 throw std::runtime_error("Resolved GPU backend retried an empty result on CPU");
+            }
+        }
+        // Verify CommandList::fill with 16-byte-aligned and 4-byte-unaligned non-zero offsets.
+        {
+            const gpu::ComputeDevice dev;
+            constexpr size_t WORDS = 32;
+            constexpr size_t BYTES = WORDS * sizeof(uint32_t);
+            auto device_buf = dev.create_buffer(BYTES, gpu::BufferMemory::Device);
+            auto readback_buf = dev.create_buffer(BYTES, gpu::BufferMemory::Readback);
+            auto commands = dev.create_commands();
+            auto fence = dev.create_fence();
+            commands.begin();
+            commands.fill(device_buf, 0xAAAAAAAAu);
+            commands.fill(device_buf, 0x11223344u, 7 * sizeof(uint32_t), 1 * sizeof(uint32_t));   // offset=4 (unaligned to 16B)
+            commands.fill(device_buf, 0x55667788u, 5 * sizeof(uint32_t), 16 * sizeof(uint32_t));  // offset=64 (16B aligned)
+            commands.fill(device_buf, 0x99AABBCCu, 3 * sizeof(uint32_t), 23 * sizeof(uint32_t));  // offset=92 (unaligned to 16B)
+            commands.copy(device_buf, readback_buf, BYTES);
+            commands.end();
+            const auto value = dev.default_queue().submit(commands, fence);
+            dev.default_queue().wait_cpu(fence, value);
+            std::array<uint32_t, WORDS> actual {};
+            readback_buf.read_into(std::as_writable_bytes(std::span(actual)));
+            for (size_t i = 0; i < WORDS; ++i) {
+                const uint32_t expected_word = (i >= 1 && i < 8)     ? 0x11223344u
+                                               : (i >= 16 && i < 21) ? 0x55667788u
+                                               : (i >= 23 && i < 26) ? 0x99AABBCCu
+                                                                     : 0xAAAAAAAAu;
+                if (actual[i] != expected_word) {
+                    throw std::runtime_error("CommandList::fill corrupted data at non-zero word offset");
+                }
             }
         }
         // Release every resource before recreating the single device context.
@@ -760,11 +829,10 @@ int main(int argc, char** argv) {
             splat::Splat clusters(5, 3);
             const std::array<float, 5> positions { 0.55f, 2.55f, 0.56f, 2.56f, 2.57f };
             for (size_t i = 0; i < clusters.size(); ++i) {
-                auto& point = clusters.gaussians[i];
-                point.mean = { positions[i], 0.55f, 0.55f };
-                point.scale.setConstant(0.06f);
-                point.rotation.setIdentity();
-                point.opacity = 1;
+                clusters.set_mean(i, { positions[i], 0.55f, 0.55f });
+                clusters.set_scale(i, Eigen::Vector3f::Constant(0.06f));
+                clusters.set_rotation(i, Eigen::Quaternionf::Identity());
+                clusters.set_opacity(i, 1);
             }
             const Eigen::AlignedBox3f cluster_box(Eigen::Vector3f::Zero(), Eigen::Vector3f(4, 2, 2));
             const voxel::FilterClusterOptions options {

@@ -1,5 +1,6 @@
 #include "grid.h"
 #include "marching_tables.h"
+#include <ankerl/unordered_dense.h>
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -8,85 +9,17 @@
 
 namespace splat_transform::voxel {
 namespace {
-uint64_t hash_edge(const Eigen::Vector4i& key) noexcept {
-    uint64_t a = (static_cast<uint64_t>(static_cast<uint32_t>(key[0])) << 32) | static_cast<uint32_t>(key[1]);
-    uint64_t b = (static_cast<uint64_t>(static_cast<uint32_t>(key[2])) << 32) | static_cast<uint32_t>(key[3]);
-    a *= 0x9e3779b97f4a7c15ull;
-    b *= 0xbf58476d1ce4e5b9ull;
-    uint64_t h = a ^ (b + 0x9e3779b97f4a7c15ull + (a << 6) + (a >> 2));
-    h ^= h >> 30;
-    h *= 0xbf58476d1ce4e5b9ull;
-    h ^= h >> 27;
-    h *= 0x94d049bb133111ebull;
-    h ^= h >> 31;
-    return h;
-}
-
-class EdgeTable {
-public:
-    void clear() noexcept {
-        this->size_ = 0;
-        if (++this->stamp_ == 0) {
-            for (auto& slot : this->slots_) {
-                slot.stamp = 0;
-            }
-            this->stamp_ = 1;
-        }
+struct EdgeHash {
+    using is_avalanching = void;
+    uint64_t operator()(const std::array<int32_t, 4>& key) const noexcept {
+        const uint64_t a =
+            (static_cast<uint64_t>(static_cast<uint32_t>(key[0])) << 32) | static_cast<uint32_t>(key[1]);
+        const uint64_t b =
+            (static_cast<uint64_t>(static_cast<uint32_t>(key[2])) << 32) | static_cast<uint32_t>(key[3]);
+        return ankerl::unordered_dense::hash<uint64_t> {}(a ^ (b * 0x9e3779b97f4a7c15ull));
     }
-
-    template<typename MakeValue>
-    uint32_t find_or_insert(const Eigen::Vector4i& key, MakeValue&& make_value) {
-        if (this->slots_.empty() || (this->size_ + 1) * 2 > this->slots_.size()) {
-            this->grow();
-        }
-        const size_t mask = this->slots_.size() - 1;
-        size_t pos = static_cast<size_t>(hash_edge(key)) & mask;
-        for (;;) {
-            auto& slot = this->slots_[pos];
-            if (slot.stamp != this->stamp_) {
-                const uint32_t value = make_value();
-                slot.key = key;
-                slot.value = value;
-                slot.stamp = this->stamp_;
-                ++this->size_;
-                return value;
-            }
-            if (slot.key == key) {
-                return slot.value;
-            }
-            pos = (pos + 1) & mask;
-        }
-    }
-
-private:
-    struct Slot {
-        Eigen::Vector4i key = Eigen::Vector4i::Zero();
-        uint32_t value = 0;
-        uint32_t stamp = 0;
-    };
-
-    void grow() {
-        const size_t capacity = this->slots_.empty() ? size_t { 1024 } : this->slots_.size() * 2;
-        std::vector<Slot> next(capacity);
-        const size_t mask = capacity - 1;
-        for (const auto& slot : this->slots_) {
-            if (slot.stamp != this->stamp_) {
-                continue;
-            }
-            size_t pos = static_cast<size_t>(hash_edge(slot.key)) & mask;
-            while (next[pos].stamp == 1) {
-                pos = (pos + 1) & mask;
-            }
-            next[pos] = { slot.key, slot.value, 1 };
-        }
-        this->slots_ = std::move(next);
-        this->stamp_ = 1;
-    }
-
-    std::vector<Slot> slots_;
-    size_t size_ = 0;
-    uint32_t stamp_ = 1;
 };
+using EdgeTable = ankerl::unordered_dense::map<std::array<int32_t, 4>, uint32_t, EdgeHash>;
 } // namespace
 
 Mesh marching_cubes(const Grid& grid, const Eigen::AlignedBox3f& bounds, float resolution) {
@@ -133,11 +66,13 @@ Mesh marching_cubes(const Grid& grid, const Eigen::AlignedBox3f& bounds, float r
     int32_t bottom_z = 0;
     int32_t top_z = 0;
     auto vertex = [&](Eigen::Vector3i cell, int32_t edge) {
-        Eigen::Vector4i key(EDGES[edge].data());
-        key.head<3>() += cell;
+        const std::array<int32_t, 4> key {
+            cell[0] + EDGES[edge][0], cell[1] + EDGES[edge][1], cell[2] + EDGES[edge][2], EDGES[edge][3]
+        };
         EdgeTable& table =
             key[2] == top_z ? next_boundary : (current_bz > 0 && key[2] == bottom_z ? prev_boundary : interior);
-        return table.find_or_insert(key, [&] {
+        auto [it, inserted] = table.try_emplace(key, 0u);
+        if (inserted) {
             const auto id = static_cast<uint32_t>(output.positions.size() / 3);
             for (int32_t a = 0; a < 3; ++a) {
                 float coordinate = bounds.min()[a] + key[a] * resolution;
@@ -146,8 +81,9 @@ Mesh marching_cubes(const Grid& grid, const Eigen::AlignedBox3f& bounds, float r
                 }
                 output.positions.push_back(coordinate);
             }
-            return id;
-        });
+            it->second = id;
+        }
+        return it->second;
     };
     for (auto index : active) {
         const auto block = grid.block_point(index);

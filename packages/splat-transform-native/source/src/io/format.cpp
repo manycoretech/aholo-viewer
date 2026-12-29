@@ -1,3 +1,4 @@
+#include "stream_reader.h"
 #include "zip_archive.h"
 #include <io/esz.h>
 #include <io/ksplat.h>
@@ -7,10 +8,11 @@
 #include <io/sog.h>
 #include <io/splat.h>
 #include <io/spz.h>
+#include <storage/tiered_cache.h>
 #include <utility/logger.h>
 #include <utility/string.h>
 #include <cstdint>
-#include <numeric>
+#include <limits>
 
 namespace splat_transform::io {
 namespace {
@@ -27,14 +29,14 @@ const std::array FORMATS {
         ".spz",
         true,
         [](const FileOptions& options) -> std::unique_ptr<IFile> {
-            return std::make_unique<SpzFile>(options.version, options.compress_level, options.sh_bits);
+            return std::make_unique<SpzFile>(options.version, options.compress_level, options.sh_bits, true);
         },
     },
     Format {
         ".uspz",
         true,
         [](const FileOptions& options) -> std::unique_ptr<IFile> {
-            return std::make_unique<SpzFile>(3, -1, options.sh_bits);
+            return std::make_unique<SpzFile>(3, 6, options.sh_bits, false);
         },
     },
     Format { ".splat", true, make_file<SplatFile> },
@@ -57,12 +59,7 @@ const std::array FORMATS {
     Format { ".lcc", false, make_file<LccFile> },
     Format { ".lcc2", false, make_file<Lcc2File> },
 };
-std::string input_extension(const FileInput& input) {
-    auto extension = utility::lower(input.path.extension().string());
-    if (extension != ".zip") {
-        return extension;
-    }
-    const auto entries = ZipArchive(input.bytes).entries();
+std::string archive_format(const std::vector<std::string>& entries) {
     // Highest-priority metadata wins, independently of ZIP entry order.
     for (const std::string_view format : { ".lcc2", ".lcc", ".sog" }) {
         for (const auto& entry : entries) {
@@ -75,17 +72,8 @@ std::string input_extension(const FileInput& input) {
 }
 } // namespace
 
-Bytes IFile::write(const splat::Splat&, std::span<const uint32_t>) const {
+void IFile::write(const std::filesystem::path&, const splat::Splat&, std::span<const uint32_t>) const {
     throw std::runtime_error("Writing is unsupported for " + std::string(this->name()));
-}
-void IFile::write(
-    const std::filesystem::path& path, const splat::Splat& splat, std::span<const uint32_t> indices
-) const {
-    write_bytes(path, this->write(splat, indices));
-}
-splat::Splat IFile::read(const std::filesystem::path& path, uint32_t max_sh_degree) const {
-    const auto bytes = read_bytes(path);
-    return this->read({ path, bytes, max_sh_degree });
 }
 std::unique_ptr<IFile> create_file(std::string_view extension, const FileOptions& options, FileOperation operation) {
     const auto normalized = utility::lower(std::string(extension));
@@ -98,24 +86,20 @@ std::unique_ptr<IFile> create_file(std::string_view extension, const FileOptions
     }
     return found->create(options);
 }
-splat::Splat read_splat(const FileInput& input) {
-    auto result = create_file(input_extension(input))->read(input);
+splat::Splat read_splat(const std::filesystem::path& path, uint32_t max_sh_degree) {
+    auto extension = utility::lower(path.extension().string());
+    if (extension == ".zip") {
+        extension = archive_format(ZipArchive(path).entries());
+    }
+    auto result = create_file(extension)->read(path, max_sh_degree);
     result.block_offsets = { 0 };
     result.block_counts = { result.size() };
     return result;
 }
-splat::Splat read_splat(const std::filesystem::path& path, uint32_t max_sh_degree) {
-    const auto extension = utility::lower(path.extension().string());
-    if (extension != ".zip") {
-        auto result = create_file(extension)->read(path, max_sh_degree);
-        result.block_offsets = { 0 };
-        result.block_counts = { result.size() };
-        return result;
-    }
-    auto bytes = read_bytes(path);
-    return read_splat({ path, bytes, max_sh_degree });
-}
 void write_splat(const std::filesystem::path& path, const splat::Splat& splat, const FileOptions& options) {
+    if (splat.size() > std::numeric_limits<uint32_t>::max()) {
+        throw std::runtime_error("Splat count exceeds 32-bit index limit");
+    }
     auto format = create_file(path.extension().string(), options, FileOperation::Write);
     const auto maximum = format->max_sh_degree();
     if (maximum < splat.sh_degree) {
@@ -123,12 +107,45 @@ void write_splat(const std::filesystem::path& path, const splat::Splat& splat, c
             path.string(), " supports up to SH", maximum, ". Writing SH", maximum, " from SH", splat.sh_degree, " input."
         );
     }
-    std::vector<uint32_t> indices;
-    if (options.enable_morton_sort) {
-        indices = splat::morton_order(splat);
-    } else {
-        indices.resize(splat.size());
-        std::iota(indices.begin(), indices.end(), 0);
+    if (!options.enable_morton_sort || splat.empty()) {
+        format->write(path, splat, {});
+        return;
+    }
+    storage::ScopedReservation index_reservation;
+    auto cache = splat.table().cache() ? splat.table().cache() : storage::TieredCache::current();
+    if (cache) {
+        index_reservation = cache->budget().reserve_compute(static_cast<uint64_t>(splat.size()) * sizeof(uint32_t));
+    }
+    std::vector<uint32_t> indices = splat::morton_order(splat);
+    bool is_identity = true;
+    for (size_t i = 0; i < indices.size(); ++i) {
+        if (indices[i] != i) {
+            is_identity = false;
+            break;
+        }
+    }
+    if (is_identity) {
+        std::vector<uint32_t>().swap(indices);
+        index_reservation.release();
+        format->write(path, splat, {});
+        return;
+    }
+    // Pre-permute out-of-core clouds partition-by-partition so multi-pass writers
+    // scan sequentially without random L2 cold-SH page thrashing. Skip when all
+    // pages can be pre-pinned in L1 RAM (avoiding an extra full Splat copy), and
+    // skip SOG because its SH clustering reads sequentially via FeatureView and
+    // depends on input row ordering.
+    const bool should_pre_permute = format->name() != "SOG" && !can_prepin_l1(splat);
+    if (should_pre_permute) {
+        splat::Splat source = splat;
+        if (maximum < source.sh_degree) {
+            source.limit_sh_degree(maximum);
+        }
+        splat::Splat ordered = std::move(source).select(indices);
+        std::vector<uint32_t>().swap(indices);
+        index_reservation.release();
+        format->write(path, ordered, {});
+        return;
     }
     format->write(path, splat, indices);
 }

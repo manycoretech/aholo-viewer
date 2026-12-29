@@ -40,6 +40,10 @@ public:
                                           : this->pool_[slot].masks[local_index(block)];
         return bits ^ this->background_;
     }
+    bool is_brick_zero(Eigen::Vector3i block) const {
+        const auto slot = this->directory_[this->brick_index(block)];
+        return (slot == EMPTY && this->background_ == 0) || (slot == SOLID && this->background_ == FULL_BLOCK);
+    }
     void set(Eigen::Vector3i block, uint64_t mask);
     uint64_t background() const { return this->background_; }
     void invert() { this->background_ = ~this->background_; }
@@ -57,7 +61,7 @@ public:
             OccupancyBits bits;
         };
         std::vector<Entry> entries(count);
-        threading::parallel_chunks(count, 256, [&](size_t begin, size_t end) {
+        utility::threading::parallel_chunks(count, 256, [&](size_t begin, size_t end) {
             for (size_t i = begin; i < end; ++i) {
                 auto& entry = entries[i];
                 entry.index = index_at(i);
@@ -70,7 +74,7 @@ public:
                                                                                           : mixed++;
         }
         std::vector<Brick> pool(mixed);
-        threading::parallel_chunks(count, 256, [&](size_t begin, size_t end) {
+        utility::threading::parallel_chunks(count, 256, [&](size_t begin, size_t end) {
             for (size_t i = begin; i < end; ++i) {
                 const auto& entry = entries[i];
                 if (entry.slot < SOLID) {

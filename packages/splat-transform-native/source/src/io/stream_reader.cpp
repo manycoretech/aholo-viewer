@@ -1,49 +1,174 @@
 #include "stream_reader.h"
 #include "file_stream.h"
-#include <zlib.h>
+#include <zlib-ng.h>
 #include <zstd.h>
+#include <array>
+#include <condition_variable>
 #include <cstring>
+#include <exception>
+#include <mutex>
+#include <thread>
 
 namespace splat_transform::io {
 namespace {
-struct GzipState {
-    explicit GzipState(StreamReader& input) : source(input) {
-        if (inflateInit2(&this->stream, 47) != Z_OK) {
+constexpr size_t COMPRESSED_CHUNK_BYTES = 1024 * 1024;
+constexpr size_t ASYNC_GZIP_THRESHOLD_BYTES = 4 * 1024 * 1024;
+constexpr size_t GZIP_BUFFER_BYTES = 8 * 1024 * 1024;
+
+struct InflateHandle {
+    InflateHandle() {
+        if (zng_inflateInit2(&this->stream, 47) != Z_OK) {
             throw std::runtime_error("Cannot initialize gzip stream");
         }
     }
-    ~GzipState() { inflateEnd(&this->stream); }
+    ~InflateHandle() { zng_inflateEnd(&this->stream); }
+    InflateHandle(const InflateHandle&) = delete;
+    InflateHandle& operator=(const InflateHandle&) = delete;
+    zng_stream stream {};
+};
+
+struct GzipState {
+    explicit GzipState(StreamReader& input) : source_(input) {
+        const size_t remaining = input.remaining();
+        if (utility::threading::default_pool().thread_count() <= 1 || remaining < ASYNC_GZIP_THRESHOLD_BYTES ||
+            remaining == std::numeric_limits<size_t>::max()) {
+            return;
+        }
+        size_t slot_bytes = GZIP_BUFFER_BYTES;
+        const auto cache = storage::TieredCache::current();
+        const bool constrained = cache && !cache->budget().is_unlimited();
+        if (constrained) {
+            const uint64_t limit = cache->budget().limit_bytes();
+            if (limit < (128ULL << 20)) {
+                return;
+            }
+            if (limit <= (1ULL << 30)) {
+                slot_bytes = 2ULL << 20;
+            }
+            this->buffer_reservation_ = cache->budget().reserve_compute(static_cast<uint64_t>(slot_bytes) * 2);
+        }
+        this->front_.resize(slot_bytes);
+        this->back_.resize(slot_bytes);
+        this->async_ = true;
+        this->producer_ = std::jthread([this](std::stop_token stop) { this->producer_loop(std::move(stop)); });
+    }
     size_t read(std::span<std::byte> output) {
-        if (this->finished) {
+        return this->async_ ? this->read_async(output) : this->inflate_some(output);
+    }
+
+private:
+    size_t inflate_some(std::span<std::byte> output) {
+        if (this->finished_) {
             return 0;
         }
-        const size_t capacity = std::min(output.size(), static_cast<size_t>(std::numeric_limits<uInt>::max()));
-        this->stream.next_out = reinterpret_cast<Bytef*>(output.data());
-        this->stream.avail_out = static_cast<uInt>(capacity);
-        while (this->stream.avail_out) {
-            if (!this->stream.avail_in && !this->input_ended) {
-                const auto input = this->source.read_some(128 * 1024);
+        auto& stream = this->inflate_.stream;
+        const size_t capacity = std::min(output.size(), static_cast<size_t>(std::numeric_limits<uint32_t>::max()));
+        stream.next_out = reinterpret_cast<uint8_t*>(output.data());
+        stream.avail_out = static_cast<uint32_t>(capacity);
+        while (stream.avail_out) {
+            if (!stream.avail_in && !this->input_ended_) {
+                const auto input = this->source_.read_some(COMPRESSED_CHUNK_BYTES);
                 if (input.empty()) {
-                    this->input_ended = true;
+                    this->input_ended_ = true;
                 }
-                this->stream.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(input.data()));
-                this->stream.avail_in = static_cast<uInt>(input.size());
+                stream.next_in = reinterpret_cast<const uint8_t*>(input.data());
+                stream.avail_in = static_cast<uint32_t>(input.size());
             }
-            const auto before = this->stream.avail_out;
-            const auto status = inflate(&this->stream, Z_NO_FLUSH);
+            const auto before = stream.avail_out;
+            const auto status = zng_inflate(&stream, Z_NO_FLUSH);
             if (status == Z_STREAM_END) {
-                this->finished = true;
-                break;
+                if (!stream.avail_in && !this->input_ended_) {
+                    const auto next = this->source_.read_some(COMPRESSED_CHUNK_BYTES);
+                    if (next.empty()) {
+                        this->input_ended_ = true;
+                    }
+                    stream.next_in = reinterpret_cast<const uint8_t*>(next.data());
+                    stream.avail_in = static_cast<uint32_t>(next.size());
+                }
+                if (!stream.avail_in) {
+                    this->finished_ = true;
+                    break;
+                }
+                if (zng_inflateReset(&stream) != Z_OK) {
+                    throw std::runtime_error(stream.msg ? stream.msg : "Cannot reset gzip stream");
+                }
+                continue;
             }
-            if (status != Z_OK || (this->input_ended && before == this->stream.avail_out)) {
-                throw std::runtime_error(this->stream.msg ? this->stream.msg : "Invalid gzip stream");
+            if (status != Z_OK || (this->input_ended_ && before == stream.avail_out)) {
+                throw std::runtime_error(stream.msg ? stream.msg : "Invalid gzip stream");
             }
         }
-        return capacity - this->stream.avail_out;
+        return capacity - stream.avail_out;
     }
-    StreamReader& source;
-    z_stream stream {};
-    bool finished = false, input_ended = false;
+
+    void producer_loop(std::stop_token stop) {
+        try {
+            while (!stop.stop_requested()) {
+                {
+                    std::unique_lock lock(this->mutex_);
+                    this->cv_.wait(lock, stop, [&] { return !this->back_ready_; });
+                    if (stop.stop_requested()) {
+                        return;
+                    }
+                }
+                const size_t got = this->inflate_some(this->back_);
+                {
+                    std::lock_guard lock(this->mutex_);
+                    this->back_len_ = got;
+                    this->back_ready_ = got > 0;
+                    if (got == 0 || this->finished_) {
+                        this->producer_done_ = true;
+                        this->cv_.notify_one();
+                        return;
+                    }
+                }
+                this->cv_.notify_one();
+            }
+        } catch (...) {
+            std::lock_guard lock(this->mutex_);
+            this->producer_error_ = std::current_exception();
+            this->producer_done_ = true;
+            this->cv_.notify_one();
+        }
+    }
+
+    size_t read_async(std::span<std::byte> output) {
+        size_t copied = 0;
+        while (copied < output.size()) {
+            if (this->front_pos_ == this->front_len_) {
+                std::unique_lock lock(this->mutex_);
+                this->cv_.wait(lock, [&] { return this->back_ready_ || this->producer_done_; });
+                if (!this->back_ready_) {
+                    if (this->producer_error_) {
+                        std::rethrow_exception(this->producer_error_);
+                    }
+                    break;
+                }
+                this->front_.swap(this->back_);
+                this->front_len_ = this->back_len_;
+                this->front_pos_ = 0;
+                this->back_ready_ = false;
+                this->cv_.notify_one();
+            }
+            const size_t take = std::min(output.size() - copied, this->front_len_ - this->front_pos_);
+            std::memcpy(output.data() + copied, this->front_.data() + this->front_pos_, take);
+            copied += take;
+            this->front_pos_ += take;
+        }
+        return copied;
+    }
+
+    StreamReader& source_;
+    InflateHandle inflate_;
+    bool finished_ = false, input_ended_ = false, async_ = false;
+    storage::ScopedReservation buffer_reservation_;
+    Bytes front_, back_;
+    size_t front_pos_ = 0, front_len_ = 0, back_len_ = 0;
+    std::mutex mutex_;
+    std::condition_variable_any cv_;
+    bool back_ready_ = false, producer_done_ = false;
+    std::exception_ptr producer_error_;
+    std::jthread producer_;
 };
 struct ZstdState {
     ZstdState(StreamReader& input, size_t length)
@@ -56,7 +181,7 @@ struct ZstdState {
         ZSTD_outBuffer out { output.data(), output.size(), 0 };
         while (out.pos < out.size) {
             if (this->input.pos == this->input.size && !this->input_ended) {
-                const auto bytes = this->source.read_some(std::min(this->remaining, static_cast<size_t>(128 * 1024)));
+                const auto bytes = this->source.read_some(std::min(this->remaining, COMPRESSED_CHUNK_BYTES));
                 if (bytes.empty()) {
                     if (this->remaining != 0 && this->bounded) {
                         throw std::runtime_error("Truncated SPZ compressed stream");
@@ -113,7 +238,16 @@ void StreamReader::fill(size_t minimum) {
     if (available) {
         std::memmove(this->buffer_.data(), this->buffer_.data() + this->begin_, available);
     }
-    this->buffer_.resize(std::max(minimum, std::min(this->remaining_, this->buffer_size_)));
+    const size_t target_size = std::max(minimum, std::min(this->remaining_, this->buffer_size_));
+    if (this->buffer_.capacity() > std::max(target_size, this->buffer_size_) * 2) {
+        Bytes shrunk(target_size);
+        if (available) {
+            std::memcpy(shrunk.data(), this->buffer_.data(), available);
+        }
+        this->buffer_.swap(shrunk);
+    } else {
+        this->buffer_.resize(target_size);
+    }
     this->begin_ = 0;
     this->end_ = available;
     while (this->end_ < minimum) {
@@ -124,6 +258,27 @@ void StreamReader::fill(size_t minimum) {
             this->remaining_ = this->end_;
             break;
         }
+    }
+}
+void StreamReader::trim_buffer() noexcept {
+    const size_t available = this->end_ - this->begin_;
+    const size_t keep = std::max(available, this->buffer_size_);
+    if (this->buffer_.capacity() <= keep) {
+        return;
+    }
+    if (available == 0) {
+        Bytes().swap(this->buffer_);
+        this->begin_ = 0;
+        this->end_ = 0;
+        return;
+    }
+    try {
+        Bytes shrunk(available);
+        std::memcpy(shrunk.data(), this->buffer_.data() + this->begin_, available);
+        this->buffer_.swap(shrunk);
+        this->begin_ = 0;
+        this->end_ = available;
+    } catch (...) {
     }
 }
 std::span<const std::byte> StreamReader::peek(size_t count) {

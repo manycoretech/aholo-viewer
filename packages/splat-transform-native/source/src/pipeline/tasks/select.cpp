@@ -1,7 +1,11 @@
 #include <pipeline/tasks/select.h>
 #include "pipeline/data_support.h"
 #include <codec/codec.h>
+#include <storage/tiered_cache.h>
 #include <utility/logger.h>
+#include <bit>
+#include <cstring>
+#include <stdexcept>
 
 namespace splat_transform::pipeline {
 namespace {
@@ -24,19 +28,35 @@ std::vector<uint32_t> load_indices(const io::Json& config, const PathResolver& p
     if (bytes.size() % sizeof(uint32_t)) {
         throw std::runtime_error("Select indicesPath byte length must be a multiple of 4");
     }
-    io::ByteReader reader(bytes);
-    std::vector<uint32_t> result(bytes.size() / sizeof(uint32_t));
-    for (auto& value : result) {
-        value = reader.read<uint32_t>();
+    const size_t count = bytes.size() / sizeof(uint32_t);
+    std::vector<uint32_t> result(count);
+    if constexpr (std::endian::native == std::endian::little) {
+        if (count) {
+            std::memcpy(result.data(), bytes.data(), bytes.size());
+        }
+    } else {
+        io::ByteReader reader(bytes);
+        for (auto& value : result) {
+            value = reader.read<uint32_t>();
+        }
     }
+    io::Bytes().swap(bytes);
     return result;
 }
 } // namespace
 void SelectTask::exec(const io::Json& config, TaskContext& context) const {
     const auto output = config.at("output").get<std::string>();
-    const auto& source = plain_splat(context.input(config));
+    const size_t source_count = context.splat_ptr(config)->size();
     const auto indices = load_indices(config, context.paths);
-    auto result = std::make_shared<splat::Splat>(source.select(indices));
+    for (uint32_t index : indices) {
+        if (index >= source_count) {
+            throw std::out_of_range("Select index out of range");
+        }
+    }
+    auto reservation = storage::TieredCache::current()->budget().reserve_compute(
+        static_cast<uint64_t>(indices.size()) * sizeof(uint32_t)
+    );
+    auto result = std::make_shared<splat::Splat>(context.select_splat(config, indices));
     single_block(*result);
     const auto count = result->size();
     context.set(config, std::move(result));

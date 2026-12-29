@@ -12,8 +12,10 @@
 
 namespace splat_transform::pipeline {
 Eigen::Vector3f read_vector3(const io::Json& value);
-const splat::Splat& plain_splat(const Resource& resource);
 void single_block(splat::Splat& data);
+void copy_partition_range(
+    const splat::Splat& src, size_t src_offset, splat::Splat& dst, size_t dst_offset, size_t count, uint32_t mask
+);
 
 template<typename Enum, size_t Count>
 Enum parse_enum(const io::Json& value, const std::array<std::string_view, Count>& names, const char* message) {

@@ -35,16 +35,35 @@ void rejects(F&& action) {
 }
 std::shared_ptr<splat::Splat> cloud(size_t count, uint32_t degree, float base = 0) {
     auto result = std::make_shared<splat::Splat>(count, degree);
-    for (size_t i = 0; i < count; ++i) {
-        auto& point = result->gaussians[i];
-        point.mean = { base + static_cast<float>(i % 16) * 0.02f, static_cast<float>(i / 16) * 0.02f,
-            static_cast<float>(i % 7) * 0.01f };
-        point.scale = { 0.125f, 0.25f, 0.0625f };
-        point.rotation.w() = 1;
-        point.opacity = 0.75f;
-        for (size_t c = 0; c < point.sh.size(); ++c) {
-            point.sh[c] =
-                c < 3 ? 0.25f + static_cast<float>(i % 4) * 0.125f : static_cast<float>(std::sin(i + c) * 0.05);
+    for (size_t page = 0; page < result->page_count(); ++page) {
+        auto chunk = result->pin_write_chunk(page, splat::ColAll, true);
+        const auto x = chunk.x(), y = chunk.y(), z = chunk.z(), alpha = chunk.alpha();
+        const auto sx = chunk.scale_x(), sy = chunk.scale_y(), sz = chunk.scale_z();
+        const auto qx = chunk.quat_x(), qy = chunk.quat_y(), qz = chunk.quat_z(), qw = chunk.quat_w();
+        const auto r = chunk.red(), g = chunk.green(), b = chunk.blue();
+        for (size_t local = 0; local < chunk.count(); ++local) {
+            const size_t i = chunk.start_row() + local;
+            x[local] = base + static_cast<float>(i % 16) * 0.02f;
+            y[local] = static_cast<float>(i / 16) * 0.02f;
+            z[local] = static_cast<float>(i % 7) * 0.01f;
+            sx[local] = 0.125f;
+            sy[local] = 0.25f;
+            sz[local] = 0.0625f;
+            qx[local] = 0.0f;
+            qy[local] = 0.0f;
+            qz[local] = 0.0f;
+            qw[local] = 1.0f;
+            alpha[local] = 0.75f;
+            const float dc = 0.25f + static_cast<float>(i % 4) * 0.125f;
+            r[local] = dc;
+            g[local] = dc;
+            b[local] = dc;
+            if (degree > 0) {
+                const auto sh = chunk.sh_row(local);
+                for (size_t c = 0; c < sh.size(); ++c) {
+                    sh[c] = static_cast<float>(std::sin(i + c + 3) * 0.05);
+                }
+            }
         }
     }
     result->block_offsets = { 0 };
@@ -62,8 +81,14 @@ void equal_data(const splat::Splat& actual, const splat::Splat& expected) {
     require(
         actual.size() == expected.size() && actual.sh_degree == expected.sh_degree, "Splat size or SH degree changed"
     );
-    for (size_t i = 0; i < actual.size(); ++i) {
-        equal_point(actual.gaussians[i], expected.gaussians[i]);
+    for (size_t page = 0; page < actual.page_count(); ++page) {
+        const auto a = actual.pin_read_chunk(page);
+        const auto b = expected.pin_read_chunk(page);
+        for (size_t i = 0; i < a.count(); ++i) {
+            for (size_t c = 0; c < actual.attribute_count(); ++c) {
+                require(a.attribute(i, c) == b.attribute(i, c), "A complete Gaussian attribute changed");
+            }
+        }
     }
 }
 void single_block(const splat::Splat& data) {
@@ -74,8 +99,11 @@ void single_block(const splat::Splat& data) {
     if (!data.size()) {
         require(data.bounding_box.isEmpty(), "Empty result has nonempty bounds");
     }
-    for (const auto& point : data.gaussians) {
-        require(data.bounding_box.contains(point.bounding_box()), "Bounds omit a rotated Gaussian");
+    for (size_t page = 0; page < data.page_count(); ++page) {
+        const auto chunk = data.pin_read_chunk(page, splat::ColGeometry);
+        for (size_t i = 0; i < chunk.count(); ++i) {
+            require(data.bounding_box.contains(chunk.get(i).bounding_box()), "Bounds omit a rotated Gaussian");
+        }
     }
 }
 void save_json(const std::filesystem::path& path, const Json& value) {
@@ -136,10 +164,10 @@ void modify_contracts(const std::filesystem::path& directory) {
             auto expected = *source;
             const Json original { { "input", "source" }, { "output", "result" }, { "modifyPaths", { patch } } };
             pipeline::modify(expected, original);
-            for (auto& point : expected.gaussians) {
+            for (size_t i = 0; i < expected.size(); ++i) {
                 for (size_t c = 0; c < extension.rgba.size(); ++c) {
                     if (extension.rgba[c]) {
-                        point.attribute(splat::Red + c) = *extension.rgba[c];
+                        expected.set_attribute(i, splat::Red + c, *extension.rgba[c]);
                     }
                 }
             }
@@ -192,8 +220,8 @@ void modify_contracts(const std::filesystem::path& directory) {
                               ) } },
                 filtered_context
             );
-            for (auto& point : expected->gaussians) {
-                point.attribute(splat::Green) = 0.25f;
+            for (size_t i = 0; i < expected->size(); ++i) {
+                expected->set_attribute(i, splat::Green, 0.25f);
             }
             equal_data(*filtered, *expected);
         }
@@ -208,8 +236,8 @@ void modify_contracts(const std::filesystem::path& directory) {
                     { "rgba", Json::object({ { "r", -0.5 }, { "a", 1.25 } }) } },
                 filtered_context
             );
-            for (auto& point : expected->gaussians) {
-                point.attribute(splat::Alpha) = 1.25f;
+            for (size_t i = 0; i < expected->size(); ++i) {
+                expected->set_attribute(i, splat::Alpha, 1.25f);
             }
             equal_data(*filtered, *expected);
         }
@@ -268,7 +296,7 @@ void modify_block_contracts(const std::filesystem::path& directory) {
         "Repeated Modify did not retain empty blocks and update counts"
     );
     auto expected = original.select(std::array<uint32_t, 5> { 0, 2, 6, 7, 9 });
-    expected.gaussians[3].mean.x() += 100;
+    expected.set_attribute(3, splat::X, expected.attribute(3, splat::X) + 100);
     equal_data(*source, expected);
 
     // Local indices in a previously modified block refer to its current, compacted contents.
@@ -279,7 +307,7 @@ void modify_block_contracts(const std::filesystem::path& directory) {
         "Repeated deletion did not shift unpatched blocks"
     );
     expected = original.select(std::array<uint32_t, 4> { 0, 6, 7, 9 });
-    expected.gaussians[2].mean.x() += 100;
+    expected.set_attribute(2, splat::X, expected.attribute(2, splat::X) + 100);
     equal_data(*source, expected);
 
     const auto clear = Json::array({ delete_all, delete_all, delete_all, delete_all });
@@ -326,12 +354,13 @@ void select_contracts(const std::filesystem::path& directory) {
             const auto& actual = *get(context, "result");
             require(actual.size() == input.size() && actual.sh_degree == degree, "Selection size or SH degree changed");
             single_block(actual);
+            require(
+                actual.partition_identity(0) != source->partition_identity(0) &&
+                    (degree == 0 || actual.partition_identity(3) != source->partition_identity(3)),
+                "Selection aliases SH storage"
+            );
             for (size_t i = 0; i < input.size(); ++i) {
-                equal_point(actual.gaussians[i], source->gaussians[input[i]]);
-                require(
-                    actual.gaussians[i].sh.data() != source->gaussians[input[i]].sh.data(),
-                    "Selection aliases SH storage"
-                );
+                equal_point(actual.get(i), source->get(input[i]));
             }
         }
         for (const Json& invalid : { Json::object(), Json { { "indices", input }, { "indicesPath", "missing" } },
@@ -378,17 +407,17 @@ void replace_contracts() {
                 single_block(actual);
                 for (size_t i = 0; i < source->size(); ++i) {
                     equal_point(
-                        actual.gaussians[i], i == 3   ? patch->gaussians[2]
-                                             : i == 1 ? patch->gaussians[1]
-                                                      : source->gaussians[i]
+                        actual.get(i), i == 3   ? patch->get(2)
+                                       : i == 1 ? patch->get(1)
+                                                : source->get(i)
                     );
                 }
                 for (size_t i = 3; i < patch->size(); ++i) {
-                    equal_point(actual.gaussians[5 + i - 3], patch->gaussians[i]);
+                    equal_point(actual.get(5 + i - 3), patch->get(i));
                 }
                 equal_data(*source, original_source);
                 equal_data(*patch, original_patch);
-                get(context, output)->gaussians[0].sh[0] = -100;
+                get(context, output)->set_attribute(0, splat::Red, -100);
                 equal_data(*source, original_source);
                 equal_data(*patch, original_patch);
             }
@@ -403,8 +432,8 @@ void replace_contracts() {
             context
         );
         require(get(context, "same")->size() == 8, "Same-key source/patch count differs");
-        equal_point(get(context, "same")->gaussians[4], source->gaussians[0]);
-        equal_point(get(context, "same")->gaussians[0], source->gaussians[1]);
+        equal_point(get(context, "same")->get(4), source->get(0));
+        equal_point(get(context, "same")->get(0), source->get(1));
         for (const Json& invalid : { Json { { "sourceIndices", { 0, 1, 2 } } },
                  Json { { "sourceIndices", { "bad" } } }, Json { { "sourceIndices", { 5 } } },
                  Json { { "sourceIndices", nullptr } },
@@ -475,12 +504,17 @@ void extract_contracts() {
         auto result = get(context, "result");
         require(result->size() == 7 && result->sh_degree == degree, "LOD interval count or SH degree changed");
         single_block(*result);
-        const std::array<const splat::Gaussian*, 7> expected { &first->gaussians[1], &first->gaussians[2],
-            &second->gaussians[3], &first->gaussians[5], &first->gaussians[6], &first->gaussians[1],
-            &first->gaussians[2] };
+        const std::array<splat::Gaussian, 7> expected { first->get(1), first->get(2), second->get(3), first->get(5),
+            first->get(6), first->get(1), first->get(2) };
+        require(
+            result->partition_identity(0) != first->partition_identity(0) &&
+                result->partition_identity(0) != second->partition_identity(0) &&
+                (degree == 0 || (result->partition_identity(3) != first->partition_identity(3) &&
+                                    result->partition_identity(3) != second->partition_identity(3))),
+            "Extracted SH aliases a chunk"
+        );
         for (size_t i = 0; i < expected.size(); ++i) {
-            equal_point(result->gaussians[i], *expected[i]);
-            require(result->gaussians[i].sh.data() != expected[i]->sh.data(), "Extracted SH aliases a chunk");
+            equal_point(result->get(i), expected[i]);
         }
         task(
             "Modify", { { "input", "result" }, { "output", "pick" }, { "rgba", { 0, 0, 0, 1 } }, { "maxShDegree", 0 } },
@@ -555,9 +589,12 @@ void shared_lod_contracts(const std::filesystem::path& directory) {
         context, { "interactiveL3" }
     );
     require(get(context, "interactivePick")->sh_degree == 0, "Interactive data retained SH bands");
-    for (const auto& point : get(context, "interactivePick")->gaussians) {
+    const auto& pick = *get(context, "interactivePick");
+    for (size_t i = 0; i < pick.size(); ++i) {
         require(
-            point.sh[0] == 0 && point.sh[1] == 0 && point.sh[2] == 0 && point.opacity == 1, "Interactive RGBA differs"
+            pick.attribute(i, splat::Red) == 0 && pick.attribute(i, splat::Green) == 0 &&
+                pick.attribute(i, splat::Blue) == 0 && pick.opacity(i) == 1,
+            "Interactive RGBA differs"
         );
     }
     task(
@@ -602,9 +639,9 @@ void shared_lod_contracts(const std::filesystem::path& directory) {
         }
         for (size_t row = 0; row < high.size(); ++row) {
             for (size_t c = 0; c < original.attribute_count(); ++c) {
-                const auto expected = original.gaussians[order[row]].attribute(c);
+                const auto expected = original.attribute(order[row], c);
                 require(
-                    std::abs(high.gaussians[row].attribute(c) - expected) < 0.003,
+                    std::abs(high.attribute(row, c) - expected) < 0.003,
                     "High ESZ exceeds quantization tolerance or reordered an interval"
                 );
                 // Low ESZ quantizes SH1 in 1/16 steps and SH2/3 in 1/8 steps,
@@ -612,7 +649,7 @@ void shared_lod_contracts(const std::filesystem::path& directory) {
                 const double tolerance = c < splat::ShOffset ? 0.02 : c < splat::ShOffset + 9 ? 0.0352
                                                                                               : 0.0665;
                 require(
-                    std::abs(low.gaussians[row].attribute(c) - expected) < tolerance,
+                    std::abs(low.attribute(row, c) - expected) < tolerance,
                     "Low ESZ exceeds its quantization tolerance"
                 );
             }
@@ -625,7 +662,7 @@ void shared_lod_contracts(const std::filesystem::path& directory) {
 void preserve_order_contract(const std::filesystem::path& directory) {
     auto source = cloud(3, 0);
     for (size_t i = 0; i < 3; ++i) {
-        source->gaussians[i].mean = { static_cast<float>((i + 2) % 3), 0, 0 };
+        source->set_mean(i, { static_cast<float>((i + 2) % 3), 0, 0 });
     }
     const auto original = *source;
     pipeline::TaskContext context;
@@ -640,7 +677,7 @@ void preserve_order_contract(const std::filesystem::path& directory) {
         const auto decoded = io::read_splat(output / "order.esz");
         for (size_t i = 0; i < 3; ++i) {
             require(
-                decoded.gaussians[i].mean.x() == static_cast<float>(preserve ? (i + 2) % 3 : i),
+                decoded.mean(i).x() == static_cast<float>(preserve ? (i + 2) % 3 : i),
                 "Write ignored preserve_order or Morton sorting"
             );
         }
@@ -773,9 +810,9 @@ void read_source_order_contracts(const std::filesystem::path& directory) {
         ordered.block_counts == std::vector<size_t> { 2, 1 } && reversed.block_counts == std::vector<size_t> { 1, 2 },
         "Read did not retain input-block order"
     );
-    equal_point(ordered.gaussians[0], reversed.gaussians[1]);
-    equal_point(ordered.gaussians[1], reversed.gaussians[2]);
-    equal_point(ordered.gaussians[2], reversed.gaussians[0]);
+    equal_point(ordered.get(0), reversed.get(1));
+    equal_point(ordered.get(1), reversed.get(2));
+    equal_point(ordered.get(2), reversed.get(0));
     voxel("reversed", "source-order-reversed");
     require(!io::read_json(meta_path).contains("voxels"), "Reversed Read inputs shared a source");
 
@@ -815,10 +852,9 @@ void filter_contracts(const std::filesystem::path& directory) {
     const std::array<float, 5> x { 0.0625f, 0.064f, 0.5625f, 1.0625f, 1.1875f };
     const std::array<float, 5> alpha { 0.8f, 0.001f, 0.05f, 0.6f, 0.08f };
     for (size_t i = 0; i < x.size(); ++i) {
-        auto& p = data->gaussians[i];
-        p.mean = { x[i], 0.0625f, 0.0625f };
-        p.scale = { i == 4 ? 0.0625f : 0.003f, 0.003f, 0.003f };
-        p.opacity = alpha[i];
+        data->set_mean(i, { x[i], 0.0625f, 0.0625f });
+        data->set_scale(i, { i == 4 ? 0.0625f : 0.003f, 0.003f, 0.003f });
+        data->set_opacity(i, alpha[i]);
     }
     data->compute_bounding_box();
     put_resource(context, "source", data);
@@ -917,12 +953,17 @@ void filter_contracts(const std::filesystem::path& directory) {
     );
     require(!context.find_grid(input, cropped_spec), "A cropped Voxel grid was published as complete occupancy");
     filter("floaters", { { "floaters", { { "voxelResolution", 0.0625 } } } });
-    require(
-        std::ranges::any_of(
-            get(context, "filtered")->gaussians, [&](const auto& point) { return point.mean.x() == x[3]; }
-        ),
-        "Full-scene Filter lost the strong Gaussian outside the collision crop"
-    );
+    {
+        const auto& filtered_cloud = *get(context, "filtered");
+        bool has_strong = false;
+        for (size_t i = 0; i < filtered_cloud.size(); ++i) {
+            if (filtered_cloud.mean(i).x() == x[3]) {
+                has_strong = true;
+                break;
+            }
+        }
+        require(has_strong, "Full-scene Filter lost the strong Gaussian outside the collision crop");
+    }
 
     // The coarse stage covers the original input. After cluster selection the
     // fine collision grid only describes the selected component.
@@ -972,10 +1013,10 @@ void reread_filter_grid_contract(const std::filesystem::path& directory) {
         std::filesystem::last_write_time(path, stamp);
         task("Read", config, context);
     };
-    data->gaussians[0].sh[0] += 1;
+    data->set_attribute(0, splat::Red, data->attribute(0, splat::Red) + 1);
     reread();
     require(context.find_grid(input, spec) == grid, "Color-only edit discarded reusable occupancy");
-    data->gaussians[0].mean.x() += 10;
+    data->set_attribute(0, splat::X, data->attribute(0, splat::X) + 10);
     reread();
     require(!context.find_grid(input, spec), "Rewritten input reused stale occupancy");
 }
@@ -990,14 +1031,13 @@ void skeleton_lod_contracts() {
     // one dense coarse cell whose Pass 2 subgroups exceed its quota and require tie-broken truncation.
     auto source = std::make_shared<splat::Splat>(24, 2);
     auto set_point = [&](size_t idx, Eigen::Vector3f mean, float r, float g, float b, float a) {
-        auto& p = source->gaussians[idx];
-        p.mean = mean;
-        p.scale = { 0.1f, 0.1f, 0.1f };
-        p.rotation = Eigen::Quaternionf::Identity();
-        p.sh[0] = r;
-        p.sh[1] = g;
-        p.sh[2] = b;
-        p.opacity = a;
+        source->set_mean(idx, mean);
+        source->set_scale(idx, { 0.1f, 0.1f, 0.1f });
+        source->set_rotation(idx, Eigen::Quaternionf::Identity());
+        source->set_attribute(idx, splat::Red, r);
+        source->set_attribute(idx, splat::Green, g);
+        source->set_attribute(idx, splat::Blue, b);
+        source->set_opacity(idx, a);
     };
     // Dense coarse cell at x in [0, 0.018] (all map to coarse cell (0,0,0) with scale=50):
     // 18 points split across subcells inside [0, 0.018]^3 so Pass 2 splits and truncates.
@@ -1024,11 +1064,12 @@ void skeleton_lod_contracts() {
     task("SkeletonLod", { { "input", "source" }, { "output", "reduced" }, { "ratio", 1.0 }, { "counts", 4 } }, context);
     const auto& reduced = *get(context, "reduced");
     require(reduced.size() == 4 && reduced.sh_degree == 0, "SkeletonLod did not respect target count or SH0 output");
-    for (const auto& point : reduced.gaussians) {
+    for (size_t i = 0; i < reduced.size(); ++i) {
+        const auto s = reduced.scale(i);
+        const auto q = reduced.rotation(i);
         require(
-            point.scale.x() == 0.005f && point.scale.y() == 0.0f && point.scale.z() == 0.005f &&
-                point.rotation.w() == 1.0f && point.rotation.x() == 0.0f && point.rotation.y() == 0.0f &&
-                point.rotation.z() == 0.0f,
+            s.x() == 0.005f && s.y() == 0.0f && s.z() == 0.005f && q.w() == 1.0f && q.x() == 0.0f && q.y() == 0.0f &&
+                q.z() == 0.0f,
             "SkeletonLod altered fixed loading-LOD scale or rotation layout"
         );
     }
@@ -1045,14 +1086,15 @@ void skeleton_lod_contracts() {
     );
     const auto& full = *get(context, "full-groups");
     require(full.size() >= 4, "SkeletonLod dropped coarse cells when target exceeded group count");
-    const auto cell_one = std::ranges::find_if(full.gaussians, [](const splat::Gaussian& p) {
-        return std::abs(p.mean.x() - 1.0025f) < 1e-5f;
-    });
-    require(
-        cell_one != full.gaussians.end() && std::abs(cell_one->sh[0] - 0.3f) < 1e-5f &&
-            std::abs(cell_one->opacity - 0.7f) < 1e-5f,
-        "SkeletonLod attribute averaging mismatched expected group mean"
-    );
+    bool matched_cell_one = false;
+    for (size_t i = 0; i < full.size(); ++i) {
+        if (std::abs(full.mean(i).x() - 1.0025f) < 1e-5f) {
+            matched_cell_one =
+                std::abs(full.attribute(i, splat::Red) - 0.3f) < 1e-5f && std::abs(full.opacity(i) - 0.7f) < 1e-5f;
+            break;
+        }
+    }
+    require(matched_cell_one, "SkeletonLod attribute averaging mismatched expected group mean");
 }
 } // namespace
 

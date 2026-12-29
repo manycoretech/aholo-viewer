@@ -12,11 +12,16 @@ void ReadTask::exec(const Json& config, TaskContext& context) const {
     for (const auto& input : inputs) {
         const auto path = context.paths.resolve(input.get<std::string>());
         total_bytes += std::filesystem::file_size(path);
-        parts.push_back(io::read_splat(path, max_sh));
+        auto part = io::read_splat(path, max_sh);
+        if (inputs.size() > 1) {
+            part.demote_to_archive();
+        }
+        parts.push_back(std::move(part));
     }
     auto data = std::make_shared<splat::Splat>(
         parts.size() == 1 ? std::move(parts.front()) : splat::combine(std::move(parts), true)
     );
+    data->restore_default_tiers();
     auto& logger = utility::logger();
     logger.info(
         "load: ", inputs.size(), " files | sizes=", utility::fixed(static_cast<float>(total_bytes) / (1024 * 1024)),

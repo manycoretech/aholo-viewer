@@ -53,11 +53,11 @@ void resolution_contracts(bool gpu_available) {
             "Explicit GPU request did not fall back during resolution"
         );
         splat::Splat source(2, 0);
-        for (auto& gaussian : source.gaussians) {
-            gaussian.mean.setConstant(0.5f);
-            gaussian.scale.setConstant(0.125f);
-            gaussian.rotation.setIdentity();
-            gaussian.opacity = 0.06f;
+        for (size_t i = 0; i < source.size(); ++i) {
+            source.set_mean(i, Eigen::Vector3f::Constant(0.5f));
+            source.set_scale(i, Eigen::Vector3f::Constant(0.125f));
+            source.set_rotation(i, Eigen::Quaternionf::Identity());
+            source.set_opacity(i, 0.06f);
         }
         const auto prepared = voxel::prepare(source);
         const Eigen::AlignedBox3f bounds(Eigen::Vector3f::Zero(), Eigen::Vector3f::Ones());
@@ -86,11 +86,10 @@ void resolution_contracts(bool gpu_available) {
 void pipeline_contracts(const std::filesystem::path& directory, bool gpu_available) {
     splat::Splat source(32, 0);
     for (size_t i = 0; i < source.size(); ++i) {
-        auto& gaussian = source.gaussians[i];
-        gaussian.mean.setConstant(i < 16 ? 0.25f : 2.25f);
-        gaussian.scale.setConstant(0.2f);
-        gaussian.rotation.setIdentity();
-        gaussian.opacity = 0.9f;
+        source.set_mean(i, Eigen::Vector3f::Constant(i < 16 ? 0.25f : 2.25f));
+        source.set_scale(i, Eigen::Vector3f::Constant(0.2f));
+        source.set_rotation(i, Eigen::Quaternionf::Identity());
+        source.set_opacity(i, 0.9f);
     }
     const auto path = [&](const std::string& relative) { return directory / relative; };
     if (!gpu_available) {

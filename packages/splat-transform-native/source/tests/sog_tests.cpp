@@ -113,44 +113,42 @@ Fixture fixture(int32_t version, uint32_t degree = 0, size_t palette_count = 1, 
 splat::Splat cloud(uint32_t degree = 0) {
     splat::Splat result(4, degree);
     for (size_t i = 0; i < result.size(); ++i) {
-        auto& point = result.gaussians[i];
-        point.mean = { static_cast<float>(i), -static_cast<float>(i), static_cast<float>(i) / 2 };
-        point.scale.setConstant(0.125f);
-        point.sh[0] = point.sh[1] = point.sh[2] = 0.5f;
-        for (size_t c = 3; c < point.sh.size(); ++c) {
-            point.sh[c] = 0.0625f;
+        result.set_mean(i, { static_cast<float>(i), -static_cast<float>(i), static_cast<float>(i) / 2 });
+        result.set_scale(i, Eigen::Vector3f::Constant(0.125f));
+        result.set_attribute(i, splat::Red, 0.5f);
+        result.set_attribute(i, splat::Green, 0.5f);
+        result.set_attribute(i, splat::Blue, 0.5f);
+        for (size_t c = 0; c < result.sh_count(); ++c) {
+            result.set_attribute(i, splat::ShOffset + c, 0.0625f);
         }
-        point.opacity = std::array { 0.0f, 0.25f, 1.0f, 1.5625f }[i];
-        point.rotation = i == 1 ? Eigen::Quaternionf(0, 1, 0, 0) : Eigen::Quaternionf::Identity();
+        result.set_opacity(i, std::array { 0.0f, 0.25f, 1.0f, 1.5625f }[i]);
+        result.set_rotation(i, i == 1 ? Eigen::Quaternionf(0, 1, 0, 0) : Eigen::Quaternionf::Identity());
     }
     return result;
 }
 void rotation_and_opacity() {
     auto data = cloud();
     require(
-        codec::encode_exp_quaternion(data.gaussians[0].rotation) ==
+        codec::encode_exp_quaternion(data.rotation(0)) ==
             std::array { std::byte { 128 }, std::byte { 128 }, std::byte { 128 } },
         "Identity rotation must encode exactly"
     );
     require(
-        codec::encode_exp_quaternion(data.gaussians[1].rotation) ==
+        codec::encode_exp_quaternion(data.rotation(1)) ==
             std::array { std::byte { 255 }, std::byte { 128 }, std::byte { 128 } },
         "Half-turn rotation has wrong exp-map bytes"
     );
     std::mt19937 random(370);
     std::normal_distribution<float> normal;
     for (size_t i = 0; i < 4096; ++i) {
-        auto& rotation = data.gaussians[0].rotation;
-        rotation = Eigen::Quaternionf(normal(random), normal(random), normal(random), normal(random));
-        const auto bytes = codec::encode_exp_quaternion(data.gaussians[0].rotation);
+        Eigen::Quaternionf rotation(normal(random), normal(random), normal(random), normal(random));
+        const auto bytes = codec::encode_exp_quaternion(rotation);
         rotation.coeffs() *= -1;
+        require(codec::encode_exp_quaternion(rotation) == bytes, "Quaternion sign changed the exp map");
+        auto decoded_rotation = codec::decode_exp_quaternion(bytes);
+        decoded_rotation.normalize();
         require(
-            codec::encode_exp_quaternion(data.gaussians[0].rotation) == bytes, "Quaternion sign changed the exp map"
-        );
-        data.gaussians[2].rotation = codec::decode_exp_quaternion(bytes);
-        data.gaussians[2].rotation.normalize();
-        require(
-            data.gaussians[2].rotation.angularDistance(rotation.normalized()) < 0.023f,
+            decoded_rotation.angularDistance(rotation.normalized()) < 0.023f,
             "Exp-map angular error exceeds 1.32 degrees"
         );
 
@@ -187,51 +185,53 @@ void readers(const std::filesystem::path& directory) {
     for (int32_t version : { 1, 2, 3 }) {
         for (uint32_t degree = 0; degree <= (version == 3 ? 4u : 3u); ++degree) {
             const auto source = fixture(version, degree, 66, 65);
-            const auto bytes = source.bundle();
-            const auto data = io::read_splat({ "fixture.sog", bytes });
+            const auto fixture_path = directory / "fixture.sog";
+            io::write_bytes(fixture_path, source.bundle());
+            const auto data = io::read_splat(fixture_path);
             require(data.size() == 4 && data.sh_degree == degree, "SOG reader changed count or SH degree");
             const float opacity = version == 1 ? 1 / (1 + std::exp(-4.0f)) : version == 2 ? 1
                                                                                           : 1.5625f;
             require(
-                std::abs(data.gaussians[3].opacity - opacity) < 1e-6f, "SOG opacity decoding differs from known bytes"
+                std::abs(data.opacity(3) - opacity) < 1e-6f, "SOG opacity decoding differs from known bytes"
             );
             require(
-                data.gaussians[0].mean.isZero() && data.gaussians[0].scale == Eigen::Vector3f::Ones(),
+                data.mean(0).isZero() && data.scale(0) == Eigen::Vector3f::Ones(),
                 "SOG position or scale decoding changed"
             );
             for (size_t c = 0; c < data.sh_count(); ++c) {
                 require(
-                    data.gaussians[0].attribute(splat::ShOffset + c) == static_cast<float>(c + 1) / 16,
+                    data.attribute(0, splat::ShOffset + c) == static_cast<float>(c + 1) / 16,
                     "SOG SH palette channels are reordered"
                 );
             }
+            const auto full_point = data.get(0);
             for (uint32_t limit = 0; limit <= degree; ++limit) {
-                const auto reduced = io::read_splat({ "fixture.sog", bytes, limit });
-                const auto& sh = reduced.gaussians[0].sh;
+                const auto reduced = io::read_splat(fixture_path, limit);
+                const auto sh = reduced.get(0).sh;
                 require(
                     reduced.sh_degree == limit && sh.size() == 3 + splat::SH_COUNTS[limit] &&
-                        std::equal(sh.data(), sh.data() + sh.size(), data.gaussians[0].sh.data()),
+                        std::equal(sh.data(), sh.data() + sh.size(), full_point.sh.data()),
                     "SOG maxShDegree lost the retained SH prefix"
                 );
             }
             if (version == 3) {
                 require(
-                    data.gaussians[0].rotation.coeffs() == Eigen::Quaternionf::Identity().coeffs(),
+                    data.rotation(0).coeffs() == Eigen::Quaternionf::Identity().coeffs(),
                     "V3 identity rotation did not decode exactly"
                 );
                 require(
-                    data.gaussians[1].rotation.angularDistance(Eigen::Quaternionf(0, 1, 0, 0)) < 1e-6f,
+                    data.rotation(1).angularDistance(Eigen::Quaternionf(0, 1, 0, 0)) < 1e-6f,
                     "V3 rotation RGB channels are reordered"
                 );
                 require(
-                    data.gaussians[2].rotation.angularDistance(Eigen::Quaternionf(0, 0, -1, 0)) < 1e-6f,
+                    data.rotation(2).angularDistance(Eigen::Quaternionf(0, 0, -1, 0)) < 1e-6f,
                     "V3 rotation green channel is ignored"
                 );
                 const Eigen::Quaternionf expected(
                     Eigen::AngleAxisf(std::numbers::pi_v<float> * 64 / 127, Eigen::Vector3f::UnitZ())
                 );
                 require(
-                    data.gaussians[3].rotation.angularDistance(expected) < 1e-6f,
+                    data.rotation(3).angularDistance(expected) < 1e-6f,
                     "V3 exp-map angle differs from known bytes"
                 );
             }
@@ -239,16 +239,18 @@ void readers(const std::filesystem::path& directory) {
     }
     for (const auto label : { 65536u, 262143u }) {
         const auto source = fixture(3, 3, label + 1, label);
-        const auto bytes = source.bundle();
-        const auto data = io::read_splat({ "wide.sog", bytes });
-        require(data.gaussians[0].attribute(splat::ShOffset) == 1.0f / 16, "SOG v3 ignored the third label byte");
+        const auto wide_path = directory / "wide.sog";
+        io::write_bytes(wide_path, source.bundle());
+        const auto data = io::read_splat(wide_path);
+        require(data.attribute(0, splat::ShOffset) == 1.0f / 16, "SOG v3 ignored the third label byte");
     }
     auto partial = fixture(3, 3);
     partial.meta["shN"]["count"] = 65;
-    const auto partial_bytes = partial.bundle();
-    const auto decoded = io::read_splat({ "partial.sog", partial_bytes });
+    const auto partial_path = directory / "partial.sog";
+    io::write_bytes(partial_path, partial.bundle());
+    const auto decoded = io::read_splat(partial_path);
     require(
-        decoded.gaussians[0].attribute(splat::ShOffset) == 1.0f / 16,
+        decoded.attribute(0, splat::ShOffset) == 1.0f / 16,
         "SOG reader failed to decode a referenced palette entry"
     );
     const auto source = fixture(3);
@@ -256,7 +258,7 @@ void readers(const std::filesystem::path& directory) {
         io::write_bytes(directory / name, bytes);
     }
     io::write_bytes(directory / "meta.json", json_bytes(source.meta));
-    require(io::read_splat(directory / "meta.json").gaussians[3].opacity == 1.5625f, "Unpacked SOG v3 failed");
+    require(io::read_splat(directory / "meta.json").opacity(3) == 1.5625f, "Unpacked SOG v3 failed");
     io::Archive nested;
     auto nested_meta = source.meta;
     nested_meta["means"]["files"][0] = "../纹理/means_l.webp";
@@ -265,15 +267,17 @@ void readers(const std::filesystem::path& directory) {
         const auto entry = name == "means_l.webp" ? "场景/纹理/./MEANS_L.WEBP" : "场景/data/" + name;
         nested[entry] = bytes;
     }
-    const auto bytes = io::zip(nested);
-    require(io::read_splat({ "nested.zip", bytes }).size() == 4, "Nested SOG v3 ZIP resources failed");
+    const auto nested_path = directory / "nested.zip";
+    io::write_bytes(nested_path, io::zip(nested));
+    require(io::read_splat(nested_path).size() == 4, "Nested SOG v3 ZIP resources failed");
 }
-void writers() {
+void writers(const std::filesystem::path& directory) {
     const auto source = cloud();
     constexpr std::array<uint32_t, 3> indices { 3, 1, 0 };
     for (int32_t version : { 2, 3 }) {
-        const auto bytes = io::SogFile(version).write(source, indices);
-        io::Resources resources("result.sog", bytes, ".sog");
+        const auto result_path = directory / "result.sog";
+        io::SogFile(version).write(result_path, source, indices);
+        io::Resources resources(result_path, ".sog");
         const auto& meta = resources.meta;
         require(
             meta.at("version") == version && meta.at("count") == indices.size(),
@@ -308,27 +312,32 @@ void writers() {
             }
             require(meta.at("opacity").at("max") == 1.5625f, "Opacity maximum is not the largest stored value");
         }
-        const auto data = io::read_splat({ "result.sog", bytes });
+        const auto data = io::read_splat(result_path);
         for (size_t i = 0; i < indices.size(); ++i) {
             require(
-                (data.gaussians[i].mean - source.gaussians[indices[i]].mean).norm() < 0.001f,
+                (data.mean(i) - source.mean(indices[i])).norm() < 0.001f,
                 "SOG writer changed the requested point order"
             );
             require(
-                data.gaussians[i].rotation.angularDistance(source.gaussians[indices[i]].rotation) < 0.04f,
+                data.rotation(i).angularDistance(source.rotation(indices[i])) < 0.04f,
                 "SOG rotation error exceeded tolerance"
             );
         }
-        const auto empty = io::SogFile(version).write(splat::Splat(0, 3), {});
-        require(io::read_splat({ "empty.sog", empty }).size() == 0, "Empty SOG failed to round-trip");
+        const auto empty_path = directory / "empty.sog";
+        io::SogFile(version).write(empty_path, splat::Splat(0, 3), {});
+        require(io::read_splat(empty_path).size() == 0, "Empty SOG failed to round-trip");
+        const auto identity_path = directory / "identity.sog";
+        io::SogFile(version).write(identity_path, source, {});
+        require(io::read_splat(identity_path).size() == source.size(), "Empty indices identity SOG write failed");
     }
     auto opaque = source;
-    for (auto& point : opaque.gaussians) {
-        point.opacity = 1;
+    for (size_t i = 0; i < opaque.size(); ++i) {
+        opaque.set_opacity(i, 1);
     }
-    const auto bytes = io::SogFile(3).write(opaque, indices);
+    const auto opaque_path = directory / "opaque.sog";
+    io::SogFile(3).write(opaque_path, opaque, indices);
     require(
-        !io::Resources("opaque.sog", bytes, ".sog").meta.contains("opacity"),
+        !io::Resources(opaque_path, ".sog").meta.contains("opacity"),
         "Unity opacity should omit optional opacity.max"
     );
 }
@@ -344,13 +353,13 @@ void pipeline_options(const std::filesystem::path& directory) {
             }
             config["compressLevel"] = std::string_view(extension) == ".sog" ? 100 : 1;
             pipeline::WriteTask().exec(config, context);
-            auto bytes = io::read_bytes(path);
             if (std::string_view(extension) == ".sog") {
                 require(
-                    io::Resources(path, bytes, ".sog").meta.at("version") == (version == 3 ? 3 : 2),
+                    io::Resources(path, ".sog").meta.at("version") == (version == 3 ? 3 : 2),
                     "SOG version did not fall back to v2"
                 );
             } else {
+                auto bytes = io::read_bytes(path);
                 if (bytes[0] == std::byte { 0x1f }) {
                     bytes = codec::gunzip(bytes);
                 }
@@ -364,27 +373,48 @@ void pipeline_options(const std::filesystem::path& directory) {
         }
     }
 }
-void wide_palette_writer() {
+void wide_palette_writer(const std::filesystem::path& directory) {
     // Unique SH values keep one centroid per point, including labels above 65535.
     constexpr size_t COUNT = 65537;
     splat::Splat source(COUNT, 1);
-    for (size_t i = 0; i < source.size(); ++i) {
-        auto& point = source.gaussians[i];
-        point.scale.setOnes();
-        point.rotation = Eigen::Quaternionf::Identity();
-        point.opacity = 1;
-        point.sh[0] = point.sh[1] = point.sh[2] = 0.5f;
-        point.sh[3] = static_cast<float>(i & 63);
-        point.sh[4] = static_cast<float>((i >> 6) & 63);
-        point.sh[5] = static_cast<float>(i >> 12);
+    for (size_t page = 0; page < source.page_count(); ++page) {
+        auto chunk = source.pin_write_chunk(page, splat::ColAll, true);
+        const auto x = chunk.x(), y = chunk.y(), z = chunk.z(), alpha = chunk.alpha();
+        const auto sx = chunk.scale_x(), sy = chunk.scale_y(), sz = chunk.scale_z();
+        const auto qx = chunk.quat_x(), qy = chunk.quat_y(), qz = chunk.quat_z(), qw = chunk.quat_w();
+        const auto r = chunk.red(), g = chunk.green(), b = chunk.blue();
+        for (size_t local = 0; local < chunk.count(); ++local) {
+            const size_t i = chunk.start_row() + local;
+            x[local] = 0.0f;
+            y[local] = 0.0f;
+            z[local] = 0.0f;
+            sx[local] = 1.0f;
+            sy[local] = 1.0f;
+            sz[local] = 1.0f;
+            qx[local] = 0.0f;
+            qy[local] = 0.0f;
+            qz[local] = 0.0f;
+            qw[local] = 1.0f;
+            alpha[local] = 1.0f;
+            r[local] = 0.5f;
+            g[local] = 0.5f;
+            b[local] = 0.5f;
+            const auto sh = chunk.sh_row(local);
+            std::ranges::fill(sh, 0.0f);
+            sh[0] = static_cast<float>(i & 63);
+            sh[1] = static_cast<float>((i >> 6) & 63);
+            sh[2] = static_cast<float>(i >> 12);
+        }
     }
     constexpr std::array<uint32_t, 2> indices { 65536, 0 };
-    const auto bytes = io::SogFile(3, 262145).write(source, indices);
-    io::Resources resources("wide-output.sog", bytes, ".sog");
+    const auto wide_path = directory / "wide-output.sog";
+    io::SogFile(3, 262145).write(wide_path, source, indices);
+    io::Resources resources(wide_path, ".sog");
     require(resources.meta.at("shN").at("count") == COUNT, "SOG v3 palette was truncated to 65536");
-    const auto capped = io::SogFile(2, 262145).write(source, indices);
+    const auto capped_path = directory / "capped.sog";
+    io::SogFile(2, 262145).write(capped_path, source, indices);
     require(
-        io::Resources("capped.sog", capped, ".sog").meta.at("shN").at("count") == 65536,
+        io::Resources(capped_path, ".sog").meta.at("shN").at("count") == 65536,
         "Fixed palette was not clamped to the v2 format limit"
     );
     const auto labels = codec::decode_webp(resources.read("shN_labels.webp"));
@@ -392,18 +422,19 @@ void wide_palette_writer() {
         labels.rgba[0] == std::byte { 0 } && labels.rgba[1] == std::byte { 0 } && labels.rgba[2] == std::byte { 1 },
         "SOG writer discarded the high SH label byte"
     );
-    const auto data = io::read_splat({ "wide-output.sog", bytes });
+    const auto data = io::read_splat(wide_path);
     require(data.size() == indices.size() && data.sh_degree == 1, "Wide SOG v3 palette failed to round-trip");
     for (size_t i = 0; i < data.size(); ++i) {
-        for (size_t c = 3; c < 6; ++c) {
+        for (size_t c = 0; c < 3; ++c) {
             require(
-                std::abs(data.gaussians[i].sh[c] - source.gaussians[indices[i]].sh[c]) < 0.25f,
+                std::abs(data.attribute(i, splat::ShOffset + c) - source.attribute(indices[i], splat::ShOffset + c)) <
+                    0.25f,
                 "Wide SOG v3 palette decoded the wrong centroid"
             );
         }
     }
 }
-void invalid_inputs() {
+void invalid_inputs(const std::filesystem::path& directory) {
     const auto source = fixture(3, 3);
     for (const auto& modify :
         std::vector<std::function<void(Fixture&)>> { [](Fixture& f) { f.meta["version"] = 4; },
@@ -416,37 +447,40 @@ void invalid_inputs() {
             [](Fixture& f) { f.files["scales.webp"] = codec::encode_webp(io::Bytes(8 * 4 * 4), 8, 4); } }) {
         auto broken = source;
         modify(broken);
-        const auto bytes = broken.bundle();
-        rejects([&] { io::read_splat({ "broken.sog", bytes, 0 }); });
+        const auto broken_path = directory / "broken.sog";
+        io::write_bytes(broken_path, broken.bundle());
+        rejects([&] { io::read_splat(broken_path, 0); });
     }
     for (int32_t version : { 1, 2 }) {
-        const auto bytes = fixture(version, 4).bundle();
-        rejects([&] { io::read_splat({ "legacy.sog", bytes, 0 }); });
+        const auto legacy_path = directory / "legacy.sog";
+        io::write_bytes(legacy_path, fixture(version, 4).bundle());
+        rejects([&] { io::read_splat(legacy_path, 0); });
     }
     auto nullable = fixture(3);
     nullable.meta["shN"] = nullptr;
-    const auto bytes = nullable.bundle();
-    require(io::read_splat({ "nullable.sog", bytes }).size() == 4, "Null optional SH palette should be absent");
+    const auto nullable_path = directory / "nullable.sog";
+    io::write_bytes(nullable_path, nullable.bundle());
+    require(io::read_splat(nullable_path).size() == 4, "Null optional SH palette should be absent");
 }
 void palette_weights() {
     auto source = cloud(1);
-    for (auto& point : source.gaussians) {
-        point.scale = { 1, 2, 8 };
-        point.opacity = 2;
+    for (size_t i = 0; i < source.size(); ++i) {
+        source.set_scale(i, { 1, 2, 8 });
+        source.set_opacity(i, 2);
     }
-    source.gaussians[1].scale = { 8, 0, 2 };
-    source.gaussians[2].opacity = 0.5f;
-    source.gaussians[3].opacity = 0;
+    source.set_scale(1, { 8, 0, 2 });
+    source.set_opacity(2, 0.5f);
+    source.set_opacity(3, 0);
     const auto weights = spatial::sh_palette_weights(source);
     require(
         weights[0] == weights[1] && weights[0] == 2 * weights[2] && weights[3] == 0,
         "SH visibility weights did not preserve flat splats or clamp opacity"
     );
-    source.gaussians[2].scale *= 4;
+    source.set_scale(2, source.scale(2) * 4);
     const auto scaled = spatial::sh_palette_weights(source);
     require(scaled[0] == scaled[2], "The two largest axes must contribute their area to the quarter power");
-    for (auto& point : source.gaussians) {
-        point.opacity = 0;
+    for (size_t i = 0; i < source.size(); ++i) {
+        source.set_opacity(i, 0);
     }
     require(
         spatial::sh_palette_weights(source) == std::vector<float>(4, 1.0f),
@@ -459,11 +493,19 @@ void automatic_palettes(const std::filesystem::path& directory) {
     auto source = std::make_shared<splat::Splat>(rows, 1);
     std::mt19937 random(383);
     std::uniform_real_distribution<float> coefficient(-0.065f, 0.065f);
-    for (auto& point : source->gaussians) {
-        point.scale.setOnes();
-        point.opacity = 0.75f;
-        for (size_t column = 0; column < source->sh_count(); ++column) {
-            point.sh[3 + column] = coefficient(random);
+    {
+        auto chunk = source->pin_write_chunk(0, splat::ColAll);
+        const auto sx = chunk.scale_x(), sy = chunk.scale_y(), sz = chunk.scale_z();
+        const auto alpha = chunk.alpha();
+        for (size_t row = 0; row < chunk.count(); ++row) {
+            sx[row] = 1.0f;
+            sy[row] = 1.0f;
+            sz[row] = 1.0f;
+            alpha[row] = 0.75f;
+            const auto sh = chunk.sh_row(row);
+            for (size_t column = 0; column < sh.size(); ++column) {
+                sh[column] = coefficient(random);
+            }
         }
     }
     pipeline::TaskContext context;
@@ -473,8 +515,7 @@ void automatic_palettes(const std::filesystem::path& directory) {
     auto write = [&](io::Json config) {
         utility::default_random().seed(383);
         pipeline::WriteTask().exec(config, context);
-        const auto bytes = io::read_bytes(path);
-        return io::Resources(path, bytes, ".sog").meta.at("shN").at("count").get<size_t>();
+        return io::Resources(path, ".sog").meta.at("shN").at("count").get<size_t>();
     };
     const auto automatic = write(base);
     require(automatic < rows && automatic % 64 == 0, "Default e-means search did not shrink the palette");
@@ -499,12 +540,19 @@ void weighted_palette_growth() {
     splat::Splat source(4800, 1);
     std::mt19937 random(383);
     std::uniform_real_distribution<float> coefficient(-1, 1);
-    for (size_t row = 0; row < source.size(); ++row) {
-        auto& point = source.gaussians[row];
-        point.scale.setOnes();
-        point.opacity = row % 2 ? 1.0f : 0.1f;
-        for (size_t column = 0; column < source.sh_count(); ++column) {
-            point.sh[3 + column] = coefficient(random);
+    {
+        auto chunk = source.pin_write_chunk(0, splat::ColAll);
+        const auto sx = chunk.scale_x(), sy = chunk.scale_y(), sz = chunk.scale_z();
+        const auto alpha = chunk.alpha();
+        for (size_t row = 0; row < chunk.count(); ++row) {
+            sx[row] = 1.0f;
+            sy[row] = 1.0f;
+            sz[row] = 1.0f;
+            alpha[row] = row % 2 ? 1.0f : 0.1f;
+            const auto sh = chunk.sh_row(row);
+            for (size_t column = 0; column < sh.size(); ++column) {
+                sh[column] = coefficient(random);
+            }
         }
     }
     utility::default_random().seed(383);
@@ -517,13 +565,16 @@ void weighted_palette_growth() {
     const spatial::FeatureView features(source);
     Eigen::MatrixXd sums = Eigen::MatrixXd::Zero(limit, features.dimensions());
     std::vector<double> mass(limit);
+    const auto chunk = source.pin_read_chunk(0, splat::ColHot);
+    const auto feat_chunk = features.pin_chunk(0);
+    const auto alpha = chunk.alpha();
     for (size_t row = 0; row < source.size(); ++row) {
         const auto label = trained.labels[row];
         require(label < limit, "e-means returned an invalid label");
-        const double weight = source.gaussians[row].opacity;
+        const double weight = alpha[row];
         mass[label] += weight;
         for (size_t column = 0; column < features.dimensions(); ++column) {
-            sums(label, column) += weight * features(row, column);
+            sums(label, column) += weight * feat_chunk(row, column);
         }
     }
     for (size_t entry = 0; entry < limit; ++entry) {
@@ -543,17 +594,18 @@ void gpu_writers(const std::filesystem::path& directory, uint32_t device_index) 
         const auto source = cloud(degree);
         constexpr std::array<uint32_t, 4> indices { 3, 2, 1, 0 };
         for (int32_t version : { 2, 3 }) {
-            const auto bytes = io::SogFile(version, version == 3 ? 262144 : 65536).write(source, indices);
-            const auto data = io::read_splat({ "sh.sog", bytes });
+            const auto sh_path = directory / "sh.sog";
+            io::SogFile(version, version == 3 ? 262144 : 65536).write(sh_path, source, indices);
+            const auto data = io::read_splat(sh_path);
             require(data.sh_degree == std::min(degree, version == 3 ? 4u : 3u), "Unexpected SOG output degree");
             require(
-                io::Resources("sh.sog", bytes, ".sog").meta.at("shN").at("count") == source.size(),
+                io::Resources(sh_path, ".sog").meta.at("shN").at("count") == source.size(),
                 "SOG palette count must describe the actual centroids"
             );
             for (size_t i = 0; i < data.size(); ++i) {
                 for (size_t c = 0; c < data.sh_count(); ++c) {
                     require(
-                        std::abs(data.gaussians[i].attribute(splat::ShOffset + c) - 0.0625f) < 1e-5f,
+                        std::abs(data.attribute(i, splat::ShOffset + c) - 0.0625f) < 1e-5f,
                         "SOG SH export changed a constant coefficient"
                     );
                 }
@@ -564,9 +616,8 @@ void gpu_writers(const std::filesystem::path& directory, uint32_t device_index) 
             pipeline::WriteTask().exec(
                 { { "input", "source" }, { "output", path }, { "version", version }, { "paletteSize", 2 } }, context
             );
-            const auto pipeline_bytes = io::read_bytes(path);
             require(
-                io::Resources(path, pipeline_bytes, ".sog").meta.at("shN").at("count") == 2,
+                io::Resources(path, ".sog").meta.at("shN").at("count") == 2,
                 "Write did not forward paletteSize"
             );
         }
@@ -614,15 +665,15 @@ int main(int argc, char** argv) {
             automatic_palettes(directory);
             weighted_palette_growth();
             if (large_tests) {
-                wide_palette_writer();
+                wide_palette_writer(directory);
             }
         } else {
             palette_weights();
             rotation_and_opacity();
             readers(directory);
-            writers();
+            writers(directory);
             pipeline_options(directory);
-            invalid_inputs();
+            invalid_inputs(directory);
         }
         std::cout << "SOG format contracts passed\n";
     } catch (const std::exception& error) {

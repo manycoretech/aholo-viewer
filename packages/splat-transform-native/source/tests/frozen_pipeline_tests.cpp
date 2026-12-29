@@ -21,16 +21,17 @@ void prepare(const std::filesystem::path& directory) {
     for (const bool second : { false, true }) {
         splat::Splat data(second ? 7 : 12, 3);
         for (size_t i = 0; i < data.size(); ++i) {
-            auto& point = data.gaussians[i];
+            auto point = data.get(i);
             point.mean = { static_cast<float>(i) * 0.125f + (second ? 100 : 0), static_cast<float>(i % 3) * 0.125f,
                 static_cast<float>(i % 5) * 0.0625f };
             point.scale = { 0.125f, 0.25f, 0.0625f };
-            point.rotation.w() = 1;
+            point.rotation = Eigen::Quaternionf::Identity();
             point.opacity = 0.75f;
             for (size_t c = 0; c < point.sh.size(); ++c) {
                 point.sh[c] =
                     c < 3 ? static_cast<float>((i + c) % 4 + 1) * 0.125f : static_cast<float>(std::sin(i + c) * 0.05);
             }
+            data.set(i, point);
         }
         io::write_splat(
             directory / "inputs" / (second ? "second.ply" : "first.ply"), data, { .enable_morton_sort = false }
@@ -51,12 +52,16 @@ void equal_data(const splat::Splat& first, const splat::Splat& second) {
     require(
         first.size() == second.size() && first.sh_degree == second.sh_degree, "Frozen pipeline changed output schema"
     );
-    for (size_t row = 0; row < first.size(); ++row) {
-        for (size_t c = 0; c < first.attribute_count(); ++c) {
-            require(
-                first.gaussians[row].attribute(c) == second.gaussians[row].attribute(c),
-                "Frozen pipeline changed an attribute or alias"
-            );
+    for (size_t page = 0; page < first.page_count(); ++page) {
+        const auto a = first.pin_read_chunk(page);
+        const auto b = second.pin_read_chunk(page);
+        for (size_t row = 0; row < a.count(); ++row) {
+            for (size_t c = 0; c < first.attribute_count(); ++c) {
+                require(
+                    a.attribute(row, c) == b.attribute(row, c),
+                    "Frozen pipeline changed an attribute or alias"
+                );
+            }
         }
     }
 }
@@ -77,7 +82,7 @@ void verify(const std::filesystem::path& fixtures) {
         }
         const float expected_x =
             i < 12 ? static_cast<float>(i) * 0.125f + 10 : static_cast<float>(i - 12) * 0.125f + 90;
-        require(source.gaussians[row++].mean.x() == expected_x, "Read order or block-relative patch behavior changed");
+        require(source.mean(row++).x() == expected_x, "Read order or block-relative patch behavior changed");
     }
     equal_data(io::read_splat("outputs/high.esz"), io::read_splat("outputs/repeated-high.esz"));
     equal_data(io::read_splat("outputs/auto-default.ply"), io::read_splat("outputs/auto-explicit.ply"));

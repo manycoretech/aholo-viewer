@@ -35,7 +35,7 @@ void sort_candidates(CandidateBins& candidates) {
         sort(0, bins);
         return;
     }
-    threading::parallel_chunks(bins, grain, sort);
+    utility::threading::parallel_chunks(bins, grain, sort);
 }
 Batches build_batches(
     VoxelSession& session, const PreparedData& data, const Grid& grid, const Eigen::AlignedBox3f& bounds,
@@ -46,14 +46,12 @@ Batches build_batches(
         count[a] = (grid.blocks[a] + BATCH_BLOCKS - 1) / BATCH_BLOCKS;
     }
     const float batch_size = Grid::Storage::voxel_side * resolution;
+    const std::array<float, 3> origin { static_cast<float>(bounds.min()[0]), static_cast<float>(bounds.min()[1]),
+        static_cast<float>(bounds.min()[2]) };
+    const std::array<uint32_t, 3> dims { static_cast<uint32_t>(count[0]), static_cast<uint32_t>(count[1]),
+        static_cast<uint32_t>(count[2]) };
     auto candidates_time = utility::logger().time("Voxel GPU candidates");
-    auto candidates = session.candidates(
-        data.gaussians,
-        { static_cast<float>(bounds.min()[0]), static_cast<float>(bounds.min()[1]),
-            static_cast<float>(bounds.min()[2]) },
-        static_cast<float>(batch_size),
-        { static_cast<uint32_t>(count[0]), static_cast<uint32_t>(count[1]), static_cast<uint32_t>(count[2]) }
-    );
+    auto candidates = session.candidates(data, origin, batch_size, dims);
     candidates_time.finish();
     auto sort_time = utility::logger().time("Voxel GPU candidate sorting");
     // Each bin owns a disjoint range. Parallel sorting preserves the exact
@@ -65,14 +63,14 @@ Batches build_batches(
         if (!candidates.counts[key]) {
             continue;
         }
-        Eigen::Vector3i origin { static_cast<int32_t>(key % count[0]) * BATCH_BLOCKS,
+        Eigen::Vector3i batch_origin { static_cast<int32_t>(key % count[0]) * BATCH_BLOCKS,
             static_cast<int32_t>(key / count[0] % count[1]) * BATCH_BLOCKS,
             static_cast<int32_t>(key / (static_cast<uint64_t>(count[0]) * count[1])) * BATCH_BLOCKS };
         Eigen::Vector3i dimensions;
         for (int32_t a = 0; a < 3; ++a) {
-            dimensions[a] = std::min(BATCH_BLOCKS, grid.blocks[a] - origin[a]);
+            dimensions[a] = std::min(BATCH_BLOCKS, grid.blocks[a] - batch_origin[a]);
         }
-        output.push_back({ origin, dimensions, candidates.offsets[key], candidates.counts[key] });
+        output.push_back({ batch_origin, dimensions, candidates.offsets[key], candidates.counts[key] });
     }
     return { std::move(output), std::move(candidates.indices) };
 }
@@ -97,12 +95,9 @@ public:
                     static_cast<float>(bounds.min()[2] + b.origin[2] * 4 * resolution) }
             );
         }
-        // The voxel session splits for device storage/dispatch limits and retains the
-        // full Gaussian input across splits. Fixed 256-batch calls re-uploaded the
-        // entire scene on every call, even though only the batch descriptors changed.
         auto dispatch_time = utility::logger().time("Voxel GPU dispatch");
         const auto masks =
-            this->session_.voxelize(data.gaussians, indices, specs, resolution, cutoff, Grid::Storage::block_capacity);
+            this->session_.voxelize(data, indices, specs, resolution, cutoff, Grid::Storage::block_capacity);
         dispatch_time.finish();
         output.masks.assign_bricks(
             batches.size(), [&](size_t i) { return output.masks.brick_index(batches[i].origin); },
@@ -131,26 +126,7 @@ public:
         return output;
     }
     Grid dilate(const Grid& grid, Eigen::Vector3i radius) const override {
-        std::vector<uint32_t> packed;
-        const auto active = grid.active_blocks();
-        packed.reserve(active.size() * 3);
-        for (auto index : active) {
-            const auto bits = grid.mask(index);
-            packed.insert(packed.end(), { index, static_cast<uint32_t>(bits), static_cast<uint32_t>(bits >> 32) });
-        }
-        const auto masks = this->session_.dilate_blocks(
-            packed,
-            { static_cast<uint32_t>(grid.size[0]), static_cast<uint32_t>(grid.size[1]),
-                static_cast<uint32_t>(grid.size[2]) },
-            { static_cast<uint32_t>(radius[0]), static_cast<uint32_t>(radius[1]), static_cast<uint32_t>(radius[2]) }
-        );
-        Grid output(grid.size);
-        for (uint32_t index = 0; index < grid.block_count(); ++index) {
-            output.set_mask(
-                index, static_cast<uint64_t>(masks[index * 2]) | (static_cast<uint64_t>(masks[index * 2 + 1]) << 32)
-            );
-        }
-        return output;
+        return this->session_.dilate_grid(grid, radius);
     }
 
 private:

@@ -1,20 +1,12 @@
 #pragma once
 #include <splat/splat.h>
 #include <splat/splat_block.h>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <vector>
 
 namespace splat_transform::splat::lod {
-namespace detail {
-Splat reduce_gaussians(size_t id, const Splat& splat, size_t target_count, float scale_boost, size_t max_step);
-}
-
-struct SplatLod {
-    std::vector<Splat> splats;
-    std::vector<uint32_t> levels;
-};
-
 struct SplatLevelParameters {
     float precision;
     float scale_boost;
@@ -30,10 +22,14 @@ struct BlockedSplat {
     std::vector<Block> blocks;
 };
 
-void generate_lod(
-    size_t id, SplatLod& lod, std::span<const SplatLevelParameters> parameters, size_t min_size, size_t max_step
-);
 BlockedSplat generate_blocked_lod(
-    Splat input, std::span<const SplatLevelParameters> parameters, float precision, block::SplitNormal normal
+    Splat input,
+    std::span<const SplatLevelParameters> parameters,
+    float precision,
+    block::SplitNormal normal,
+    bool retain_base_level = true
+);
+Splat generate_single_lod(
+    Splat input, size_t target_count, block::SplitNormal normal = block::SplitNormal::None
 );
 } // namespace splat_transform::splat::lod

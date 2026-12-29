@@ -31,7 +31,7 @@ inline std::byte quantize_sh(float value, float step) {
     return static_cast<std::byte>(std::clamp(bucket, 0.0f, 255.0f));
 }
 inline std::array<uint32_t, 2> texture_size(size_t count) {
-    auto width = std::max(4u, static_cast<uint32_t>(std::ceil(std::sqrt(static_cast<float>(count)) / 4) * 4));
+    auto width = std::max(4u, static_cast<uint32_t>(std::ceil(std::sqrt(static_cast<double>(count)) / 4.0) * 4.0));
     const auto rows = (count + width - 1) / width;
     auto height = std::max(4u, static_cast<uint32_t>((rows + 3) / 4 * 4));
     return { width, height };

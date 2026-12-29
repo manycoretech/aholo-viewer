@@ -1,7 +1,9 @@
 #include <pipeline/tasks/auto_chunk_lod.h>
 #include "pipeline/lod_support.h"
 #include <splat/splat_lod.h>
+#include <storage/tiered_cache.h>
 #include <utility/logger.h>
+#include <algorithm>
 #include <cstdint>
 #include <iomanip>
 #include <optional>
@@ -68,20 +70,20 @@ std::vector<SingleFile> chunk_lod(splat::Splat source, const Json& config) {
             offset += part.size();
             parts.push_back(std::move(part));
         }
-        files.push_back(
-            { "chunk_" + std::to_string(files.size()) + "." + type,
-                std::make_shared<splat::Splat>(splat::combine(std::move(parts))), true }
-        );
+        auto merged_chunk = std::make_shared<splat::Splat>(splat::combine(std::move(parts)));
+        merged_chunk->demote_to_archive();
+        storage::TieredCache::evict_current_if_over_budget();
+        files.push_back({ "chunk_" + std::to_string(files.size()) + "." + type, std::move(merged_chunk), true });
     }
     for (uint32_t ref = 0; ref < blocked.splats.size(); ++ref) {
         if (layout[ref]) {
             continue;
         }
         layout[ref] = Layout { files.size(), 0, blocked.splats[ref].size() };
-        files.push_back(
-            { "chunk_" + std::to_string(files.size()) + "." + type,
-                std::make_shared<splat::Splat>(std::move(blocked.splats[ref])) }
-        );
+        auto chunk = std::make_shared<splat::Splat>(std::move(blocked.splats[ref]));
+        chunk->demote_to_archive();
+        storage::TieredCache::evict_current_if_over_budget();
+        files.push_back({ "chunk_" + std::to_string(files.size()) + "." + type, std::move(chunk) });
     }
     Json tree = Json::array();
     std::vector<uint8_t> is_permanent(files.size(), 0);

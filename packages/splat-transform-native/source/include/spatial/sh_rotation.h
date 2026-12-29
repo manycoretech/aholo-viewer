@@ -1,8 +1,13 @@
 #pragma once
+#include <spatial/features.h>
 #include <splat/splat.h>
-#include <unsupported/Eigen/KroneckerProduct>
+#include <storage/schema.h>
+#include <Eigen/Core>
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <span>
 
 // ShCoefficients rotation factors ported from the existing implementation.
 // Original formulas: https://github.com/andrewwillmott/sh-lib
@@ -63,8 +68,8 @@ public:
             return result;
         }();
         this->sh1_.noalias() = basis * rotation * basis.transpose();
-        this->sh2_.noalias() = projection2 * Eigen::kroneckerProduct(this->sh1_, this->sh1_).eval() * embedding2;
-        this->sh3_.noalias() = projection3 * Eigen::kroneckerProduct(this->sh1_, this->sh2_).eval() * embedding3;
+        this->sh2_.noalias() = projection2 * kronecker_product(this->sh1_, this->sh1_) * embedding2;
+        this->sh3_.noalias() = projection3 * kronecker_product(this->sh1_, this->sh2_) * embedding3;
         // Orthonormal real Clebsch-Gordan projection from bands 1 x 3 onto band 4.
         // Rows are m=-4..4. Columns are (m1+1)*7 + (m3+3), in the same basis as sh1_ and sh3_.
         static const Eigen::Matrix<float, 9, 21> projection4 = [] {
@@ -98,32 +103,65 @@ public:
             return p;
         }();
         this->sh4_.noalias() =
-            projection4 * Eigen::kroneckerProduct(this->sh1_, this->sh3_).eval() * projection4.transpose();
+            projection4 * kronecker_product(this->sh1_, this->sh3_) * projection4.transpose();
     }
-    void apply(splat::ShCoefficients& sh) const {
-        const size_t count = sh.size() > 3 ? (sh.size() - 3) / 3 : 0;
-        if (count == 0) {
+    void apply_rest(std::span<float> sh_rest_row) const {
+        const size_t count = sh_rest_row.size() / 3;
+        if (count < 3) {
             return;
         }
-        rotate_band<3>(sh, 1, this->sh1_);
+        rotate_band<3>(sh_rest_row.data(), this->sh1_);
         if (count >= 8) {
-            rotate_band<5>(sh, 4, this->sh2_);
+            rotate_band<5>(sh_rest_row.data() + 3 * 3, this->sh2_);
         }
         if (count >= 15) {
-            rotate_band<7>(sh, 9, this->sh3_);
+            rotate_band<7>(sh_rest_row.data() + 8 * 3, this->sh3_);
         }
-        if (count == 24) {
-            rotate_band<9>(sh, 16, this->sh4_);
+        if (count >= 24) {
+            rotate_band<9>(sh_rest_row.data() + 15 * 3, this->sh4_);
         }
+    }
+    void apply(splat::ShCoefficients& sh) const {
+        if (sh.size() <= 3) {
+            return;
+        }
+        this->apply_rest(std::span<float>(sh.data() + 3, sh.size() - 3));
+    }
+    void apply(splat::Splat& cloud) const {
+        if (cloud.empty() || cloud.sh_degree == 0) {
+            return;
+        }
+        const uint64_t per_worker_bytes =
+            static_cast<uint64_t>(splat::Splat::PAGE_ROWS) * cloud.sh_count() * sizeof(float);
+        splat_transform::detail::parallel_pages(
+            cloud.page_count(), per_worker_bytes,
+            [&](size_t page) {
+                auto chunk = cloud.pin_write_chunk(page, splat::ColSH, false, storage::PinHint::Streaming);
+                for (size_t local = 0; local < chunk.count(); ++local) {
+                    this->apply_rest(chunk.sh_row(local));
+                }
+            },
+            cloud.table().cache()
+        );
     }
 
 private:
-    template<int32_t Size>
-    static void rotate_band(
-        splat::ShCoefficients& sh, size_t offset, const Eigen::Matrix<float, Size, Size>& rotation
+    template<int R1, int C1, int R2, int C2>
+    static Eigen::Matrix<float, R1 * R2, C1 * C2> kronecker_product(
+        const Eigen::Matrix<float, R1, C1>& a, const Eigen::Matrix<float, R2, C2>& b
     ) {
+        Eigen::Matrix<float, R1 * R2, C1 * C2> out;
+        for (int j = 0; j < C1; ++j) {
+            for (int i = 0; i < R1; ++i) {
+                out.template block<R2, C2>(i * R2, j * C2) = a(i, j) * b;
+            }
+        }
+        return out;
+    }
+    template<int32_t Size>
+    static void rotate_band(float* base, const Eigen::Matrix<float, Size, Size>& rotation) {
         // Rows are coefficients, columns are RGB. Evaluate before overwriting input.
-        Eigen::Map<Eigen::Matrix<float, Size, 3, Eigen::RowMajor>> coefficients(sh.data() + offset * 3);
+        Eigen::Map<Eigen::Matrix<float, Size, 3, Eigen::RowMajor>> coefficients(base);
         coefficients = (rotation * coefficients).eval();
     }
     Eigen::Matrix3f sh1_;

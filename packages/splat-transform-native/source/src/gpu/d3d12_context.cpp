@@ -2,6 +2,7 @@
 #include <gpu/context.h>
 #include <shaders/fill_buffer.h>
 #include <utility/logger.h>
+#include <Windows.h>
 #include <wil/resource.h>
 #include <algorithm>
 #include <array>
@@ -74,14 +75,68 @@ std::string format_luid(LUID luid) {
     return stream.str();
 }
 
-bool debug_layer_requested() {
-    const char* value = std::getenv("SPLAT_TRANSFORM_D3D12_DEBUG");
+bool env_flag_enabled(const char* name) {
+    const char* value = std::getenv(name);
     return value && std::string_view(value) == "1";
 }
 
-bool warp_requested() {
-    const char* value = std::getenv("SPLAT_TRANSFORM_D3D12_WARP");
-    return value && std::string_view(value) == "1";
+struct D3d12Runtime {
+    using CreateDxgiFactory2Fn = HRESULT(WINAPI*)(UINT, REFIID, void**);
+
+    HMODULE dxgi_module = nullptr;
+    HMODULE d3d12_module = nullptr;
+    CreateDxgiFactory2Fn create_dxgi_factory2 = nullptr;
+    PFN_D3D12_CREATE_DEVICE create_device = nullptr;
+    PFN_D3D12_SERIALIZE_ROOT_SIGNATURE serialize_root_signature = nullptr;
+    PFN_D3D12_GET_DEBUG_INTERFACE get_debug_interface = nullptr;
+};
+
+const D3d12Runtime& load_d3d12_runtime() {
+    if (env_flag_enabled("SPLAT_TRANSFORM_DISABLE_D3D12")) {
+        throw std::runtime_error("D3D12 runtime (d3d12.dll / dxgi.dll) is unavailable");
+    }
+    static const D3d12Runtime runtime = []() {
+        // Keep dxgi.dll and d3d12.dll loaded for process lifetime so COM objects and Agility SDK stay valid.
+        D3d12Runtime loaded {};
+        loaded.dxgi_module = LoadLibraryExW(L"dxgi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!loaded.dxgi_module) {
+            return loaded;
+        }
+        loaded.create_dxgi_factory2 = reinterpret_cast<D3d12Runtime::CreateDxgiFactory2Fn>(
+            GetProcAddress(loaded.dxgi_module, "CreateDXGIFactory2")
+        );
+        if (!loaded.create_dxgi_factory2) {
+            FreeLibrary(loaded.dxgi_module);
+            loaded.dxgi_module = nullptr;
+            return loaded;
+        }
+        loaded.d3d12_module = LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!loaded.d3d12_module) {
+            FreeLibrary(loaded.dxgi_module);
+            loaded.dxgi_module = nullptr;
+            loaded.create_dxgi_factory2 = nullptr;
+            return loaded;
+        }
+        loaded.create_device = reinterpret_cast<PFN_D3D12_CREATE_DEVICE>(
+            GetProcAddress(loaded.d3d12_module, "D3D12CreateDevice")
+        );
+        loaded.serialize_root_signature = reinterpret_cast<PFN_D3D12_SERIALIZE_ROOT_SIGNATURE>(
+            GetProcAddress(loaded.d3d12_module, "D3D12SerializeRootSignature")
+        );
+        loaded.get_debug_interface = reinterpret_cast<PFN_D3D12_GET_DEBUG_INTERFACE>(
+            GetProcAddress(loaded.d3d12_module, "D3D12GetDebugInterface")
+        );
+        if (!loaded.create_device || !loaded.serialize_root_signature) {
+            FreeLibrary(loaded.d3d12_module);
+            FreeLibrary(loaded.dxgi_module);
+            return D3d12Runtime {};
+        }
+        return loaded;
+    }();
+    if (!runtime.create_dxgi_factory2 || !runtime.create_device || !runtime.serialize_root_signature) {
+        throw std::runtime_error("D3D12 runtime (d3d12.dll / dxgi.dll) is unavailable");
+    }
+    return runtime;
 }
 
 struct AdapterEntry {
@@ -103,7 +158,9 @@ bool supports_shader_model_6_0(ID3D12Device* device) {
            shader_model.HighestShaderModel >= D3D_SHADER_MODEL_6_0;
 }
 
-std::pair<D3D_FEATURE_LEVEL, wil::com_ptr<ID3D12Device10>> probe_adapter(IDXGIAdapter1* adapter) {
+std::pair<D3D_FEATURE_LEVEL, wil::com_ptr<ID3D12Device10>> probe_adapter(
+    const D3d12Runtime& runtime, IDXGIAdapter1* adapter
+) {
     constexpr std::array<D3D_FEATURE_LEVEL, 3> LEVELS {
         D3D_FEATURE_LEVEL_12_2,
         D3D_FEATURE_LEVEL_12_1,
@@ -111,7 +168,7 @@ std::pair<D3D_FEATURE_LEVEL, wil::com_ptr<ID3D12Device10>> probe_adapter(IDXGIAd
     };
     for (const auto level : LEVELS) {
         wil::com_ptr<ID3D12Device10> device;
-        if (SUCCEEDED(D3D12CreateDevice(adapter, level, IID_PPV_ARGS(device.put())))) {
+        if (SUCCEEDED(runtime.create_device(adapter, level, IID_PPV_ARGS(device.put())))) {
             if (supports_shader_model_6_0(device.get()) && supports_enhanced_barriers(device.get())) {
                 return { level, std::move(device) };
             }
@@ -121,22 +178,46 @@ std::pair<D3D_FEATURE_LEVEL, wil::com_ptr<ID3D12Device10>> probe_adapter(IDXGIAd
     return { static_cast<D3D_FEATURE_LEVEL>(0), nullptr };
 }
 
+bool try_append_adapter(
+    const D3d12Runtime& runtime,
+    wil::com_ptr<IDXGIAdapter1> adapter,
+    const DXGI_ADAPTER_DESC1& desc,
+    std::string uuid,
+    std::optional<uint32_t> target_index,
+    std::vector<AdapterEntry>& adapters
+) {
+    auto [level, device] = probe_adapter(runtime, adapter.get());
+    if (level == static_cast<D3D_FEATURE_LEVEL>(0)) {
+        return false;
+    }
+    DeviceInfo info {
+        .name = wide_to_utf8(desc.Description),
+        .api = ApiType::D3D12,
+        .api_version = static_cast<uint32_t>(level),
+        .vendor_id = desc.VendorId,
+        .device_id = desc.DeviceId,
+        .uuid = std::move(uuid),
+    };
+    const bool keep_device = target_index.has_value() && adapters.size() == *target_index;
+    adapters.push_back({ std::move(adapter), keep_device ? std::move(device) : nullptr, level, std::move(info) });
+    return keep_device;
+}
+
 std::vector<AdapterEntry> enumerate_adapters(std::optional<uint32_t> target_index = std::nullopt) {
+    const auto& runtime = load_d3d12_runtime();
     wil::com_ptr<IDXGIFactory4> factory4;
-    check_hr(CreateDXGIFactory2(0, IID_PPV_ARGS(factory4.put())), "Cannot create DXGI factory");
+    check_hr(runtime.create_dxgi_factory2(0, IID_PPV_ARGS(factory4.put())), "Cannot create DXGI factory");
     auto factory6 = factory4.try_query<IDXGIFactory6>();
 
     std::vector<AdapterEntry> adapters;
     for (UINT i = 0;; ++i) {
         wil::com_ptr<IDXGIAdapter1> adapter;
-        HRESULT hr = S_OK;
-        if (factory6) {
-            hr = factory6->EnumAdapterByGpuPreference(
-                i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(adapter.put())
-            );
-        } else {
-            hr = factory4->EnumAdapters1(i, adapter.put());
-        }
+        const HRESULT hr =
+            factory6
+                ? factory6->EnumAdapterByGpuPreference(
+                      i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(adapter.put())
+                  )
+                : factory4->EnumAdapters1(i, adapter.put());
         if (hr == DXGI_ERROR_NOT_FOUND) {
             break;
         }
@@ -147,49 +228,23 @@ std::vector<AdapterEntry> enumerate_adapters(std::optional<uint32_t> target_inde
         if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) {
             continue;
         }
-        auto [level, device] = probe_adapter(adapter.get());
-        if (level == static_cast<D3D_FEATURE_LEVEL>(0)) {
-            continue;
-        }
-        DeviceInfo info {
-            .name = wide_to_utf8(desc.Description),
-            .api = ApiType::D3D12,
-            .api_version = static_cast<uint32_t>(level),
-            .vendor_id = desc.VendorId,
-            .device_id = desc.DeviceId,
-            .uuid = format_luid(desc.AdapterLuid),
-        };
-        const bool keep_device = target_index.has_value() && adapters.size() == *target_index;
-        adapters.push_back({ std::move(adapter), keep_device ? std::move(device) : nullptr, level, std::move(info) });
-        if (keep_device) {
+        if (try_append_adapter(
+                runtime, std::move(adapter), desc, format_luid(desc.AdapterLuid), target_index, adapters
+            )) {
             return adapters;
         }
     }
-    if (warp_requested()) {
+    if (env_flag_enabled("SPLAT_TRANSFORM_D3D12_WARP")) {
         wil::com_ptr<IDXGIAdapter1> warp;
         if (SUCCEEDED(factory4->EnumWarpAdapter(IID_PPV_ARGS(warp.put())))) {
             DXGI_ADAPTER_DESC1 desc {};
             if (SUCCEEDED(warp->GetDesc1(&desc))) {
-                const auto uuid = format_luid(desc.AdapterLuid);
+                auto uuid = format_luid(desc.AdapterLuid);
                 const bool duplicate = std::ranges::any_of(adapters, [&](const AdapterEntry& entry) {
                     return entry.info.uuid == uuid;
                 });
                 if (!duplicate) {
-                    auto [level, device] = probe_adapter(warp.get());
-                    if (level != static_cast<D3D_FEATURE_LEVEL>(0)) {
-                        DeviceInfo info {
-                            .name = wide_to_utf8(desc.Description),
-                            .api = ApiType::D3D12,
-                            .api_version = static_cast<uint32_t>(level),
-                            .vendor_id = desc.VendorId,
-                            .device_id = desc.DeviceId,
-                            .uuid = uuid,
-                        };
-                        const bool keep_device = target_index.has_value() && adapters.size() == *target_index;
-                        adapters.push_back(
-                            { std::move(warp), keep_device ? std::move(device) : nullptr, level, std::move(info) }
-                        );
-                    }
+                    try_append_adapter(runtime, std::move(warp), desc, std::move(uuid), target_index, adapters);
                 }
             }
         }
@@ -269,10 +324,11 @@ wil::com_ptr<ID3D12RootSignature> create_root_signature(
     desc.pParameters = parameters.empty() ? nullptr : parameters.data();
     desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
 
+    const auto& runtime = load_d3d12_runtime();
     wil::com_ptr<ID3DBlob> serialized;
     wil::com_ptr<ID3DBlob> errors;
     const HRESULT hr =
-        D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.put(), errors.put());
+        runtime.serialize_root_signature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.put(), errors.put());
     if (FAILED(hr)) {
         std::string detail;
         if (errors && errors->GetBufferPointer() && errors->GetBufferSize()) {
@@ -304,9 +360,11 @@ wil::com_ptr<ID3D12PipelineState> create_compute_pso(
 } // namespace
 
 Device::Device(uint32_t index) {
-    if (debug_layer_requested()) {
+    const auto& runtime = load_d3d12_runtime();
+    const bool debug_enabled = env_flag_enabled("SPLAT_TRANSFORM_D3D12_DEBUG");
+    if (debug_enabled && runtime.get_debug_interface) {
         wil::com_ptr<ID3D12Debug> debug;
-        if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(debug.put())))) {
+        if (SUCCEEDED(runtime.get_debug_interface(IID_PPV_ARGS(debug.put())))) {
             debug->EnableDebugLayer();
             utility::logger().info("D3D12 debug layer enabled");
         }
@@ -319,30 +377,25 @@ Device::Device(uint32_t index) {
     this->adapter_ = std::move(selected.adapter);
     this->device_ = std::move(selected.device);
 
-    if (debug_layer_requested()) {
+    if (debug_enabled) {
         if (const auto info_queue = this->device_.try_query<ID3D12InfoQueue1>()) {
             DWORD cookie = 0;
-            info_queue->RegisterMessageCallback(
-                [](D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY severity, D3D12_MESSAGE_ID id, LPCSTR description,
-                    void*) {
-                    if (severity == D3D12_MESSAGE_SEVERITY_CORRUPTION || severity == D3D12_MESSAGE_SEVERITY_ERROR) {
-                        utility::logger().error("D3D12 validation [", static_cast<int32_t>(id), "]: ", description);
-                    } else if (severity == D3D12_MESSAGE_SEVERITY_WARNING) {
-                        utility::logger().warn("D3D12 validation [", static_cast<int32_t>(id), "]: ", description);
-                    }
-                },
-                D3D12_MESSAGE_CALLBACK_FLAG_NONE, nullptr, &cookie
-            );
+            if (SUCCEEDED(info_queue->RegisterMessageCallback(
+                    [](D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY severity, D3D12_MESSAGE_ID id, LPCSTR description,
+                        void*) {
+                        if (severity == D3D12_MESSAGE_SEVERITY_CORRUPTION || severity == D3D12_MESSAGE_SEVERITY_ERROR) {
+                            utility::logger().error("D3D12 validation [", static_cast<int32_t>(id), "]: ", description);
+                        } else if (severity == D3D12_MESSAGE_SEVERITY_WARNING) {
+                            utility::logger().warn("D3D12 validation [", static_cast<int32_t>(id), "]: ", description);
+                        }
+                    },
+                    D3D12_MESSAGE_CALLBACK_FLAG_NONE, nullptr, &cookie
+                ))) {
+                this->callback_cookie_ = cookie;
+            }
             info_queue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, TRUE);
             info_queue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, TRUE);
         }
-    }
-
-    if (!supports_shader_model_6_0(this->device_.get())) {
-        throw std::runtime_error("Selected D3D12 device does not support Shader Model 6.0");
-    }
-    if (!supports_enhanced_barriers(this->device_.get())) {
-        throw std::runtime_error("Selected D3D12 device does not support Enhanced Barriers");
     }
 
     utility::logger().info(
@@ -367,7 +420,6 @@ Device::Device(uint32_t index) {
         D3D12MA::CreateAllocator(&allocator_desc, this->allocator_.put()), "Cannot initialize D3D12 memory allocator"
     );
 
-    this->storage_limit_ = D3D12_STORAGE_BUFFER_LIMIT;
     const auto* fill_payload = shaders::fill_buffer.find(ShaderFormat::Dxil);
     if (!fill_payload || fill_payload->bytes.empty()) {
         throw std::runtime_error("Built-in fill_buffer shader is missing its DXIL payload");
@@ -377,11 +429,18 @@ Device::Device(uint32_t index) {
     this->fill_pso_ = create_compute_pso(this->device_.get(), this->fill_root_signature_.get(), fill_payload->bytes);
 }
 
-Device::~Device() = default;
+Device::~Device() {
+    if (this->callback_cookie_ != 0 && this->device_) {
+        if (const auto info_queue = this->device_.try_query<ID3D12InfoQueue1>()) {
+            info_queue->UnregisterMessageCallback(this->callback_cookie_);
+        }
+        this->callback_cookie_ = 0;
+    }
+}
 
 ComputeLimits Device::limits() const {
     return {
-        this->storage_limit_,
+        D3D12_STORAGE_BUFFER_LIMIT,
         D3D12_BUFFER_OFFSET_ALIGNMENT,
         D3D12_MAX_STORAGE_BINDINGS,
         D3D12_MAX_PUSH_CONSTANT_BYTES,
@@ -469,7 +528,6 @@ std::unique_ptr<detail::BackendPipeline> Device::create_pipeline(const ComputeSh
     const auto dxil = select_dxil(description);
     auto pipeline = std::make_unique<Pipeline>();
     pipeline->bindings = description.bindings;
-    pipeline->push_constant_bytes = description.push_constant_bytes;
     pipeline->root_signature =
         create_root_signature(this->device_.get(), description.bindings, description.push_constant_bytes);
     pipeline->pso = create_compute_pso(this->device_.get(), pipeline->root_signature.get(), dxil);
@@ -550,27 +608,30 @@ public:
         this->barrier(
             D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_COPY_SOURCE | D3D12_BARRIER_ACCESS_COPY_DEST
         );
-        this->list_->CopyBufferRegion(
-            dst.handle(), destination.offset, src.handle(), source.offset, source.size
-        );
+        this->list_->CopyBufferRegion(dst.handle(), destination.offset, src.handle(), source.offset, source.size);
     }
 
     void fill(const detail::BackendRange& range, uint32_t value) override {
+        const uint64_t word_count = range.size / 4;
+        if (word_count == 0) {
+            return;
+        }
+        const size_t base_offset = range.offset & ~size_t { 15 };
+        const uint32_t word_offset = static_cast<uint32_t>((range.offset & size_t { 15 }) / 4);
+        if (word_count > D3D12_STORAGE_BUFFER_LIMIT / 4 - word_offset) {
+            throw std::out_of_range("D3D12 fill range exceeds storage buffer UAV limit");
+        }
+
         auto& target = *static_cast<Buffer*>(range.buffer);
         this->barrier(D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS);
 
-        const uint64_t word_offset = range.offset / 4;
-        const uint64_t word_count = range.size / 4;
-        if (word_offset > std::numeric_limits<uint32_t>::max() || word_count > std::numeric_limits<uint32_t>::max()) {
-            throw std::out_of_range("D3D12 fill range exceeds 32-bit word indexing");
-        }
         const uint64_t total_groups = 1 + (word_count - 1) / D3D12_FILL_GROUP_SIZE;
         const uint32_t groups_x = static_cast<uint32_t>(
             std::min<uint64_t>(total_groups, D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION)
         );
         const uint32_t groups_y = static_cast<uint32_t>(1 + (total_groups - 1) / groups_x);
         const std::array<uint32_t, 4> params {
-            static_cast<uint32_t>(word_offset),
+            word_offset,
             static_cast<uint32_t>(word_count),
             groups_x,
             value,
@@ -578,7 +639,7 @@ public:
 
         this->list_->SetComputeRootSignature(this->context_.fill_root_signature_.get());
         this->list_->SetPipelineState(this->context_.fill_pso_.get());
-        this->list_->SetComputeRootUnorderedAccessView(0, target.gpu_address());
+        this->list_->SetComputeRootUnorderedAccessView(0, target.gpu_address() + base_offset);
         this->list_->SetComputeRoot32BitConstants(1, static_cast<UINT>(params.size()), params.data(), 0);
         this->list_->Dispatch(groups_x, groups_y, 1);
 

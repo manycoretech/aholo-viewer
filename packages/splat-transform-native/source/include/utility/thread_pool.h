@@ -1,23 +1,26 @@
 #pragma once
-#include <atomic>
 #include <chrono>
 #include <concepts>
 #include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
 #include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
-#include <queue>
-#include <stdexcept>
 #include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
-namespace splat_transform::threading {
+namespace splat_transform::utility::threading {
+size_t effective_hardware_concurrency() noexcept;
+size_t automatic_thread_count() noexcept;
 size_t default_thread_count() noexcept;
-// Called on the pipeline thread before any CPU work starts.
+// Called on the pipeline thread before any CPU work starts. Passing 0 resets to automatic_thread_count().
 void configure_default_pool(size_t thread_count) noexcept;
+
 class ThreadPool {
 public:
     ThreadPool(size_t thread_count = default_thread_count());
@@ -45,18 +48,21 @@ private:
     using Task = std::function<void()>;
 
     struct State {
-        std::queue<Task> tasks;
-        std::mutex queue_mutex;
-        std::condition_variable_any cv;
-        std::atomic<bool> stopped { false };
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::deque<Task> tasks;
+        uint64_t completion_epoch = 0;
+        size_t waiting_helpers = 0;
+        bool stopped = false;
         std::vector<std::jthread> workers;
 
+        void notify_task_completed() noexcept;
         void stop() noexcept;
         ~State() noexcept;
     };
 
-    static void worker_loop(std::stop_token token, State* state);
-    bool run_one();
+    static void worker_loop(State* state);
+    void enqueue_task(Task task);
     static thread_local State* current_state_;
 
     std::unique_ptr<State> state_;
@@ -71,8 +77,9 @@ void ThreadPool::wait(std::future<T>& future) {
         future.wait();
         return;
     }
-    // A worker waiting on child work helps the same queue. This avoids starving
-    // nested compression jobs when every worker is already writing a file.
+    auto* state = this->state_.get();
+    // A worker waiting on child work pops LIFO from the same pool to avoid deadlocking
+    // nested jobs, and waits on the shared CV until new work or a task completion arrives.
     for (;;) {
         const auto status = future.wait_for(std::chrono::seconds(0));
         if (status == std::future_status::ready) {
@@ -82,9 +89,36 @@ void ThreadPool::wait(std::future<T>& future) {
             future.wait();
             return;
         }
-        if (!this->run_one()) {
-            future.wait_for(std::chrono::milliseconds(1));
+        Task task;
+        {
+            std::unique_lock lock(state->mutex);
+            if (!state->stopped && !state->tasks.empty()) {
+                task = std::move(state->tasks.back());
+                state->tasks.pop_back();
+            } else {
+                if (future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                    return;
+                }
+                if (state->stopped) {
+                    lock.unlock();
+                    future.wait();
+                    return;
+                }
+                const uint64_t seen_epoch = state->completion_epoch;
+                ++state->waiting_helpers;
+                struct HelperGuard {
+                    size_t& count;
+                    ~HelperGuard() noexcept { --this->count; }
+                } guard { state->waiting_helpers };
+                state->cv.wait(lock, [&] {
+                    return state->stopped || !state->tasks.empty() || state->completion_epoch != seen_epoch ||
+                           future.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+                });
+                continue;
+            }
         }
+        task();
+        state->notify_task_completed();
     }
 }
 
@@ -134,21 +168,13 @@ private:
 template<typename F, typename... Args, typename ReturnType>
     requires std::invocable<std::decay_t<F>, std::decay_t<Args>...>
 std::future<ReturnType> ThreadPool::submit_task(F&& f, Args&&... args) {
-    auto* state = this->state_.get();
     auto task = std::make_shared<std::packaged_task<ReturnType()>>(
         [function = std::forward<F>(f), ... arguments = std::forward<Args>(args)]() mutable -> ReturnType {
             return std::invoke(std::move(function), std::move(arguments)...);
         }
     );
     auto future = task->get_future();
-    {
-        auto lock = std::lock_guard(state->queue_mutex);
-        if (state->stopped.load(std::memory_order_relaxed)) {
-            throw std::runtime_error("Cannot submit tasks to stopped thread pool");
-        }
-        state->tasks.emplace([task = std::move(task)] { (*task)(); });
-    }
-    state->cv.notify_one();
+    this->enqueue_task([task = std::move(task)] { (*task)(); });
     return future;
 }
-} // namespace splat_transform::threading
+} // namespace splat_transform::utility::threading

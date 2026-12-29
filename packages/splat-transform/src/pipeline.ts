@@ -122,8 +122,12 @@ export interface PipelineConfig {
     base?: 'pipelineDir' | 'workDir';
     /** Global index from enumerateAdapters(), shared across graphics APIs; out-of-range indices warn and fall back to 0 when a GPU is available. */
     gpu?: number;
-    /** Positive worker count; capped at max(1, hardware_concurrency() - 1). Omit for automatic sizing. */
+    /** Positive integer worker count capped at max(1, effective_hardware_concurrency() - 1). Omit for automatic sizing: clamp(effective_hardware_concurrency() - 1, 1, 256), honoring OS affinity, Windows processor groups/JobObjects, and Linux cgroup quotas. */
     cpuWorkers?: number;
+    /** Two-level RAM + disk cache memory budget. Accepts 0 (or "0", "0B", "0GB") for unlimited pure in-memory mode, a positive integer byte count, a case-insensitive B/KB/K/MB/M/GB/G/TB/T/KiB/MiB/GiB/TiB size string, or a percentage of total physical RAM (e.g. "50%"). Omit to default to 80% of currently available physical RAM. */
+    memoryLimit?: number | string;
+    /** Optional parent directory for the L2 disk cache session folder, resolved via base and V2 ${pipelineDir} / ${workDir} placeholders and removed on exit. Omit to use the OS temp directory. */
+    cacheDir?: string;
     tasks: PipelineTask[];
 }
 

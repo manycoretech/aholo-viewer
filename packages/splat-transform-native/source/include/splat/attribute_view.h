@@ -1,5 +1,6 @@
 #pragma once
 #include <splat/splat.h>
+#include <storage/schema.h>
 #include <cstddef>
 #include <span>
 
@@ -10,18 +11,29 @@ public:
     explicit AttributeView(std::span<const float> values, size_t stride = 1)
         : values_(values), size_(values.empty() ? 0 : 1 + (values.size() - 1) / stride), stride_(stride) {}
     AttributeView(const Splat& splat, size_t attribute)
-        : gaussians_(splat.gaussians), size_(splat.size()), attribute_(attribute) {}
+        : splat_(&splat), attribute_(attribute) {}
     AttributeView(Splat&&, size_t) = delete;
-    size_t size() const noexcept { return this->size_; }
-    const float& operator[](size_t index) const {
-        return this->gaussians_.empty() ? this->values_[index * this->stride_]
-                                        : this->gaussians_[index].attribute(this->attribute_);
+
+    size_t size() const noexcept { return this->splat_ != nullptr ? this->splat_->size() : this->size_; }
+
+    float operator[](size_t index) const {
+        if (this->splat_ != nullptr) {
+            return this->splat_->attribute(index, this->attribute_);
+        }
+        return this->values_[index * this->stride_];
     }
+
+    void copy_range(
+        size_t start_row,
+        size_t count,
+        std::span<float> out,
+        storage::PinHint hint = storage::PinHint::Normal
+    ) const;
 
 private:
     std::span<const float> values_;
-    std::span<const Gaussian> gaussians_;
-    size_t size_;
+    const Splat* splat_ = nullptr;
+    size_t size_ = 0;
     size_t attribute_ = 0;
     size_t stride_ = 1;
 };

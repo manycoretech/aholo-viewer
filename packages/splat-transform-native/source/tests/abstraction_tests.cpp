@@ -5,11 +5,15 @@
 #include <splat/attribute_view.h>
 #include <algorithm>
 #include <bit>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <numeric>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 using namespace splat_transform;
 namespace {
@@ -54,57 +58,171 @@ void coefficient_ownership() {
 void context_ownership() {
     pipeline::TaskContext context;
     const io::Json input { { "input", "source" } };
-    context.set({ { "output", "source" } }, std::make_shared<splat::Splat>(3, 3));
-    auto* original = context.splat_ptr(input)->gaussians.data();
-    auto* coefficients = original[0].sh.data();
+    auto initial = std::make_shared<splat::Splat>(3, 3);
+    for (size_t i = 0; i < initial->size(); ++i) {
+        initial->set_mean(i, Eigen::Vector3f(static_cast<float>(i + 1), 0.5f, -0.5f));
+        initial->set_attribute(i, splat::Red, 0.25f * static_cast<float>(i + 1));
+        initial->set_attribute(i, splat::ShOffset, 0.125f * static_cast<float>(i + 1));
+    }
+    context.set({ { "output", "source" } }, std::move(initial));
+    const auto original_hot = context.splat_ptr(input)->partition_identity(0);
+    const auto original_shape = context.splat_ptr(input)->partition_identity(1);
+    const auto original_color = context.splat_ptr(input)->partition_identity(2);
+    const auto original_sh = context.splat_ptr(input)->partition_identity(3);
+    require(
+        original_hot != 0 && original_shape != 0 && original_color != 0 && original_sh != 0,
+        "Splat partitions must expose non-zero page identities"
+    );
+
     auto retained = context.take_splat({ { "input", "source" }, { "output", "copy" } });
     require(
-        retained.gaussians.data() != original && context.splat_ptr(input)->size() == 3,
-        "Retained task input was consumed"
+        retained.partition_identity(0) == original_hot && retained.partition_identity(3) == original_sh &&
+            context.splat_ptr(input)->size() == 3,
+        "Retained task input did not share storage via zero-copy COW"
     );
+    retained.set_mean(0, Eigen::Vector3f(42.0f, 0.0f, 0.0f));
+    require(
+        retained.partition_identity(0) != original_hot && retained.partition_identity(3) == original_sh &&
+            context.splat_ptr(input)->partition_identity(0) == original_hot &&
+            context.splat_ptr(input)->mean(0).x() == 1.0f,
+        "Mutating a retained COW copy affected its source or split untouched partitions"
+    );
+
     auto alias = context.splat_ptr(input);
     auto aliased = context.take_splat({ { "input", "source" }, { "output", "source" } });
-    require(aliased.gaussians.data() != original && alias->size() == 3, "Aliased task input was consumed");
+    require(
+        aliased.partition_identity(0) == original_hot && alias->size() == 3,
+        "Aliased task input was consumed instead of COW-shared"
+    );
+    aliased.set_mean(0, Eigen::Vector3f(-9.0f, 0.0f, 0.0f));
+    require(
+        aliased.partition_identity(0) != original_hot && alias->mean(0).x() == 1.0f,
+        "Mutating an aliased COW copy affected the live alias"
+    );
     alias.reset();
+
     context.begin_task(io::Json::array({ "source" }));
     auto consumed = context.take_splat({ { "input", "source" }, { "output", "result" } });
     require(
-        consumed.gaussians.data() == original && consumed.gaussians[0].sh.data() == coefficients,
+        consumed.partition_identity(0) == original_hot && consumed.partition_identity(3) == original_sh,
         "Released task input was copied"
     );
     context.set({ { "output", "result" } }, std::make_shared<splat::Splat>(std::move(consumed)));
     context.finish_task();
+
     auto replacement = context.take_splat({ { "input", "result" }, { "output", "result" } });
-    require(replacement.gaussians.data() == original, "Replacement task input was copied");
+    require(
+        replacement.partition_identity(0) == original_hot && replacement.partition_identity(3) == original_sh,
+        "Replacement task input was copied"
+    );
+
+    // Identity rvalue selection preserves all partition identities zero-copy.
+    const std::array<uint32_t, 3> identity_indices { 0, 1, 2 };
+    auto identity_selected = std::move(replacement).select(identity_indices);
+    require(
+        identity_selected.size() == 3 && identity_selected.partition_identity(0) == original_hot &&
+            identity_selected.partition_identity(3) == original_sh,
+        "Identity rvalue selection copied partition storage"
+    );
+
+    // Single-input combine preserves partition identities zero-copy.
+    {
+        std::vector<splat::Splat> single;
+        single.push_back(std::move(identity_selected));
+        auto single_combined = splat::combine(std::move(single));
+        require(
+            single_combined.size() == 3 && single_combined.partition_identity(0) == original_hot &&
+                single_combined.partition_identity(3) == original_sh,
+            "Single-part combine copied partition storage"
+        );
+        identity_selected = std::move(single_combined);
+    }
+
     const std::array<uint32_t, 2> indices { 0, 2 };
-    auto* last_sh = replacement.gaussians[2].sh.data();
-    auto selected = std::move(replacement).select(indices);
-    require(selected.size() == 2 && selected.gaussians[1].sh.data() == last_sh, "Selection copied Gaussian storage");
+    const float last_sh0 = identity_selected.attribute(2, splat::ShOffset);
+    auto selected = std::move(identity_selected).select(indices);
+    require(
+        selected.size() == 2 && selected.attribute(1, splat::ShOffset) == last_sh0,
+        "Selection lost Gaussian attributes"
+    );
+
+    // Full-page-aligned combine splices full pages zero-copy when SH degree matches.
+    {
+        splat::Splat full_page(splat::Splat::PAGE_ROWS, 3);
+        full_page.set_mean(0, Eigen::Vector3f(7.0f, 8.0f, 9.0f));
+        full_page.set_attribute(0, splat::ShOffset, 0.75f);
+        const auto full_hot = full_page.partition_identity(0);
+        const auto full_sh = full_page.partition_identity(3);
+        std::vector<splat::Splat> aligned_parts;
+        aligned_parts.push_back(std::move(full_page));
+        aligned_parts.emplace_back(2, 3);
+        auto aligned_combined = splat::combine(std::move(aligned_parts));
+        require(
+            aligned_combined.size() == splat::Splat::PAGE_ROWS + 2 && aligned_combined.sh_degree == 3 &&
+                aligned_combined.partition_identity(0) == full_hot && aligned_combined.partition_identity(3) == full_sh,
+            "Page-aligned combine did not splice full pages zero-copy"
+        );
+    }
+
     std::vector<splat::Splat> parts;
     parts.push_back(std::move(selected));
     parts.emplace_back(1, 1);
     auto combined = splat::combine(std::move(parts));
     require(
-        combined.size() == 3 && combined.sh_degree == 3 && combined.gaussians[1].sh.data() == last_sh,
-        "Combine copied SH storage"
+        combined.size() == 3 && combined.sh_degree == 3 && combined.attribute(1, splat::ShOffset) == last_sh0,
+        "Combine lost SH values or degree"
     );
     require(
         combined.block_offsets == std::vector<size_t> { 0, 2 } && combined.block_counts == std::vector<size_t> { 2, 1 },
         "Combine lost input block metadata"
     );
-    for (size_t i = 12; i < combined.gaussians[2].sh.size(); ++i) {
-        require(combined.gaussians[2].sh[i] == 0, "Combine did not zero additional SH bands");
+    for (size_t i = 9; i < combined.sh_count(); ++i) {
+        require(combined.attribute(2, splat::ShOffset + i) == 0, "Combine did not zero additional SH bands");
     }
+
+    // limit_sh_degree(0) drops the cold SH partition in O(1) while preserving Hot/Shape/Color identities.
+    const auto combined_hot = combined.partition_identity(0);
+    const auto combined_shape = combined.partition_identity(1);
+    const auto combined_color = combined.partition_identity(2);
+    require(combined.partition_identity(3) != 0 && combined.table().partition_count() == 4, "SH3 missing cold partition");
+    auto truncated_sh1 = combined;
+    truncated_sh1.limit_sh_degree(1);
+    require(
+        truncated_sh1.sh_degree == 1 && truncated_sh1.partition_identity(0) == combined_hot &&
+            truncated_sh1.partition_identity(1) == combined_shape &&
+            truncated_sh1.partition_identity(2) == combined_color &&
+            truncated_sh1.attribute(1, splat::ShOffset) == last_sh0,
+        "Partial SH truncation copied base partitions or corrupted retained SH coefficients"
+    );
+    combined.limit_sh_degree(0);
+    require(
+        combined.sh_degree == 0 && combined.table().partition_count() == 3 &&
+            combined.partition_identity(0) == combined_hot && combined.partition_identity(1) == combined_shape &&
+            combined.partition_identity(2) == combined_color && combined.partition_identity(3) == 0,
+        "limit_sh_degree(0) did not drop the cold SH partition in O(1)"
+    );
 }
 void native_rotation() {
     splat::Splat cloud(1, 1);
-    auto& sh = cloud.gaussians[0].sh;
+    splat::ShCoefficients sh(3 + cloud.sh_count());
     for (size_t i = 0; i < sh.size(); ++i) {
         sh[i] = static_cast<float>(i + 1);
     }
+    {
+        auto chunk = cloud.pin_write_chunk(0, splat::ColColor | splat::ColSH);
+        chunk.red()[0] = sh[0];
+        chunk.green()[0] = sh[1];
+        chunk.blue()[0] = sh[2];
+        auto rest = chunk.sh_row(0);
+        for (size_t i = 0; i < rest.size(); ++i) {
+            rest[i] = sh[3 + i];
+        }
+    }
     Eigen::Matrix3f rotation;
     rotation << 0, -1, 0, 1, 0, 0, 0, 0, 1;
-    spatial::ShRotation(rotation).apply(sh);
+    const spatial::ShRotation sh_rotation(rotation);
+    sh_rotation.apply(sh);
+    sh_rotation.apply(cloud);
     for (size_t c = 0; c < 3; ++c) {
         require(sh[c] == static_cast<float>(c + 1), "SH rotation changed DC color");
         require(
@@ -112,16 +230,55 @@ void native_rotation() {
                 sh[9 + c] == -static_cast<float>(4 + c),
             "SH rotation changed native coefficient/channel order"
         );
+        require(
+            cloud.attribute(0, splat::Red + c) == static_cast<float>(c + 1) &&
+                cloud.attribute(0, splat::ShOffset + c) == static_cast<float>(10 + c) &&
+                cloud.attribute(0, splat::ShOffset + 3 + c) == static_cast<float>(7 + c) &&
+                cloud.attribute(0, splat::ShOffset + 6 + c) == -static_cast<float>(4 + c),
+            "Splat SH rotation disagreed with native coefficient/channel order"
+        );
     }
     const splat::AttributeView view(cloud, splat::ShOffset);
-    require(&view[0] == &sh[3], "Attribute access created a copied column");
+    require(view[0] == sh[3], "AttributeView returned wrong SH coefficient");
+    {
+        splat::Splat dynamic_cloud(6, 0);
+        for (size_t i = 0; i < dynamic_cloud.size(); ++i) {
+            dynamic_cloud.set_attribute(i, splat::X, static_cast<float>(i + 1));
+        }
+        const splat::AttributeView dynamic_view(dynamic_cloud, splat::X);
+        require(dynamic_view.size() == 6, "AttributeView initial size mismatch");
+        dynamic_cloud.resize(3);
+        require(dynamic_view.size() == 3, "AttributeView did not track backing Splat shrink");
+        std::array<float, 4> buf {};
+        dynamic_view.copy_range(0, 3, std::span(buf).first(3));
+        require(buf[0] == 1.0f && buf[2] == 3.0f, "AttributeView copy_range returned wrong values after shrink");
+        bool threw = false;
+        try {
+            dynamic_view.copy_range(1, 3, buf);
+        } catch (const std::out_of_range&) {
+            threw = true;
+        }
+        require(threw, "AttributeView copy_range allowed read past shrunk Splat size");
+    }
+    const auto chunk_a = cloud.pin_read_chunk(0, splat::ColAll);
+    const auto chunk_b = cloud.pin_read_chunk(0, splat::ColAll);
+    require(
+        chunk_a.x().data() == chunk_b.x().data() && chunk_a.scale_x().data() == chunk_b.scale_x().data() &&
+            chunk_a.red().data() == chunk_b.red().data() && chunk_a.sh_rest().data() == chunk_b.sh_rest().data() &&
+            chunk_a.sh_row(0).data() == chunk_a.sh_rest().data(),
+        "pin_read_chunk created a copy instead of returning zero-copy L1 spans"
+    );
 }
 void gaussian_rotation() {
     splat::Gaussian gaussian;
     require(gaussian.rotation.coeffs() == Eigen::Vector4f(0, 0, 0, 1), "Default Gaussian rotation must be identity");
     const splat::Splat defaults(2, 0);
-    for (const auto& point : defaults.gaussians) {
-        require(point.rotation.coeffs() == Eigen::Vector4f(0, 0, 0, 1), "Default Splat rotation must be identity");
+    for (size_t i = 0; i < defaults.size(); ++i) {
+        require(
+            defaults.rotation(i).coeffs() == Eigen::Vector4f(0, 0, 0, 1) &&
+                defaults.get(i).rotation.coeffs() == Eigen::Vector4f(0, 0, 0, 1),
+            "Default Splat rotation must be identity"
+        );
     }
     gaussian.rotation.coeffs().setZero();
     gaussian.rotation.normalize();
@@ -162,11 +319,22 @@ void gaussian_rotation() {
     require(restored.covariance().isApprox(covariance, 1e-5f), "Quaternion covariance round trip changed geometry");
 }
 void formats() {
+    const auto dir =
+        std::filesystem::temp_directory_path() /
+        ("splat-formats-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(dir);
+    struct Cleanup {
+        std::filesystem::path dir;
+        ~Cleanup() {
+            std::error_code error;
+            std::filesystem::remove_all(this->dir, error);
+        }
+    } cleanup { dir };
     splat::Splat source(7, 4);
     std::vector<uint32_t> indices(source.size());
     std::iota(indices.begin(), indices.end(), 0);
     for (size_t i = 0; i < source.size(); ++i) {
-        auto& gaussian = source.gaussians[i];
+        splat::Gaussian gaussian = source.get(i);
         gaussian.mean = Eigen::Vector3f(static_cast<float>(i), static_cast<float>(i) / 4, -static_cast<float>(i));
         gaussian.scale.setConstant(0.125f);
         gaussian.rotation = Eigen::Quaternionf(-static_cast<float>(i + 1), 1, 2, 3).normalized();
@@ -174,14 +342,16 @@ void formats() {
         for (size_t c = 0; c < gaussian.sh.size(); ++c) {
             gaussian.sh[c] = static_cast<float>(std::sin(i + c) / 4);
         }
+        source.set(i, gaussian);
     }
     for (const auto extension : { ".ply", ".spz", ".uspz", ".esz" }) {
         for (bool variant : { false, true }) {
             auto file = io::create_file(
                 extension, { .version = variant ? 4 : 3, .high_precision = variant }, io::FileOperation::Write
             );
-            const auto bytes = file->write(source, indices);
-            const auto full = file->read({ {}, bytes });
+            const auto path = dir / (std::string(variant ? "var1" : "var0") + extension);
+            file->write(path, source, indices);
+            const auto full = file->read(path);
             const auto expected_degree = std::string_view(extension) == ".ply" ||
                                                  (std::string_view(extension) == ".spz" && variant)
                                              ? 4u
@@ -189,21 +359,21 @@ void formats() {
             require(full.sh_degree == expected_degree && file->max_sh_degree() == expected_degree, "File SH capability disagrees with the encoded degree");
             for (size_t i = 0; i < source.size(); ++i) {
                 require(
-                    full.gaussians[i].rotation.angularDistance(source.gaussians[i].rotation) < 0.025f,
+                    full.rotation(i).angularDistance(source.rotation(i)) < 0.025f,
                     "Format changed a negative-w rotation"
                 );
             }
             for (uint32_t degree = 0; degree <= expected_degree; ++degree) {
-                const auto limited = file->read({ {}, bytes, degree });
+                const auto limited = file->read(path, degree);
                 require(limited.sh_degree == degree && limited.size() == source.size(), "Format ignored maxShDegree");
                 for (size_t i = 0; i < limited.size(); ++i) {
                     require(
-                        limited.gaussians[i].sh.size() == splat::SH_COUNTS[degree] + 3,
+                        limited.get(i).sh.size() == splat::SH_COUNTS[degree] + 3,
                         "Format allocated discarded SH bands"
                     );
                     for (size_t c = 0; c < limited.attribute_count(); ++c) {
                         require(
-                            limited.gaussians[i].attribute(c) == full.gaussians[i].attribute(c),
+                            limited.attribute(i, c) == full.attribute(i, c),
                             "Limited SH decode changed retained attributes"
                         );
                     }
@@ -213,7 +383,7 @@ void formats() {
     }
     bool rejected = false;
     try {
-        io::KsplatFile().write(source, indices);
+        io::KsplatFile().write(dir / "readonly.ksplat", source, indices);
     } catch (const std::runtime_error&) {
         rejected = true;
     }
@@ -228,6 +398,16 @@ void formats() {
     require(rejected, "Task registry accepted an unknown task");
 }
 void packed_ply_fields() {
+    const auto path =
+        std::filesystem::temp_directory_path() /
+        ("splat-packed-ply-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".ply");
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() {
+            std::error_code error;
+            std::filesystem::remove(this->path, error);
+        }
+    } cleanup { path };
     std::string header = "ply\nformat binary_little_endian 1.0\nelement chunk 1\n";
     io::Bytes payload;
     for (const auto* name : { "x", "y", "z", "scale_x", "scale_y", "scale_z", "r", "g", "b" }) {
@@ -248,18 +428,19 @@ void packed_ply_fields() {
     const auto header_bytes = std::as_bytes(std::span(header));
     io::Bytes bytes(header_bytes.begin(), header_bytes.end());
     bytes.insert(bytes.end(), payload.begin(), payload.end());
-    const auto decoded = io::PlyFile().read({ {}, bytes, 0 });
-    const auto& point = decoded.gaussians.at(0);
+    io::write_bytes(path, bytes);
+    const auto decoded = io::PlyFile().read(path, 0);
+    const auto point = decoded.get(0);
     require(point.mean.z() == static_cast<float>(0xa5a5a5a5u & 2047) / 2047, "Packed PLY position lost integer bits");
     require(
         point.opacity == 239.0f / 255 && point.sh[0] == 137.0f / 255 && point.sh[2] == 205.0f / 255,
         "Packed PLY color lost integer bits"
     );
-    const auto full = io::PlyFile().read(io::FileInput { {}, bytes });
+    const auto full = io::PlyFile().read(path);
     require(full.sh_degree == 4, "Packed PLY lost SH4");
     for (size_t field = 0; field < 72; ++field) {
         const auto band_channel = (field % 24) * 3 + field / 24;
-        require(std::abs(full.gaussians[0].sh[3 + band_channel] - (field * 8.0f / 255 - 4)) < 1e-6f, "Packed PLY changed the SH4 channel order");
+        require(std::abs(full.attribute(0, splat::ShOffset + band_channel) - (field * 8.0f / 255 - 4)) < 1e-6f, "Packed PLY changed the SH4 channel order");
     }
 }
 void float_ply_layouts() {
@@ -321,10 +502,11 @@ void float_ply_layouts() {
         const auto opposite = make_file(count, degree, false, false);
         const auto mixed = make_file(count, degree, true, true);
         for (uint32_t retained : { 0u, degree }) {
-            const auto fast = io::PlyFile().read({ {}, fast_bytes, retained });
+            io::write_bytes(path, fast_bytes);
+            const auto fast = io::PlyFile().read(path, retained);
             for (const auto* generic_bytes : { &fast_bytes, &opposite, &mixed }) {
-                const auto generic = io::PlyFile().read({ {}, *generic_bytes, retained });
                 io::write_bytes(path, *generic_bytes);
+                const auto generic = io::PlyFile().read(path, retained);
                 const auto streamed = io::read_splat(path, retained);
                 require(
                     fast.size() == generic.size() && fast.sh_degree == generic.sh_degree,
@@ -334,29 +516,34 @@ void float_ply_layouts() {
                     streamed.size() == fast.size() && streamed.sh_degree == fast.sh_degree,
                     "Streamed PLY layout changed shape"
                 );
-                for (size_t row = 0; row < count; ++row) {
-                    for (size_t c = 0; c < fast.attribute_count(); ++c) {
-                        require(
-                            fast.gaussians[row].attribute(c) == generic.gaussians[row].attribute(c),
-                            "Fast PLY decode differs from generic numeric conversion"
-                        );
-                        require(
-                            streamed.gaussians[row].attribute(c) == generic.gaussians[row].attribute(c),
-                            "Streamed PLY decode differs from memory input"
-                        );
+                for (size_t page = 0; page < fast.page_count(); ++page) {
+                    const auto fast_chunk = fast.pin_read_chunk(page);
+                    const auto generic_chunk = generic.pin_read_chunk(page);
+                    const auto streamed_chunk = streamed.pin_read_chunk(page);
+                    for (size_t row = 0; row < fast_chunk.count(); ++row) {
+                        for (size_t c = 0; c < fast.attribute_count(); ++c) {
+                            require(
+                                fast_chunk.attribute(row, c) == generic_chunk.attribute(row, c),
+                                "Fast PLY decode differs from generic numeric conversion"
+                            );
+                            require(
+                                streamed_chunk.attribute(row, c) == generic_chunk.attribute(row, c),
+                                "Streamed PLY decode differs from direct PlyFile decode"
+                            );
+                        }
                     }
                 }
             }
         }
         bool rejected = false;
+        io::write_bytes(path, std::span(fast_bytes).first(fast_bytes.size() - 1));
         try {
-            io::PlyFile().read({ {}, std::span(fast_bytes).first(fast_bytes.size() - 1), degree });
+            io::PlyFile().read(path, degree);
         } catch (const std::runtime_error&) {
             rejected = true;
         }
         require(rejected, "Fast PLY decoder accepted a truncated record");
         rejected = false;
-        io::write_bytes(path, std::span(fast_bytes).first(fast_bytes.size() - 1));
         try {
             io::read_splat(path, degree);
         } catch (const std::runtime_error&) {
@@ -365,9 +552,37 @@ void float_ply_layouts() {
         require(rejected, "Streamed PLY decoder accepted a truncated record");
     }
 }
+#ifdef _WIN32
+void no_static_gpu_dll_imports() {
+    const auto* base = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
+    require(base != nullptr, "Failed to locate current module base");
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    require(dos->e_magic == IMAGE_DOS_SIGNATURE, "Invalid PE DOS header");
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    require(nt->Signature == IMAGE_NT_SIGNATURE, "Invalid PE NT header");
+    const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (dir.VirtualAddress == 0 || dir.Size == 0) {
+        return;
+    }
+    const auto* desc = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress);
+    for (; desc->Name != 0; ++desc) {
+        std::string dll(reinterpret_cast<const char*>(base + desc->Name));
+        for (char& ch : dll) {
+            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        }
+        require(
+            dll != "d3d12.dll" && dll != "dxgi.dll" && dll != "vulkan-1.dll",
+            "Executable statically imports a GPU runtime DLL (d3d12.dll, dxgi.dll, or vulkan-1.dll)"
+        );
+    }
+}
+#endif
 } // namespace
 int main() {
     try {
+#ifdef _WIN32
+        no_static_gpu_dll_imports();
+#endif
         coefficient_ownership();
         context_ownership();
         native_rotation();

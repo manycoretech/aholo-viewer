@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <concepts>
 #include <cstdint>
 #include <limits>
 
@@ -152,10 +153,46 @@ io::Bytes encode_octree(const Octree& tree, bool compact) {
     }
     return output;
 }
-float fallback_resolution(float current, float count, float target) {
-    auto align = [](float value) { return std::round(std::ceil((value - 1e-12f) / 0.01f) * 0.01f * 1e6f) / 1e6f; };
-    const float next = align(current * std::cbrt(count / target));
-    return next > current ? next : align(current + 0.01f);
+float align_resolution(double value) {
+    return static_cast<float>(std::round(std::ceil((value - 1e-12) / 0.01) * 0.01 * 1e6) / 1e6);
+}
+float fallback_resolution(float current, double scale) {
+    const float next = align_resolution(static_cast<double>(current) * scale);
+    return next > current ? next : align_resolution(static_cast<double>(current) + 0.01);
+}
+template<std::invocable<float> ResolveBounds>
+Eigen::AlignedBox3f fit_grid_resolution(float& resolution, ResolveBounds&& resolve_bounds) {
+    const double target_total = std::floor(static_cast<double>(std::numeric_limits<int32_t>::max()) * 0.55);
+    constexpr double MAX_AXIS_BLOCKS = static_cast<double>(0x1fffffu);
+    auto bounds = resolve_bounds(resolution);
+    for (int32_t grid_attempt = 0; grid_attempt < 8; ++grid_attempt) {
+        double total = 1.0;
+        double max_axis = 0.0;
+        for (int32_t a = 0; a < 3; ++a) {
+            const double span = static_cast<double>(bounds.max()[a]) - static_cast<double>(bounds.min()[a]);
+            const double axis_blocks = std::max(1.0, std::round(span / (4.0 * static_cast<double>(resolution))));
+            max_axis = std::max(max_axis, axis_blocks);
+            total *= axis_blocks;
+        }
+        if (total <= target_total && max_axis <= MAX_AXIS_BLOCKS) {
+            break;
+        }
+        double scale = 1.0;
+        if (total > target_total) {
+            scale = std::max(scale, std::cbrt(total / target_total));
+        }
+        if (max_axis > MAX_AXIS_BLOCKS) {
+            scale = std::max(scale, max_axis / MAX_AXIS_BLOCKS);
+        }
+        const float next_resolution = fallback_resolution(resolution, scale);
+        utility::logger().info(
+            "voxel resolution fallback: grid blocks total=", total, ", max_axis=", max_axis, ", target=", target_total,
+            "; resolution ", resolution, " -> ", next_resolution
+        );
+        resolution = next_resolution;
+        bounds = resolve_bounds(resolution);
+    }
+    return bounds;
 }
 void validate_grid_spec(GridSpec spec, const char* message) {
     if (!(spec.voxel_resolution > 0) || !std::isfinite(spec.voxel_resolution) || !std::isfinite(spec.opacity_cutoff) ||
@@ -193,13 +230,14 @@ Occupancy voxelize_occupancy(
 Occupancy generate_occupancy(const splat::Splat& data, GridSpec spec) {
     validate_grid_spec(spec, "Invalid voxel resolution or opacityCutoff");
     auto prepared = prepare(data);
-    if (prepared.gaussians.empty() || !prepared.scene.min().allFinite() || !prepared.scene.max().allFinite()) {
+    if (prepared.empty() || !prepared.scene.min().allFinite() || !prepared.scene.max().allFinite()) {
         return { Grid {},
             Eigen::AlignedBox3f(Eigen::Vector3f::Zero(), Eigen::Vector3f::Constant(4 * spec.voxel_resolution)), spec };
     }
-    const auto bounds = align_bounds(prepared.scene, spec.voxel_resolution);
+    float resolution = spec.voxel_resolution;
+    const auto bounds = fit_grid_resolution(resolution, [&](float res) { return align_bounds(prepared.scene, res); });
     auto backend = resolve_backend(BackendType::Gpu);
-    return voxelize_occupancy(prepared, *backend, bounds, spec);
+    return voxelize_occupancy(prepared, *backend, bounds, { resolution, spec.opacity_cutoff });
 }
 namespace {
 struct CollisionVolume {
@@ -240,11 +278,11 @@ CollisionVolume generate_collision(const splat::Splat& input, const Options& opt
     );
     const auto& navigation = options.navigation;
     const bool has_exterior = navigation.exterior_radius != 0 && navigation.seed.has_value();
-    auto resolve_bounds = [&] {
+    auto resolve_bounds = [&](float res) {
         const float exterior_pad =
-            has_exterior ? (std::ceil(navigation.exterior_radius / resolution) + 1) * resolution : 0;
+            has_exterior ? (std::ceil(navigation.exterior_radius / res) + 1) * res : 0;
         const float floor_pad =
-            navigation.floor_fill ? (std::ceil(navigation.floor_dilation / resolution) + 1) * resolution : 0;
+            navigation.floor_fill ? (std::ceil(navigation.floor_dilation / res) + 1) * res : 0;
         auto bounds = prepared.scene;
         for (int32_t a = 0; a < 3; ++a) {
             const float pad = a == 1 ? exterior_pad : std::max(exterior_pad, floor_pad);
@@ -254,27 +292,10 @@ CollisionVolume generate_collision(const splat::Splat& input, const Options& opt
                 throw std::runtime_error("Voxel box does not overlap scene bounds");
             }
         }
-        return align_bounds(bounds, resolution);
+        return align_bounds(bounds, res);
     };
     for (int32_t attempt = 0;; ++attempt) {
-        auto bounds = resolve_bounds();
-        for (int32_t grid_attempt = 0; grid_attempt < 4; ++grid_attempt) {
-            float count = 1;
-            for (int32_t a = 0; a < 3; ++a) {
-                count *= std::round((bounds.max()[a] - bounds.min()[a]) / (4 * resolution));
-            }
-            const float target = static_cast<float>(std::floor(std::numeric_limits<int32_t>::max() * 0.55));
-            if (count <= target) {
-                break;
-            }
-            const auto next_resolution = fallback_resolution(resolution, count, target);
-            logger.info(
-                "voxel resolution fallback: grid blocks total=", count, ", target=", target, "; resolution ",
-                resolution, " -> ", next_resolution
-            );
-            resolution = next_resolution;
-            bounds = resolve_bounds();
-        }
+        auto bounds = fit_grid_resolution(resolution, resolve_bounds);
         if (resolution != requested_resolution) {
             logger.info("voxel effective resolution=", resolution, " (requested=", requested_resolution, ')');
         }
@@ -285,7 +306,7 @@ CollisionVolume generate_collision(const splat::Splat& input, const Options& opt
             auto filter_time = logger.time("Filter blocks");
             grid = filter_blocks(raw.grid());
             // Only the full input can publish a raw occupancy grid to its lineage.
-            if (prepared.gaussians.size() == input.size() && bounds.contains(prepared.scene)) {
+            if (prepared.size() == input.size() && bounds.contains(prepared.scene)) {
                 filter_grid.emplace(std::move(raw));
             }
         }
@@ -305,8 +326,9 @@ CollisionVolume generate_collision(const splat::Splat& input, const Options& opt
             if (attempt == 4) {
                 throw;
             }
-            const auto next_resolution =
-                fallback_resolution(resolution, static_cast<float>(error.count), std::floor(0x1000000 * 0.98f));
+            const auto next_resolution = fallback_resolution(
+                resolution, std::cbrt(static_cast<double>(error.count) / std::floor(0x1000000 * 0.98))
+            );
             logger.info(
                 "voxel resolution fallback: octree nodes=", error.count, "; resolution ", resolution, " -> ",
                 next_resolution

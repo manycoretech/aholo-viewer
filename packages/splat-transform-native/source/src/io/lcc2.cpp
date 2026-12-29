@@ -1,16 +1,53 @@
 #include <io/lcc2.h>
 #include <io/resource.h>
+#include <storage/tiered_cache.h>
 #include <utility/string.h>
-#include <cmath>
+#include <algorithm>
+#include <atomic>
 #include <cstdint>
-#include <numeric>
+#include <limits>
+#include <system_error>
 #include <utility>
+#include <vector>
 
 namespace splat_transform::io {
-splat::Splat Lcc2File::read(const FileInput& source) const {
-    const auto bytes = source.bytes;
-    const auto& path = source.path;
-    Resources resources(path, bytes, ".lcc2");
+namespace {
+struct StagedTempFile {
+    std::filesystem::path dir;
+    std::filesystem::path path;
+    bool created_dir = false;
+
+    explicit StagedTempFile(std::string_view extension) {
+        static std::atomic<uint64_t> counter { 0 };
+        const auto cache = storage::TieredCache::current();
+        this->dir = cache ? cache->scratch().directory() : std::filesystem::temp_directory_path();
+        std::error_code ec;
+        if (!std::filesystem::exists(this->dir, ec)) {
+            std::filesystem::create_directories(this->dir);
+            this->created_dir = true;
+        }
+        this->path = this->dir / ("lcc2-stage-" + std::to_string(counter.fetch_add(1, std::memory_order_relaxed)) +
+                                  std::string(extension));
+    }
+
+    ~StagedTempFile() noexcept {
+        std::error_code ec;
+        if (!this->path.empty()) {
+            std::filesystem::remove(this->path, ec);
+        }
+        if (this->created_dir) {
+            ec.clear();
+            std::filesystem::remove(this->dir, ec);
+        }
+    }
+
+    StagedTempFile(const StagedTempFile&) = delete;
+    StagedTempFile& operator=(const StagedTempFile&) = delete;
+};
+} // namespace
+
+splat::Splat Lcc2File::read(const std::filesystem::path& path, uint32_t max_sh_degree) const {
+    Resources resources(path, ".lcc2");
     const auto& meta = resources.meta;
     auto version = meta.value("version", "0.0.1");
     if (version != "0.0.1" && version != "0.0.2" && version != "0.0.3") {
@@ -69,12 +106,23 @@ splat::Splat Lcc2File::read(const FileInput& source) const {
     if (env.is_object()) {
         add(env);
     }
+
+    const auto format = create_file(extension);
     std::vector<splat::Splat> parts;
+    parts.reserve(selected.size());
+
     for (const auto& [name, resolved, refs] : selected) {
-        const auto input = resources.read(name);
-        auto format = create_file(extension);
-        auto part = format->read({ utf8_path(resolved), input, source.max_sh_degree });
+        const bool is_local =
+            !resources.is_archive() && !resolved.starts_with("http://") && !resolved.starts_with("https://");
+        splat::Splat part = is_local
+                                ? format->read(utf8_path(resolved), max_sh_degree)
+                                : [&] {
+                                      StagedTempFile staged(extension);
+                                      resources.extract_to(name, staged.path);
+                                      return format->read(staged.path, max_sh_degree);
+                                  }();
         std::vector<std::pair<size_t, size_t>> ranges;
+        ranges.reserve(refs.size());
         for (const auto& ref : refs) {
             const auto start = ref.value("start", static_cast<int64_t>(0));
             const auto count = ref.value("count", static_cast<int64_t>(part.size()) - start);
@@ -84,16 +132,38 @@ splat::Splat Lcc2File::read(const FileInput& source) const {
             ranges.emplace_back(static_cast<size_t>(start), static_cast<size_t>(start + count));
         }
         std::ranges::sort(ranges);
-        std::vector<uint32_t> indices;
-        size_t previous_end = 0;
+        std::vector<std::pair<size_t, size_t>> merged;
         for (auto [start, end] : ranges) {
-            start = std::max(start, previous_end);
-            for (size_t i = start; i < end; ++i) {
-                indices.push_back(static_cast<uint32_t>(i));
+            if (start >= end) {
+                continue;
             }
-            previous_end = std::max(previous_end, end);
+            if (!merged.empty() && start <= merged.back().second) {
+                merged.back().second = std::max(merged.back().second, end);
+            } else {
+                merged.emplace_back(start, end);
+            }
         }
-        parts.push_back(std::move(part).select(indices));
+        if (merged.size() == 1 && merged[0].first == 0 && merged[0].second == part.size()) {
+            parts.push_back(std::move(part));
+        } else if (merged.empty()) {
+            parts.emplace_back(0, part.sh_degree, part.table().cache());
+        } else {
+            if (part.size() > std::numeric_limits<uint32_t>::max()) {
+                throw std::runtime_error("LCC2 part exceeds 32-bit index limit");
+            }
+            size_t total = 0;
+            for (const auto& [start, end] : merged) {
+                total += end - start;
+            }
+            std::vector<uint32_t> indices;
+            indices.reserve(total);
+            for (const auto& [start, end] : merged) {
+                for (size_t i = start; i < end; ++i) {
+                    indices.push_back(static_cast<uint32_t>(i));
+                }
+            }
+            parts.push_back(std::move(part).select(indices));
+        }
     }
     return splat::combine(std::move(parts));
 }

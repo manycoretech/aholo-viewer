@@ -205,9 +205,7 @@ void quantization() {
     }
     splat::Splat data(static_cast<size_t>(matrix.rows()), 0);
     for (size_t i = 0; i < data.size(); ++i) {
-        for (size_t c = 0; c < 3; ++c) {
-            data.gaussians[i].scale[c] = matrix(i, c);
-        }
+        data.set_scale(i, Eigen::Vector3f(matrix(i, 0), matrix(i, 1), matrix(i, 2)));
     }
     const std::array fields { splat::AttributeView(data, splat::ScaleX), splat::AttributeView(data, splat::ScaleY),
         splat::AttributeView(data, splat::ScaleZ) };
@@ -324,9 +322,9 @@ int main() {
             throw std::runtime_error("Truncated input was accepted");
         }
         splat::Splat points(3, 0);
-        points.gaussians[0].mean.x() = 2;
-        points.gaussians[1].mean.x() = 0;
-        points.gaussians[2].mean.x() = 1;
+        points.set_attribute(0, splat::X, 2);
+        points.set_attribute(1, splat::X, 0);
+        points.set_attribute(2, splat::X, 1);
         if (splat::morton_order(points) != std::vector<uint32_t> { 1, 2, 0 }) {
             throw std::runtime_error("Morton order failed");
         }

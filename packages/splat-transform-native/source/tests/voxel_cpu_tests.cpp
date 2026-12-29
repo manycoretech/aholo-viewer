@@ -77,14 +77,18 @@ void numerical_contracts() {
     const Eigen::AlignedBox3f bounds(Eigen::Vector3f(-2, -1.5f, -1), Eigen::Vector3f(2, 1.5f, 1.5f));
     splat::Splat source(37, 0);
     for (size_t i = 0; i < source.size(); ++i) {
-        auto& g = source.gaussians[i];
-        g.mean = { static_cast<float>(static_cast<int32_t>(i % 9) - 4) * 0.5625f,
-            static_cast<float>(static_cast<int32_t>(i % 7) - 3) * 0.4375f,
-            static_cast<float>(static_cast<int32_t>(i % 5) - 2) * 0.3125f };
-        g.scale = { 0.125f, 0.25f, 0.1875f };
-        g.opacity = 0.05f + static_cast<float>(i % 4) * 0.15f;
-        g.rotation =
-            Eigen::Quaternionf(Eigen::AngleAxisf(static_cast<float>(i) * 0.2f, Eigen::Vector3f(1, 2, 3).normalized()));
+        source.set_mean(
+            i, { static_cast<float>(static_cast<int32_t>(i % 9) - 4) * 0.5625f,
+                   static_cast<float>(static_cast<int32_t>(i % 7) - 3) * 0.4375f,
+                   static_cast<float>(static_cast<int32_t>(i % 5) - 2) * 0.3125f }
+        );
+        source.set_scale(i, { 0.125f, 0.25f, 0.1875f });
+        source.set_opacity(i, 0.05f + static_cast<float>(i % 4) * 0.15f);
+        source.set_rotation(
+            i, Eigen::Quaternionf(
+                   Eigen::AngleAxisf(static_cast<float>(i) * 0.2f, Eigen::Vector3f(1, 2, 3).normalized())
+               )
+        );
     }
     const auto prepared = voxel::prepare(source);
     for (float cutoff : { 0.0f, 0.1f, 0.7f, 1.0f }) {
@@ -94,11 +98,11 @@ void numerical_contracts() {
     }
 
     splat::Splat weak(2, 0);
-    for (auto& g : weak.gaussians) {
-        g.mean.setConstant(0.5f);
-        g.scale.setConstant(0.125f);
-        g.rotation.setIdentity();
-        g.opacity = 0.06f;
+    for (size_t i = 0; i < weak.size(); ++i) {
+        weak.set_mean(i, Eigen::Vector3f::Constant(0.5f));
+        weak.set_scale(i, Eigen::Vector3f::Constant(0.125f));
+        weak.set_rotation(i, Eigen::Quaternionf::Identity());
+        weak.set_opacity(i, 0.06f);
     }
     const Eigen::AlignedBox3f unit(Eigen::Vector3f::Zero(), Eigen::Vector3f::Constant(1));
     require(
@@ -106,23 +110,25 @@ void numerical_contracts() {
         "Small CPU input lost the accumulated contribution of weak Gaussians"
     );
     splat::Splat opaque(32, 0);
-    for (auto& g : opaque.gaussians) {
-        g = weak.gaussians.front();
+    const auto base_point = weak.get(0);
+    for (size_t i = 0; i < opaque.size(); ++i) {
+        auto g = base_point;
         g.opacity = 1;
+        opaque.set(i, g);
     }
     require(
         voxel::cpu_backend()->voxelize(voxel::prepare(opaque), unit, 0.125f, 1).get({ 3, 3, 3 }),
         "CPU cutoff=1 inherited the GPU density cap"
     );
-    for (auto& g : opaque.gaussians) {
-        g.opacity = voxel::ALPHA_THRESHOLD;
+    for (size_t i = 0; i < opaque.size(); ++i) {
+        opaque.set_opacity(i, voxel::ALPHA_THRESHOLD);
     }
     require(
         voxel::cpu_backend()->voxelize(voxel::prepare(opaque), unit, 0.125f, 0).voxel_count() == 0,
         "CPU alpha threshold must exclude negligible Gaussians"
     );
-    opaque.gaussians[0].opacity = 1;
-    opaque.gaussians[0].scale.x() = std::numeric_limits<float>::quiet_NaN();
+    opaque.set_opacity(0, 1);
+    opaque.set_attribute(0, splat::ScaleX, std::numeric_limits<float>::quiet_NaN());
     require(
         voxel::cpu_backend()->voxelize(voxel::prepare(opaque), unit, 0.125f, 0).voxel_count() == 0,
         "CPU candidate generation accepted nonfinite geometry"
@@ -138,8 +144,8 @@ void numerical_contracts() {
     islands.grid().set({ 8, 0, 0 });
     islands.grid().set({ 11, 0, 0 });
     splat::Splat points(2, 0);
-    points.gaussians[0].mean = { -0.15f, 0.05f, 0.05f };
-    points.gaussians[1].mean = { 0.15f, 0.05f, 0.05f };
+    points.set_mean(0, { -0.15f, 0.05f, 0.05f });
+    points.set_mean(1, { 0.15f, 0.05f, 0.05f });
     require(
         voxel::filter_indices(points, islands, 0.1f, true) == std::vector<uint32_t> { 1 },
         "Cluster seed must use the same float cell coordinates as Gaussian centers"
@@ -148,22 +154,33 @@ void numerical_contracts() {
 
 void scheduling_contracts() {
     splat::Splat source(8201, 0);
-    for (size_t i = 0; i < source.size(); ++i) {
-        auto& g = source.gaussians[i];
-        g.mean = { static_cast<float>(i % 31) * 0.125f, static_cast<float>(i % 13) * 0.125f,
-            static_cast<float>(i % 17) * 0.125f };
-        g.scale.setConstant(0.0625f);
-        g.opacity = 0.08f;
-        g.rotation.setIdentity();
+    {
+        auto chunk = source.pin_write_chunk(0, splat::ColGeometry, true);
+        const auto x = chunk.x(), y = chunk.y(), z = chunk.z(), alpha = chunk.alpha();
+        const auto sx = chunk.scale_x(), sy = chunk.scale_y(), sz = chunk.scale_z();
+        const auto qx = chunk.quat_x(), qy = chunk.quat_y(), qz = chunk.quat_z(), qw = chunk.quat_w();
+        for (size_t i = 0; i < chunk.count(); ++i) {
+            x[i] = static_cast<float>(i % 31) * 0.125f;
+            y[i] = static_cast<float>(i % 13) * 0.125f;
+            z[i] = static_cast<float>(i % 17) * 0.125f;
+            sx[i] = 0.0625f;
+            sy[i] = 0.0625f;
+            sz[i] = 0.0625f;
+            qx[i] = 0.0f;
+            qy[i] = 0.0f;
+            qz[i] = 0.0f;
+            qw[i] = 1.0f;
+            alpha[i] = 0.08f;
+        }
     }
     const auto prepared = voxel::prepare(source);
     const Eigen::AlignedBox3f bounds(Eigen::Vector3f::Constant(-0.5f), Eigen::Vector3f(4.5f, 2.5f, 2.5f));
     const auto expected = voxel::cpu_backend()->voxelize(prepared, bounds, 0.125f, 0.2f);
     require(expected.voxel_count() > 0, "Parallel CPU fixture must contain occupied voxels");
-    auto& pool = threading::default_pool();
+    auto& pool = utility::threading::default_pool();
     // Fill the same pool with parent jobs; each parent submits its own candidate
     // and evaluation work. This catches nested-wait starvation and map races.
-    threading::TaskGroup<void> jobs(pool, pool.thread_count());
+    utility::threading::TaskGroup<void> jobs(pool, pool.thread_count());
     for (size_t i = 0; i < pool.thread_count(); ++i) {
         jobs.submit([&] {
             const auto actual = voxel::cpu_backend()->voxelize(prepared, bounds, 0.125f, 0.2f);
@@ -178,11 +195,10 @@ void scheduling_contracts() {
 void pipeline_contracts(const std::filesystem::path& directory) {
     splat::Splat source(32, 3);
     for (size_t i = 0; i < source.size(); ++i) {
-        auto& g = source.gaussians[i];
-        g.mean.setConstant(i < 16 ? 0.25f : 2.25f);
-        g.scale.setConstant(0.2f);
-        g.opacity = 0.9f;
-        g.rotation.setIdentity();
+        source.set_mean(i, Eigen::Vector3f::Constant(i < 16 ? 0.25f : 2.25f));
+        source.set_scale(i, Eigen::Vector3f::Constant(0.2f));
+        source.set_opacity(i, 0.9f);
+        source.set_rotation(i, Eigen::Quaternionf::Identity());
     }
     const Eigen::AlignedBox3f box(Eigen::Vector3f::Constant(-1), Eigen::Vector3f::Constant(4));
     auto prepared = voxel::prepare(source);

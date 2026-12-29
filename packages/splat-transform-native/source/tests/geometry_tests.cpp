@@ -2,6 +2,7 @@
 #include <io/json.h>
 #include <spatial/sh_rotation.h>
 #include <splat/splat_lod.h>
+#include <storage/tiered_cache.h>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -9,6 +10,8 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <sstream>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -33,11 +36,11 @@ void center_bounds() {
         "Empty LOD metadata must keep zero bounds"
     );
     splat::Splat data(5, 0);
-    data.gaussians[0].mean = { -2, 3, 7 };
-    data.gaussians[1].mean = { 4, -1, 5 };
-    data.gaussians[2].mean = { 0, 2, -3 };
-    data.gaussians[3].mean = { 100, 100, 100 };
-    data.gaussians[4].mean = { -1, 1, 2 };
+    data.set_mean(0, { -2, 3, 7 });
+    data.set_mean(1, { 4, -1, 5 });
+    data.set_mean(2, { 0, 2, -3 });
+    data.set_mean(3, { 100, 100, 100 });
+    data.set_mean(4, { -1, 1, 2 });
     const auto all = splat::bounds(data);
     require(
         all.min() == Eigen::Vector3f(-2, -1, -3) && all.max() == Eigen::Vector3f::Constant(100),
@@ -55,14 +58,14 @@ void center_bounds() {
         splat::dense_bounds(data, 1).min() == all.min() && splat::dense_bounds(data, 1).max() == all.max(),
         "Full-density bounds changed"
     );
-    data.gaussians[3].mean.setConstant(std::numeric_limits<float>::quiet_NaN());
+    data.set_mean(3, Eigen::Vector3f::Constant(std::numeric_limits<float>::quiet_NaN()));
     const auto finite = splat::bounds(data);
     require(
         finite.min() == Eigen::Vector3f(-2, -1, -3) && finite.max() == Eigen::Vector3f(4, 3, 7),
         "NaN centers changed min/max accumulation"
     );
-    data.gaussians[0].mean.x() = -std::numeric_limits<float>::infinity();
-    data.gaussians[1].mean.x() = std::numeric_limits<float>::infinity();
+    data.set_attribute(0, splat::X, -std::numeric_limits<float>::infinity());
+    data.set_attribute(1, splat::X, std::numeric_limits<float>::infinity());
     require(
         std::isinf(splat::bounds(data).min().x()) && std::isinf(splat::bounds(data).max().x()),
         "Infinite center bounds were narrowed"
@@ -72,9 +75,21 @@ void center_bounds() {
         "Nonfinite Morton ranges must preserve input order"
     );
     splat::Splat ties(4, 0);
-    ties.gaussians[0].mean.x() = 1;
-    ties.gaussians[2].mean.x() = 1;
+    ties.set_attribute(0, splat::X, 1);
+    ties.set_attribute(2, splat::X, 1);
     require(splat::morton_order(ties) == std::vector<uint32_t> { 1, 3, 0, 2 }, "Morton ties lost stable input order");
+
+    splat::Splat upper_face(10, 0);
+    upper_face.set_mean(0, { 0, 0, 0 });
+    for (size_t i = 1; i < upper_face.size(); ++i) {
+        upper_face.set_mean(i, { 10, 10, 10 });
+    }
+    const auto dense_upper = splat::dense_bounds(upper_face, 0.8f);
+    require(
+        dense_upper.min().allFinite() && dense_upper.max().allFinite() &&
+            (dense_upper.min().array() <= dense_upper.max().array()).all(),
+        "Upper-face dense_bounds emitted an inverted bounding box"
+    );
 }
 void gaussian_bounds() {
     splat::Gaussian point;
@@ -118,26 +133,32 @@ void gaussian_bounds() {
             sphere.max().isApprox(point.mean + Eigen::Vector3f::Constant(6), 1e-6f),
         "Isotropic Gaussian bounds must not expand under rotation"
     );
+
+    const float abs_area = splat::Gaussian::area(Eigen::Vector3f(-1.0f, 2.0f, -3.0f));
+    require(
+        std::isfinite(abs_area) && abs_area == splat::Gaussian::area(Eigen::Vector3f(1.0f, 2.0f, 3.0f)),
+        "Gaussian::area must use absolute scales"
+    );
 }
 void compact_block_bounds() {
     for (const auto normal : { splat::block::SplitNormal::None, splat::block::SplitNormal::Y }) {
         splat::Splat input(40, 0);
+        const auto rotation = Eigen::Quaternionf(Eigen::AngleAxisf(std::acos(-1.0f) / 4, Eigen::Vector3f::UnitZ()));
         for (size_t i = 0; i < input.size(); ++i) {
-            auto& point = input.gaussians[i];
-            point.mean = { i < 20 ? -20.0f : 20.0f, 0, 0 };
-            point.scale = { 0.1f, 0.2f, 0.05f };
-            point.rotation = Eigen::Quaternionf(Eigen::AngleAxisf(std::acos(-1.0f) / 4, Eigen::Vector3f::UnitZ()));
-            point.opacity = 1;
+            input.set_mean(i, { i < 20 ? -20.0f : 20.0f, 0, 0 });
+            input.set_scale(i, { 0.1f, 0.2f, 0.05f });
+            input.set_rotation(i, rotation);
+            input.set_opacity(i, 1);
         }
         // Each leaf keeps all twenty Gaussians, but its bounds exclude the largest one.
-        input.gaussians[0].scale = { 2, 1, 0.5f };
-        input.gaussians[20].scale = { 2, 1, 0.5f };
+        input.set_scale(0, { 2, 1, 0.5f });
+        input.set_scale(20, { 2, 1, 0.5f });
         input.prepare_lod();
         const auto blocks = splat::block::split(std::move(input), 0.5f, normal);
         require(blocks.size() == 2, "Separated Gaussian clusters must form two blocks");
         for (const auto& block : blocks) {
             require(block.size() == 20, "Block splitting changed the cluster membership");
-            const auto& center = block.gaussians.front().mean;
+            const auto center = block.mean(0);
             const Eigen::Vector3f expected_extent(3 * std::sqrt(0.025f), 3 * std::sqrt(0.025f), 0.15f);
             require(
                 block.bounding_box.min().isApprox(center - expected_extent, 1e-6f) &&
@@ -145,10 +166,103 @@ void compact_block_bounds() {
                 "Compact block bounds must use the rotated extents of the retained ninety-five percent"
             );
             size_t outside = 0;
-            for (const auto& point : block.gaussians) {
-                outside += !block.bounding_box.contains(point.bounding_box());
+            for (size_t i = 0; i < block.size(); ++i) {
+                outside += !block.bounding_box.contains(block.get(i).bounding_box());
             }
             require(outside == 1, "The largest Gaussian must remain in the block without expanding its compact bounds");
+        }
+    }
+
+    // Zero-volume (large UTM coordinates + tiny scales) and flat 2DGS surfels must split cleanly.
+    for (const auto normal : { splat::block::SplitNormal::None, splat::block::SplitNormal::Y }) {
+        splat::Splat utm(40, 0);
+        for (size_t i = 0; i < utm.size(); ++i) {
+            const float offset = i < 20 ? 0.0f : 100.0f;
+            utm.set_mean(i, { 500000.0f + offset, 4000000.0f + offset, 100.0f + offset });
+            utm.set_scale(i, { 1e-5f, 1e-5f, 1e-5f });
+            utm.set_opacity(i, 1.0f);
+        }
+        utm.prepare_lod();
+        const auto blocks = splat::block::split(std::move(utm), 0.5f, normal);
+        require(
+            blocks.size() == 2 && blocks[0].size() == 20 && blocks[1].size() == 20,
+            "Zero-volume UTM splats collapsed instead of splitting into two blocks"
+        );
+    }
+
+    {
+        splat::Splat flat(40, 0);
+        for (size_t i = 0; i < flat.size(); ++i) {
+            flat.set_mean(i, { i < 20 ? -10.0f : 10.0f, 0.0f, 0.0f });
+            flat.set_scale(i, { 0.5f, 0.0f, 0.25f });
+            flat.set_opacity(i, 1.0f);
+        }
+        flat.prepare_lod();
+        require(
+            flat.scale(0).x() == 0.5f && flat.scale(0).z() == 0.25f && flat.scale(0).y() > 0.0f,
+            "prepare_lod wiped valid axes on flat 2DGS splats"
+        );
+        const auto blocks = splat::block::split(std::move(flat), 0.5f, splat::block::SplitNormal::None);
+        require(
+            blocks.size() == 2 && blocks[0].size() == 20 && blocks[1].size() == 20,
+            "Flat 2DGS splats collapsed during block::split"
+        );
+    }
+
+    // Extreme-scale LOD reduction must not throw NaN decomposition errors.
+    for (const float extreme_scale : { 1e-20f, 1e15f }) {
+        splat::Splat extreme(2100, 0);
+        for (size_t i = 0; i < extreme.size(); ++i) {
+            extreme.set_mean(i, { static_cast<float>(i % 50) * 0.1f, static_cast<float>(i / 50) * 0.1f, 0.0f });
+            extreme.set_scale(i, { extreme_scale, extreme_scale, extreme_scale });
+            extreme.set_opacity(i, 0.8f);
+        }
+        const auto reduced = splat::lod::generate_single_lod(std::move(extreme), 1000);
+        for (size_t i = 0; i < reduced.size(); ++i) {
+            require(reduced.get(i).validate(0.005f), "Extreme-scale LOD emitted an invalid Gaussian");
+        }
+    }
+
+    // Split <= 2000 leaf with !retain_base_level prunes low-opacity splats; 0-survivor block emits no 0-row chunk.
+    {
+        splat::Splat mixed(2600, 0);
+        for (size_t i = 0; i < mixed.size(); ++i) {
+            const bool small_leaf = i >= 2200;
+            mixed.set_mean(i, { small_leaf ? 50.0f : -50.0f, static_cast<float>(i % 32) * 0.05f, 0.0f });
+            mixed.set_scale(i, { 0.05f, 0.05f, 0.05f });
+            mixed.set_opacity(i, (small_leaf && (i % 2 == 0)) ? 0.001f : 0.8f);
+        }
+        constexpr std::array levels {
+            splat::lod::SplatLevelParameters { 1.0f, 1.0f },
+            splat::lod::SplatLevelParameters { 0.5f, 1.0f }
+        };
+        const auto blocked = splat::lod::generate_blocked_lod(
+            std::move(mixed), levels, 0.85f, splat::block::SplitNormal::None, false
+        );
+        require(blocked.blocks.size() == 2, "Mixed leaf test did not produce two blocks");
+        for (const auto& block : blocked.blocks) {
+            const auto& level1 = blocked.splats[block.references[1]];
+            for (size_t i = 0; i < level1.size(); ++i) {
+                require(level1.opacity(i) >= 0.005f, "Split <= 2000 leaf leaked low-opacity splats");
+            }
+        }
+    }
+    {
+        splat::Splat invisible(2200, 0);
+        for (size_t i = 0; i < invisible.size(); ++i) {
+            invisible.set_mean(i, { static_cast<float>(i) * 0.01f, 0.0f, 0.0f });
+            invisible.set_scale(i, { 0.05f, 0.05f, 0.05f });
+            invisible.set_opacity(i, 0.001f);
+        }
+        constexpr std::array levels {
+            splat::lod::SplatLevelParameters { 1.0f, 1.0f },
+            splat::lod::SplatLevelParameters { 0.5f, 1.0f }
+        };
+        const auto blocked = splat::lod::generate_blocked_lod(
+            std::move(invisible), levels, 1.0f, splat::block::SplitNormal::None, true
+        );
+        for (const auto& s : blocked.splats) {
+            require(!s.empty(), "generate_blocked_lod pushed an empty 0-row chunk");
         }
     }
 }
@@ -165,8 +279,8 @@ void voxel_geometry() {
     point.scale.x() = std::numeric_limits<float>::infinity();
     require(voxel::extents(point).isZero(0), "Opacity threshold must precede extent arithmetic");
     splat::Splat invalid(1, 0);
-    invalid.gaussians[0] = point;
-    invalid.gaussians[0].opacity = 1;
+    invalid.set(0, point);
+    invalid.set_opacity(0, 1);
     const auto prepared = voxel::prepare(invalid);
     require(
         prepared.invalid_extents.size() == 1 && prepared.scene.isEmpty(),
@@ -212,7 +326,7 @@ void voxel_selection() {
     for (uint32_t degree = 0; degree <= 3; ++degree) {
         splat::Splat source(12, degree);
         for (size_t i = 0; i < source.size(); ++i) {
-            auto& point = source.gaussians[i];
+            auto point = source.get(i);
             point.mean = { static_cast<float>(i), static_cast<float>(i % 3), -static_cast<float>(i) };
             point.scale = { 0.1f, 0.2f, 0.3f };
             point.rotation.setIdentity();
@@ -220,11 +334,12 @@ void voxel_selection() {
             for (size_t j = 0; j < point.sh.size(); ++j) {
                 point.sh[j] = static_cast<float>(i * 100 + j);
             }
+            source.set(i, point);
         }
         for (const auto i : { 0, 3, 5, 7, 11 }) {
-            source.gaussians[i].scale.x() = std::numeric_limits<float>::infinity();
+            source.set_attribute(i, splat::ScaleX, std::numeric_limits<float>::infinity());
         }
-        source.gaussians[10].opacity = voxel::ALPHA_THRESHOLD;
+        source.set_opacity(10, voxel::ALPHA_THRESHOLD);
         const auto original = source;
         for (const std::vector<uint32_t> indices :
             { std::vector<uint32_t> {}, { 0, 3, 5, 7, 11 }, { 1, 2, 4, 6, 8, 9, 10 }, { 0, 2, 3, 4, 7, 10, 11 } }) {
@@ -261,12 +376,12 @@ void voxel_selection() {
             }
         }
         for (size_t i = 0; i < source.size(); ++i) {
-            require(
-                source.gaussians[i].mean == original.gaussians[i].mean, "Voxel selection mutated shared input positions"
-            );
-            for (size_t j = 0; j < source.gaussians[i].sh.size(); ++j) {
+            require(source.mean(i) == original.mean(i), "Voxel selection mutated shared input positions");
+            const auto actual_point = source.get(i);
+            const auto original_point = original.get(i);
+            for (size_t j = 0; j < actual_point.sh.size(); ++j) {
                 require(
-                    source.gaussians[i].sh[j] == original.gaussians[i].sh[j],
+                    actual_point.sh[j] == original_point.sh[j],
                     "Voxel selection mutated shared SH coefficients"
                 );
             }
@@ -600,12 +715,153 @@ void marching_cubes_mesh() {
     }
     verify_marching_cubes(dense, origin, 0.25f);
 }
+void lod_memory_limit_warning() {
+    struct ScopedCerrCapture {
+        std::ostringstream buffer;
+        std::streambuf* previous;
+        ScopedCerrCapture() : previous(std::cerr.rdbuf(this->buffer.rdbuf())) {}
+        ~ScopedCerrCapture() { std::cerr.rdbuf(this->previous); }
+        std::string str() const { return this->buffer.str(); }
+    };
+
+    auto make_two_cluster_cloud = []() {
+        splat::Splat input(4200, 0);
+        for (size_t i = 0; i < input.size(); ++i) {
+            const bool right = i >= 2100;
+            const size_t j = right ? (i - 2100) : i;
+            const float dx = static_cast<float>(j % 15) * 0.05f;
+            const float dy = static_cast<float>((j / 15) % 14) * 0.05f;
+            const float dz = static_cast<float>(j / 210) * 0.05f;
+            input.set_mean(
+                i,
+                right ? Eigen::Vector3f(20.3f + dx, 0.35f + dy, 0.55f + dz)
+                      : Eigen::Vector3f(-21.0f + dx, -1.0f + dy, -1.0f + dz)
+            );
+            input.set_scale(i, { 0.02f, 0.02f, 0.02f });
+            input.set_opacity(i, 0.8f);
+        }
+        return input;
+    };
+
+    auto make_single_cloud = []() {
+        splat::Splat input(2400, 0);
+        for (size_t i = 0; i < input.size(); ++i) {
+            input.set_mean(
+                i,
+                { static_cast<float>(i % 16) * 0.1f, static_cast<float>((i / 16) % 15) * 0.1f,
+                    static_cast<float>(i / 240) * 0.1f }
+            );
+            input.set_scale(i, { 0.05f, 0.05f, 0.05f });
+            input.set_opacity(i, 0.8f);
+        }
+        return input;
+    };
+
+    constexpr std::array levels {
+        splat::lod::SplatLevelParameters { 1.0f, 1.0f },
+        splat::lod::SplatLevelParameters { 0.5f, 1.0f }
+    };
+
+    // Tiny budget (512 KiB < ~1.5 MiB working set per 2100-row block): warns once across 2 blocks and completes cleanly.
+    std::string blocked_tiny_err;
+    std::array<size_t, 2> blocked_tiny_sizes {};
+    {
+        storage::ScopedCacheScope scope(storage::TieredCacheConfig {
+            .memory_limit_bytes = 512ULL * 1024ULL,
+            .cache_dir = {}
+        });
+        splat::lod::BlockedSplat lod;
+        {
+            ScopedCerrCapture cerr_capture;
+            lod = splat::lod::generate_blocked_lod(
+                make_two_cluster_cloud(), levels, 0.5f, splat::block::SplitNormal::None, /*retain_base_level=*/true
+            );
+            blocked_tiny_err = cerr_capture.str();
+        }
+        require(lod.blocks.size() == 2, "Two-cluster LOD under tiny budget must keep 2 blocks");
+        for (size_t b = 0; b < lod.blocks.size(); ++b) {
+            const auto& reduced = lod.splats[lod.blocks[b].references[1]];
+            blocked_tiny_sizes[b] = reduced.size();
+            require(reduced.size() > 0 && reduced.size() <= 1050, "Tiny-budget blocked LOD failed to reduce block");
+            for (size_t i = 0; i < reduced.size(); ++i) {
+                require(reduced.get(i).validate(0.005f), "Tiny-budget blocked LOD emitted invalid Gaussian");
+            }
+        }
+    }
+    const auto blocked_warn_pos = blocked_tiny_err.find("exceeds memoryLimit");
+    require(
+        blocked_warn_pos != std::string::npos &&
+            blocked_tiny_err.find("exceeds memoryLimit", blocked_warn_pos + 1) == std::string::npos &&
+            blocked_tiny_err.find("maxChunkCounts") != std::string::npos,
+        "Blocked LOD under tiny memoryLimit must emit exceeds memoryLimit + maxChunkCounts warning once"
+    );
+
+    // Unsplit generate_single_lod under tiny budget warns once (without maxChunkCounts) and completes cleanly.
+    std::string single_tiny_err;
+    size_t single_tiny_size = 0;
+    {
+        storage::ScopedCacheScope scope(storage::TieredCacheConfig {
+            .memory_limit_bytes = 512ULL * 1024ULL,
+            .cache_dir = {}
+        });
+        splat::Splat reduced;
+        {
+            ScopedCerrCapture cerr_capture;
+            reduced = splat::lod::generate_single_lod(make_single_cloud(), 1200);
+            single_tiny_err = cerr_capture.str();
+        }
+        single_tiny_size = reduced.size();
+        require(single_tiny_size > 0 && single_tiny_size <= 1200, "Tiny-budget single LOD failed to reduce");
+        for (size_t i = 0; i < reduced.size(); ++i) {
+            require(reduced.get(i).validate(0.005f), "Tiny-budget single LOD emitted invalid Gaussian");
+        }
+    }
+    const auto single_warn_pos = single_tiny_err.find("exceeds memoryLimit");
+    require(
+        single_warn_pos != std::string::npos &&
+            single_tiny_err.find("exceeds memoryLimit", single_warn_pos + 1) == std::string::npos &&
+            single_tiny_err.find("maxChunkCounts") == std::string::npos,
+        "Single LOD under tiny memoryLimit must emit exceeds memoryLimit warning once without maxChunkCounts"
+    );
+
+    // Sufficient budget (64 MiB) matches tiny-budget counts and emits no warning.
+    std::string sufficient_err;
+    {
+        storage::ScopedCacheScope scope(storage::TieredCacheConfig {
+            .memory_limit_bytes = 64ULL * 1024ULL * 1024ULL,
+            .cache_dir = {}
+        });
+        splat::lod::BlockedSplat blocked;
+        splat::Splat single;
+        {
+            ScopedCerrCapture cerr_capture;
+            blocked = splat::lod::generate_blocked_lod(
+                make_two_cluster_cloud(), levels, 0.5f, splat::block::SplitNormal::None, /*retain_base_level=*/true
+            );
+            single = splat::lod::generate_single_lod(make_single_cloud(), 1200);
+            sufficient_err = cerr_capture.str();
+        }
+        require(blocked.blocks.size() == 2, "Sufficient-budget blocked LOD block count mismatch");
+        for (size_t b = 0; b < blocked.blocks.size(); ++b) {
+            require(
+                blocked.splats[blocked.blocks[b].references[1]].size() == blocked_tiny_sizes[b],
+                "Tiny-budget blocked LOD count diverged from sufficient-budget run"
+            );
+        }
+        require(single.size() == single_tiny_size, "Tiny-budget single LOD count diverged from sufficient-budget run");
+    }
+    require(
+        sufficient_err.find("exceeds memoryLimit") == std::string::npos,
+        "Sufficient memoryLimit must not emit exceeds memoryLimit warning"
+    );
+}
 } // namespace
 int main() {
     try {
         center_bounds();
         gaussian_bounds();
         compact_block_bounds();
+        lod_memory_limit_warning();
         voxel_geometry();
         voxel_selection();
         sh_rotation();

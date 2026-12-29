@@ -6,7 +6,9 @@
 #include <shaders/emeans_reduce.h>
 #include <shaders/emeans_split.h>
 #include <shaders/emeans_update.h>
+#include <storage/tiered_cache.h>
 #include <utility/logger.h>
+#include <algorithm>
 #include <bit>
 #include <limits>
 #include <utility>
@@ -22,18 +24,6 @@ enum Update : uint32_t {
     LastEpoch,
     Finish
 };
-
-std::string format_memory_size(size_t bytes) {
-    constexpr size_t kb = 1024, mb = 1024 * kb, gb = 1024 * mb;
-    constexpr std::pair<size_t, const char*> units[] = { { gb, " GB" }, { mb, " MB" }, { kb, " KB" } };
-    for (const auto& [scale, suffix] : units) {
-        if (bytes >= scale) {
-            const auto hundredths = (bytes % scale) * 100ULL / scale;
-            return std::to_string(bytes / scale) + (hundredths < 10 ? ".0" : ".") + std::to_string(hundredths) + suffix;
-        }
-    }
-    return std::to_string(bytes) + ".00 B";
-}
 
 template<typename... Buffers>
 gpu::DescriptorTable table(
@@ -57,7 +47,8 @@ void dispatch(
 EmeansWorkspace EmeansWorkspace::plan(size_t rows, size_t columns, size_t capacity, size_t max_chunk_rows, ClusterLimits limits) {
     const size_t stride = (columns + 3) / 4 * 4;
     const size_t row_bytes = (stride + 1) * sizeof(float);
-    const size_t chunk_rows = std::min({ rows, max_chunk_rows, limits.storage_buffer_bytes / row_bytes, limits.workgroups * 128 });
+    const size_t chunk_rows =
+        std::min({ rows, max_chunk_rows, limits.storage_buffer_bytes / row_bytes, limits.workgroups * 128 });
     if (!chunk_rows || capacity > limits.storage_buffer_bytes / row_bytes) {
         throw gpu::AllocationFailure("e-means point row or centroid table exceeds the storage buffer limit");
     }
@@ -78,9 +69,9 @@ EmeansWorkspace EmeansWorkspace::plan(size_t rows, size_t columns, size_t capaci
     const size_t minimum = resident + sizeof(uint32_t);
     if (minimum > limits.memory_bytes) {
         throw gpu::AllocationFailure(
-            "e-means needs at least " + format_memory_size(minimum) + " of device memory, " +
-            format_memory_size(limits.memory_bytes) + " available (short by " +
-            format_memory_size(minimum - limits.memory_bytes) + ")"
+            "e-means needs at least " + utility::format_size(minimum) + " of device memory, " +
+            utility::format_size(limits.memory_bytes) + " available (short by " +
+            utility::format_size(minimum - limits.memory_bytes) + ")"
         );
     }
     work.chunk_rows = std::min(chunk_rows, (limits.memory_bytes - resident) / sizeof(uint32_t));
@@ -92,10 +83,55 @@ EmeansWorkspace EmeansWorkspace::plan(size_t rows, size_t columns, size_t capaci
 EmeansWorkspace EmeansWorkspace::for_device(FeatureView points, size_t capacity, size_t max_chunk_rows) {
     const gpu::ComputeDevice device;
     const auto limits = device.limits();
-    const size_t budget = device.available_memory();
+    const bool uma = is_unified_memory_gpu(device.info());
+    const auto& mem_budget = storage::TieredCache::current()->budget();
+    size_t budget = device.available_memory();
+    if (uma && !mem_budget.is_unlimited()) {
+        const uint64_t host_cap = mem_budget.limit_bytes() / 2;
+        budget = static_cast<size_t>(std::min<uint64_t>(budget, host_cap));
+    }
+    const uint64_t rows = static_cast<uint64_t>(points.rows());
+    const uint64_t host_vectors_bytes =
+        rows <= std::numeric_limits<uint64_t>::max() / 12ULL ? rows * 12ULL : std::numeric_limits<uint64_t>::max();
+    if (!mem_budget.is_unlimited() && host_vectors_bytes > mem_budget.limit_bytes()) {
+        throw gpu::AllocationFailure(
+            "e-means host working set exceeds memory budget (" +
+            utility::format_size(
+                static_cast<size_t>(std::min<uint64_t>(host_vectors_bytes, std::numeric_limits<size_t>::max()))
+            ) +
+            " > " +
+            utility::format_size(
+                static_cast<size_t>(std::min<uint64_t>(mem_budget.limit_bytes(), std::numeric_limits<size_t>::max()))
+            ) +
+            ")"
+        );
+    }
     auto work = plan(points.rows(), points.dimensions(), capacity, max_chunk_rows, { limits.storage_buffer_bytes, limits.workgroup_count[0], budget });
+    if (!mem_budget.is_unlimited()) {
+        const uint64_t row_bytes = static_cast<uint64_t>(work.stride + 1) * sizeof(float);
+        const uint64_t min_readback = std::max<uint64_t>(work.center_bytes, work.member_bytes);
+        const uint64_t staging_bytes = static_cast<uint64_t>(work.chunk_rows) * row_bytes;
+        const uint64_t min_host_staging =
+            static_cast<uint64_t>(work.center_bytes) + min_readback + staging_bytes +
+            (uma ? static_cast<uint64_t>(work.device_bytes) : 0ULL);
+        if (min_host_staging > mem_budget.limit_bytes() - host_vectors_bytes) {
+            const uint64_t needed =
+                host_vectors_bytes <= std::numeric_limits<uint64_t>::max() - min_host_staging
+                    ? host_vectors_bytes + min_host_staging
+                    : std::numeric_limits<uint64_t>::max();
+            throw gpu::AllocationFailure(
+                "e-means host working set exceeds memory budget (" +
+                utility::format_size(static_cast<size_t>(std::min<uint64_t>(needed, std::numeric_limits<size_t>::max()))) +
+                " > " +
+                utility::format_size(static_cast<size_t>(
+                    std::min<uint64_t>(mem_budget.limit_bytes(), std::numeric_limits<size_t>::max())
+                )) +
+                ")"
+            );
+        }
+    }
     utility::logger().info(
-        "SOG SH e-means workspace: ", format_memory_size(work.device_bytes), ", ", format_memory_size(budget),
+        "SOG SH e-means workspace: ", utility::format_size(work.device_bytes), ", ", utility::format_size(budget),
         " available, ", work.chunk_rows, " rows per chunk"
     );
     return work;
@@ -217,6 +253,7 @@ struct EmeansGpu::Impl {
     size_t columns, stride, capacity, chunk_rows;
     uint32_t active = 0;
     EmeansDispatchSize dispatch_size;
+    storage::ScopedReservation host_reservation;
     gpu::Buffer centers, state, sums, closing, bins, members, pairs, upload, readback;
     gpu::ComputePipeline assignment, binning, offsets, reduce, update, splitting;
     gpu::DescriptorTable offset_table, update_table, split_table;
@@ -243,6 +280,14 @@ struct EmeansGpu::Impl {
         : order(permutation), columns(points.dimensions()), stride(work.stride), capacity(work.capacity),
           chunk_rows(work.chunk_rows) {
         const size_t row_bytes = (this->stride + 1) * sizeof(float);
+        const size_t min_readback = std::max(work.center_bytes, work.member_bytes);
+        const size_t preferred_readback =
+            std::max(min_readback, std::min(this->order.size_bytes(), size_t { 16 } * 1024 * 1024));
+        const bool uma = is_unified_memory_gpu(this->device.info());
+        auto cache = storage::TieredCache::current();
+        uint64_t persistent_bytes =
+            static_cast<uint64_t>(work.center_bytes) + preferred_readback + (uma ? work.device_bytes : 0);
+        this->host_reservation = cache->budget().reserve_compute(persistent_bytes);
         auto storage = [&](size_t bytes) { return this->device.create_buffer(bytes, Device, true); };
         this->centers = storage(work.center_bytes);
         this->state = storage(work.state_bytes);
@@ -252,9 +297,6 @@ struct EmeansGpu::Impl {
         this->members = storage(work.member_bytes);
         this->pairs = storage(work.pair_bytes);
         this->upload = this->device.create_buffer(work.center_bytes, Upload, true);
-        const size_t min_readback = std::max(work.center_bytes, work.member_bytes);
-        const size_t preferred_readback =
-            std::max(min_readback, std::min(this->order.size_bytes(), size_t { 16 } * 1024 * 1024));
         try {
             this->readback = this->device.create_buffer(preferred_readback, Readback, true);
         } catch (const gpu::AllocationFailure&) {
@@ -262,6 +304,8 @@ struct EmeansGpu::Impl {
                 throw;
             }
             this->readback = this->device.create_buffer(min_readback, Readback, true);
+            persistent_bytes = static_cast<uint64_t>(work.center_bytes) + min_readback + (uma ? work.device_bytes : 0);
+            this->host_reservation.shrink_to(persistent_bytes);
         }
         this->assignment = this->device.create_pipeline(
             { "emeans-assign", shaders::emeans_assign, { Read, Read, Read, ReadWrite }, 16,
@@ -293,12 +337,20 @@ struct EmeansGpu::Impl {
             chunk.binning = table(this->device, this->binning, chunk.labels, this->bins, this->members);
             chunk.reduce = table(this->device, this->reduce, chunk.points, this->bins, this->members, this->sums);
         }
-        auto staging = this->device.create_buffer(this->chunk_rows * row_bytes, Upload, true);
+        const size_t staging_bytes = this->chunk_rows * row_bytes;
+        auto staging_res = cache->budget().reserve_compute(staging_bytes);
+        auto staging = this->device.create_buffer(staging_bytes, Upload, true);
         gpu::Buffer staging_alt;
-        if (this->chunks.size() > 1) {
+        storage::ScopedReservation staging_alt_res;
+        const bool allow_staging_alt =
+            this->chunks.size() > 1 &&
+            (cache->budget().is_unlimited() || cache->budget().headroom_bytes() >= staging_bytes);
+        if (allow_staging_alt) {
             try {
-                staging_alt = this->device.create_buffer(this->chunk_rows * row_bytes, Upload, true);
+                staging_alt_res = cache->budget().reserve_compute(staging_bytes);
+                staging_alt = this->device.create_buffer(staging_bytes, Upload, true);
             } catch (const gpu::AllocationFailure&) {
+                staging_alt_res.release();
             }
         }
         this->commands.begin();
@@ -417,7 +469,7 @@ struct EmeansGpu::Impl {
         this->dispatch_size.reset(this->active, this->stride, this->chunk_rows);
         auto* packed = reinterpret_cast<float*>(this->upload.mapped_data());
         for (size_t entry = 0; entry < this->active; ++entry) {
-            std::copy_n(seeds.row(entry).data(), this->columns, packed);
+            std::copy_n(seeds.row(static_cast<Eigen::Index>(entry)).data(), this->columns, packed);
             std::fill(packed + this->columns, packed + this->stride, 0.0f);
             packed += this->stride;
         }
@@ -467,7 +519,7 @@ struct EmeansGpu::Impl {
             dispatch(
                 this->commands, this->reduce, chunk.reduce, reduce_groups,
                 std::array { this->active, static_cast<uint32_t>(this->stride), offset,
-                    static_cast<uint32_t>(chunk.rows * this->stride), groups_x }
+                    static_cast<uint32_t>(static_cast<size_t>(chunk.rows) * this->stride), groups_x }
             );
             if (this->charged_rows >= this->dispatch_size.rows()) {
                 this->submit(false);
@@ -504,7 +556,8 @@ struct EmeansGpu::Impl {
         this->update_centers(Finish, 0);
         std::vector<float> packed(this->active * this->stride);
         auto center_bytes = std::as_writable_bytes(std::span(packed));
-        Clustering result { Centers(this->active, this->columns), std::vector<uint32_t>(this->order.size()) };
+        Clustering result { Centers(static_cast<Eigen::Index>(this->active), static_cast<Eigen::Index>(this->columns)),
+            std::vector<uint32_t>(this->order.size()) };
         std::vector<uint32_t> window(this->readback.size() / sizeof(uint32_t));
         size_t chunk_index = 0, point_offset = 0, write_offset = center_bytes.size();
         this->commands.copy(this->centers, this->readback, center_bytes.size());
@@ -522,7 +575,10 @@ struct EmeansGpu::Impl {
             if (!center_bytes.empty()) {
                 this->readback.read_into(center_bytes);
                 for (size_t entry = 0; entry < this->active; ++entry) {
-                    std::copy_n(packed.data() + entry * this->stride, this->columns, result.centroids.row(entry).data());
+                    std::copy_n(
+                        packed.data() + entry * this->stride, this->columns,
+                        result.centroids.row(static_cast<Eigen::Index>(entry)).data()
+                    );
                 }
                 center_bytes = {};
             }

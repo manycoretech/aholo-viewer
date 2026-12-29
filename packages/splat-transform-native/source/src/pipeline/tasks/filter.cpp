@@ -1,11 +1,11 @@
 #include <pipeline/tasks/filter.h>
 #include "pipeline/data_support.h"
+#include <spatial/features.h>
 #include <utility/logger.h>
-#include <utility/parallel.h>
-#include <utility/string.h>
 #include <voxel/voxel.h>
 #include <algorithm>
 #include <array>
+#include <concepts>
 
 namespace splat_transform::pipeline {
 namespace {
@@ -37,12 +37,34 @@ voxel::GridSpec grid_spec(FilterMode p, const Json& obj) {
     const float opacity = obj.value("opacityCutoff", cluster ? 0.999f : 0.1f);
     return { resolution, opacity };
 }
+
+template<std::predicate<float, float, float> Predicate>
+std::vector<uint32_t> select_hot_pages(const splat::Splat& source, Predicate&& keep) {
+    const size_t pages = source.page_count();
+    if (!pages) {
+        return {};
+    }
+    std::vector<std::vector<uint32_t>> per_page(pages);
+    const uint64_t per_worker_bytes = static_cast<uint64_t>(splat::Splat::PAGE_ROWS) * 16;
+    splat_transform::detail::parallel_pages(pages, per_worker_bytes, [&](size_t page) {
+        auto hot = source.pin_read_chunk(page, splat::ColHot, storage::PinHint::Streaming);
+        const auto x = hot.x(), y = hot.y(), z = hot.z();
+        const size_t base = hot.start_row();
+        auto& out = per_page[page];
+        for (size_t i = 0; i < hot.count(); ++i) {
+            if (keep(x[i], y[i], z[i])) {
+                out.push_back(static_cast<uint32_t>(base + i));
+            }
+        }
+    });
+    return splat_transform::detail::merge_page_selections(per_page);
+}
 } // namespace
 
 void FilterTask::exec(const Json& config, TaskContext& context) const {
     const auto p = filter_mode(config);
     const auto& obj = options(config, p);
-    const auto& source = plain_splat(context.input(config));
+    const auto& source = *context.splat_ptr(config);
     const auto count = source.size();
     if ((p == FilterMode::Box && (!obj.contains("min") || !obj.contains("max"))) ||
         (p == FilterMode::Sphere && (!obj.contains("center") || !obj.contains("radius")))) {
@@ -55,13 +77,15 @@ void FilterTask::exec(const Json& config, TaskContext& context) const {
     std::vector<uint32_t> selected;
     if (p == FilterMode::Box) {
         const Eigen::AlignedBox3f box { read_vector3(obj.at("min")), read_vector3(obj.at("max")) };
-        selected = threading::select_indices(count, [&](size_t i) { return box.contains(source.gaussians[i].mean); });
+        selected = select_hot_pages(source, [&](float x, float y, float z) {
+            return box.contains(Eigen::Vector3f(x, y, z));
+        });
     } else if (p == FilterMode::Sphere) {
         const Eigen::Vector3f center = read_vector3(obj.at("center"));
         const float radius = obj.at("radius").get<float>();
         const float radius_squared = radius * radius;
-        selected = threading::select_indices(count, [&](size_t i) {
-            return (source.gaussians[i].mean - center).squaredNorm() < radius_squared;
+        selected = select_hot_pages(source, [&](float x, float y, float z) {
+            return (Eigen::Vector3f(x, y, z) - center).squaredNorm() < radius_squared;
         });
     } else {
         const bool cluster = p == FilterMode::Cluster;

@@ -5,12 +5,15 @@
 #include <io/file.h>
 #include <io/spz.h>
 #include <pipeline/runner.h>
+#include <pipeline/task.h>
 #include <pipeline/tasks/write.h>
+#include <storage/tiered_cache.h>
 #include <voxel/voxel.h>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <random>
 
@@ -161,18 +164,21 @@ void write_options(const std::filesystem::path& directory, const splat::Splat& s
                 config["compressLevel"] = level;
             }
             pipeline::WriteTask().exec(config, context);
-            const auto expected = io::SpzFile(version, level ? level : 6).write(source, indices);
-            require(io::read_bytes(path) == expected, "Pipeline lost SPZ version, compression level, or row order");
+            const auto expected_path = directory / "expected-options.spz";
+            io::SpzFile(version, level ? level : 6).write(expected_path, source, indices);
+            require(
+                io::read_bytes(path) == io::read_bytes(expected_path),
+                "Pipeline lost SPZ version, compression level, or row order"
+            );
         }
     }
 }
 void sh_quantization_options(const std::filesystem::path& directory) {
     auto source = std::make_shared<splat::Splat>(1, 4);
-    auto& point = source->gaussians.front();
-    point.scale.setOnes();
+    source->set_scale(0, Eigen::Vector3f::Ones());
     constexpr std::array<float, 3> rgb { 13.0f / 128, -13.0f / 128, 1.0f };
     for (size_t c = 0; c < source->sh_count(); ++c) {
-        point.attribute(splat::ShOffset + c) = rgb[c % 3];
+        source->set_attribute(0, splat::ShOffset + c, rgb[c % 3]);
     }
     pipeline::TaskContext context;
     context.set({ { "output", "source" } }, source);
@@ -192,7 +198,7 @@ void sh_quantization_options(const std::filesystem::path& directory) {
                                                       : 16;
             const std::array<int, 3> expected { magnitude, -magnitude, 127 };
             require(
-                decoded.gaussians.front().attribute(splat::ShOffset + c) == expected[c % 3] / 128.0f,
+                decoded.attribute(0, splat::ShOffset + c) == expected[c % 3] / 128.0f,
                 "Wrong quantization for SH band or channel"
             );
         }
@@ -200,7 +206,7 @@ void sh_quantization_options(const std::filesystem::path& directory) {
             config["shBits"] = { 9, 0, 6, 8 };
             task.exec(config, context);
             const auto explicit_fourth = io::read_splat(path);
-            require(explicit_fourth.gaussians[0].sh[48] == rgb[0], "SPZ v4 ignored the fourth SH bit count");
+            require(explicit_fourth.attribute(0, splat::ShOffset + 45) == rgb[0], "SPZ v4 ignored the fourth SH bit count");
         }
         config.erase("shBits");
         task.exec(config, context);
@@ -400,6 +406,614 @@ void filter_neighborhoods() {
         filtered.get(center) && filtered.voxel_count() == 1, "Cross-face hole filling must use the original neighbors"
     );
 }
+void equal_splat_chunks(const splat::Splat& left, const splat::Splat& right, const char* message) {
+    require(left.size() == right.size() && left.sh_degree == right.sh_degree, message);
+    for (size_t page = 0; page < left.page_count(); ++page) {
+        const auto a = left.pin_read_chunk(page);
+        const auto b = right.pin_read_chunk(page);
+        for (size_t row = 0; row < a.count(); ++row) {
+            for (size_t c = 0; c < left.attribute_count(); ++c) {
+                require(
+                    std::bit_cast<uint32_t>(a.attribute(row, c)) == std::bit_cast<uint32_t>(b.attribute(row, c)),
+                    message
+                );
+            }
+        }
+    }
+}
+void out_of_core_low_memory_pipeline(const std::filesystem::path& directory) {
+    constexpr size_t COUNT = 152000; // > 150,000 SH3 splats (~35.9 MB raw > 8 MB limit; 3 pages)
+    constexpr size_t INLIERS = 151000;
+    const auto ooc_dir = directory / "ooc";
+    std::filesystem::create_directories(ooc_dir);
+    const auto input_path = ooc_dir / "scene.ply";
+    const auto modify_path = ooc_dir / "modify.json";
+
+    {
+        splat::Splat cloud(COUNT, 3);
+        const Eigen::Quaternionf base_rot =
+            Eigen::Quaternionf(Eigen::AngleAxisf(0.35f, Eigen::Vector3f(1, 2, 3).normalized())).normalized();
+        for (size_t page = 0; page < cloud.page_count(); ++page) {
+            auto chunk = cloud.pin_write_chunk(page, splat::ColAll, true);
+            const auto x = chunk.x(), y = chunk.y(), z = chunk.z(), alpha = chunk.alpha();
+            const auto sx = chunk.scale_x(), sy = chunk.scale_y(), sz = chunk.scale_z();
+            const auto qx = chunk.quat_x(), qy = chunk.quat_y(), qz = chunk.quat_z(), qw = chunk.quat_w();
+            const auto r = chunk.red(), g = chunk.green(), b = chunk.blue();
+            for (size_t local = 0; local < chunk.count(); ++local) {
+                const size_t i = chunk.start_row() + local;
+                if (i < INLIERS) {
+                    x[local] = static_cast<float>(static_cast<int32_t>(i % 37) - 18) * 0.08f;
+                    y[local] = static_cast<float>(static_cast<int32_t>((i / 37) % 37) - 18) * 0.08f;
+                    z[local] = static_cast<float>(static_cast<int32_t>((i / 1369) % 37) - 18) * 0.08f;
+                } else {
+                    x[local] = 25.0f + static_cast<float>(i - INLIERS) * 0.01f;
+                    y[local] = 0.0f;
+                    z[local] = 0.0f;
+                }
+                sx[local] = 0.04f;
+                sy[local] = 0.03f;
+                sz[local] = 0.05f;
+                qx[local] = base_rot.x();
+                qy[local] = base_rot.y();
+                qz[local] = base_rot.z();
+                qw[local] = base_rot.w();
+                alpha[local] = 0.6f + 0.075f * static_cast<float>(i % 5);
+                r[local] = 0.25f + static_cast<float>(i % 7) * 0.0625f;
+                g[local] = 0.25f + static_cast<float>((i + 2) % 7) * 0.0625f;
+                b[local] = 0.25f + static_cast<float>((i + 4) % 7) * 0.0625f;
+                const auto sh = chunk.sh_row(local);
+                for (size_t c = 0; c < sh.size(); ++c) {
+                    sh[c] = static_cast<float>(static_cast<int32_t>((i * 5 + c * 3) % 31) - 15) * 0.005f;
+                }
+            }
+        }
+        io::write_splat(input_path, cloud, { .enable_morton_sort = false });
+    }
+
+    save_json(
+        modify_path,
+        { { "transform", { 1, 0, 0, 0.25, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 } },
+            { "deletedIndices", { 1 } } } // Bit 0 deletes row 0, leaving INLIERS - 1 = 150,999 inliers.
+    );
+
+    const auto run_budgeted = [&](const std::filesystem::path& out_dir, const std::filesystem::path& cache_dir,
+                                  const char* memory_limit) {
+        std::filesystem::create_directories(out_dir);
+        std::filesystem::create_directories(cache_dir);
+        const auto out = [&](const char* name) { return (out_dir / name).generic_string(); };
+        const io::Json levels = io::Json::array(
+            { { { "precision", 1.0 }, { "scaleBoost", 1.0 } }, { { "precision", 0.25 }, { "scaleBoost", 1.01 } } }
+        );
+        pipeline::run(
+            { { "version", 1 },
+                { "memoryLimit", memory_limit },
+                { "cacheDir", cache_dir.generic_string() },
+                { "tasks",
+                    io::Json::array(
+                        { { { "id", "read" }, { "type", "Read" },
+                              { "config",
+                                  { { "inputs", io::Json::array({ input_path.generic_string() }) },
+                                      { "output", "source" } } } },
+                            { { "id", "modify" }, { "type", "Modify" },
+                                { "config",
+                                    { { "input", "source" }, { "output", "source" },
+                                        { "modifyPaths", io::Json::array({ modify_path.generic_string() }) } } } },
+                            { { "id", "filter" }, { "type", "Filter" },
+                                { "config",
+                                    { { "input", "source" }, { "output", "filtered" }, { "mode", "box" },
+                                        { "box",
+                                            { { "min", { -5, -5, -5 } }, { "max", { 5, 5, 5 } } } } } },
+                                { "release", io::Json::array({ "source" }) } },
+                            { { "id", "write-ply" }, { "type", "Write" },
+                                { "config",
+                                    { { "input", "filtered" }, { "output", out("filtered.ply") },
+                                        { "enableMortonSort", false } } } },
+                            { { "id", "write-spz" }, { "type", "Write" },
+                                { "config",
+                                    { { "input", "filtered" }, { "output", out("filtered.spz") }, { "version", 3 },
+                                        { "compressLevel", 1 }, { "enableMortonSort", false } } } },
+                            { { "id", "write-esz" }, { "type", "Write" },
+                                { "config",
+                                    { { "input", "filtered" }, { "output", out("filtered.esz") },
+                                        { "highPrecision", true }, { "enableMortonSort", false } } } },
+                            { { "id", "auto-lod" }, { "type", "AutoLod" },
+                                { "config",
+                                    { { "input", "filtered" }, { "output", "auto_lod" }, { "ratio", 0.5 } } } },
+                            { { "id", "write-auto-lod" }, { "type", "Write" },
+                                { "config",
+                                    { { "input", "auto_lod" }, { "output", out("auto_lod.ply") },
+                                        { "enableMortonSort", false } } },
+                                { "release", io::Json::array({ "auto_lod" }) } },
+                            { { "id", "chunk-lod" }, { "type", "AutoChunkLod" },
+                                { "config",
+                                    { { "input", "filtered" }, { "output", "chunk_lod" }, { "type", "esz" },
+                                        { "maxChunkCounts", 50000 }, { "levels", levels } } },
+                                { "release", io::Json::array({ "filtered" }) } },
+                            { { "id", "write-chunk-lod" }, { "type", "Write" },
+                                { "config",
+                                    { { "input", "chunk_lod" }, { "output", out("chunk_lod") },
+                                        { "highPrecision", true }, { "enableMortonSort", false } } } },
+                            { { "id", "extract-l1" }, { "type", "ExtractLodLevel" },
+                                { "config",
+                                    { { "input", "chunk_lod" }, { "output", "level1" }, { "level", 1 } } },
+                                { "release", io::Json::array({ "chunk_lod" }) } },
+                            { { "id", "voxel" }, { "type", "Voxel" },
+                                { "config",
+                                    { { "input", "level1" }, { "output", out("voxel") }, { "backend", "cpu" },
+                                        { "voxelResolution", 0.25 }, { "opacityCutoff", 0.1 },
+                                        { "filterCluster", false }, { "autoDenseBox", false } } } },
+                            { { "id", "drop-sh" }, { "type", "Modify" },
+                                { "config",
+                                    { { "input", "level1" }, { "output", "level1_sh0" }, { "maxShDegree", 0 } } },
+                                { "release", io::Json::array({ "level1" }) } },
+                            { { "id", "write-sog" }, { "type", "Write" },
+                                { "config",
+                                    { { "input", "level1_sh0" }, { "output", out("level1.sog") },
+                                        { "enableMortonSort", false } } },
+                                { "release", io::Json::array({ "level1_sh0" }) } } }
+                    ) } }
+        );
+        require(
+            std::filesystem::exists(cache_dir) && std::filesystem::is_empty(cache_dir),
+            "Out-of-core pipeline left temporary files in cacheDir after pipeline::run returned"
+        );
+    };
+
+    const auto out_low = ooc_dir / "out-8mb";
+    const auto out_high = ooc_dir / "out-1gb";
+    const auto cache_low = ooc_dir / "cache-8mb";
+    const auto cache_high = ooc_dir / "cache-1gb";
+    run_budgeted(out_low, cache_low, "8MB");
+    run_budgeted(out_high, cache_high, "1GB");
+
+    for (const char* file : { "filtered.ply", "filtered.spz", "filtered.esz", "auto_lod.ply", "level1.sog" }) {
+        equal_splat_chunks(
+            io::read_splat(out_low / file), io::read_splat(out_high / file),
+            "8MB out-of-core pipeline output differed from 1GB budget run"
+        );
+    }
+    const auto filtered_check = io::read_splat(out_low / "filtered.ply");
+    require(
+        filtered_check.size() == INLIERS - 1 && filtered_check.sh_degree == 3,
+        "Out-of-core Filter/Modify changed inlier count or SH degree"
+    );
+    const auto meta_low = io::read_json(out_low / "chunk_lod/lod-meta.json");
+    const auto meta_high = io::read_json(out_high / "chunk_lod/lod-meta.json");
+    require(meta_low == meta_high, "8MB out-of-core AutoChunkLod metadata differed from 1GB budget run");
+    for (const auto& name : meta_low.at("files")) {
+        const auto rel = name.get<std::filesystem::path>();
+        equal_splat_chunks(
+            io::read_splat(out_low / "chunk_lod" / rel), io::read_splat(out_high / "chunk_lod" / rel),
+            "8MB out-of-core AutoChunkLod chunk differed from 1GB budget run"
+        );
+    }
+    const auto voxel_meta_low = io::read_json(out_low / "voxel/voxel-meta.json");
+    const auto voxel_meta_high = io::read_json(out_high / "voxel/voxel-meta.json");
+    require(voxel_meta_low == voxel_meta_high, "8MB out-of-core Voxel metadata differed from 1GB budget run");
+    for (const auto& name : voxel_meta_low.at("files")) {
+        const auto rel = name.get<std::filesystem::path>();
+        require(
+            io::read_bytes(out_low / "voxel" / rel) == io::read_bytes(out_high / "voxel" / rel),
+            "8MB out-of-core Voxel binary differed from 1GB budget run"
+        );
+    }
+
+    // Directly observe TieredCacheStats and session_dir lifecycle under an 8 MiB budget.
+    const auto cache_obs = ooc_dir / "cache-observed";
+    const auto out_obs = ooc_dir / "out-observed";
+    std::filesystem::create_directories(cache_obs);
+    std::filesystem::create_directories(out_obs);
+    constexpr uint64_t BUDGET_8MIB = 8ull * 1024ull * 1024ull;
+    storage::TieredCacheStats final_stats {};
+    std::filesystem::path observed_session_dir;
+    {
+        auto low_cache = std::make_shared<storage::TieredCache>(
+            storage::TieredCacheConfig { BUDGET_8MIB, cache_obs }
+        );
+        storage::ScopedCacheScope scope(low_cache);
+        pipeline::TaskContext context;
+        const auto run_step = [&](std::string_view type, const io::Json& config,
+                                  const io::Json& release = io::Json::array()) {
+            context.begin_task(release);
+            pipeline::create_task(type)->exec(config, context);
+            context.finish_task();
+        };
+        run_step(
+            "Read",
+            { { "inputs", io::Json::array({ input_path.generic_string() }) }, { "output", "source" } }
+        );
+        run_step(
+            "Filter",
+            { { "input", "source" }, { "output", "filtered" }, { "mode", "box" },
+                { "box", { { "min", { -5, -5, -5 } }, { "max", { 5, 5, 5 } } } } },
+            io::Json::array({ "source" })
+        );
+        observed_session_dir = low_cache->scratch().directory();
+        require(
+            !observed_session_dir.empty() && std::filesystem::exists(observed_session_dir) &&
+                std::filesystem::equivalent(observed_session_dir.parent_path(), cache_obs),
+            "ScratchStore did not create an isolated session subdirectory inside custom cacheDir"
+        );
+        run_step(
+            "Write",
+            { { "input", "filtered" }, { "output", (out_obs / "filtered.ply").generic_string() },
+                { "enableMortonSort", false } }
+        );
+        run_step(
+            "Write",
+            { { "input", "filtered" }, { "output", (out_obs / "filtered.spz").generic_string() }, { "version", 3 },
+                { "compressLevel", 1 }, { "enableMortonSort", false } }
+        );
+        run_step(
+            "Modify",
+            { { "input", "filtered" }, { "output", "filtered_sh0" }, { "maxShDegree", 0 } },
+            io::Json::array({ "filtered" })
+        );
+        run_step(
+            "Write",
+            { { "input", "filtered_sh0" }, { "output", (out_obs / "filtered.sog").generic_string() },
+                { "enableMortonSort", false } }
+        );
+        const auto live_stats = low_cache->stats();
+        require(
+            live_stats.l1_resident_bytes <= BUDGET_8MIB,
+            "Live L1 resident bytes exceeded the 8 MiB memory budget"
+        );
+        run_step(
+            "Voxel",
+            { { "input", "filtered_sh0" }, { "output", (out_obs / "voxel").generic_string() }, { "backend", "cpu" },
+                { "voxelResolution", 0.25 }, { "opacityCutoff", 0.1 }, { "filterCluster", false },
+                { "autoDenseBox", false } },
+            io::Json::array({ "filtered_sh0" })
+        );
+        final_stats = low_cache->stats();
+        require(
+            final_stats.page_evictions > 0 && final_stats.l2_bytes_written > 0,
+            "8 MiB budget workload did not spill pages to L2 disk cache"
+        );
+        require(
+            final_stats.page_fault_reads > 0 && final_stats.l2_bytes_read > 0,
+            "8 MiB budget workload did not read spilled pages back from L2 disk cache"
+        );
+        require(
+            final_stats.l1_resident_bytes <= BUDGET_8MIB,
+            "L1 resident bytes exceeded the 8 MiB memory budget"
+        );
+        std::cout << "Out-of-core 8MiB live stats: limit=" << live_stats.memory_limit_bytes
+                  << " l1_live=" << live_stats.l1_resident_bytes << " l1_after_release=" << final_stats.l1_resident_bytes
+                  << " evictions=" << final_stats.page_evictions << " l2_written=" << final_stats.l2_bytes_written
+                  << " faults=" << final_stats.page_fault_reads << " l2_read=" << final_stats.l2_bytes_read << '\n';
+    }
+    require(
+        !std::filesystem::exists(observed_session_dir) && std::filesystem::exists(cache_obs) &&
+            std::filesystem::is_empty(cache_obs),
+        "ScopedCacheScope teardown left session subfolder or temp files in cacheDir"
+    );
+
+    // Also verify default (omitted) cacheDir creates a self-created subfolder under OS temp dir and cleans it up.
+    std::filesystem::path default_session_dir;
+    {
+        auto default_cache = std::make_shared<storage::TieredCache>(
+            storage::TieredCacheConfig { BUDGET_8MIB, {} }
+        );
+        storage::ScopedCacheScope scope(default_cache);
+        auto loaded = io::read_splat(input_path);
+        require(loaded.size() == COUNT, "Default cacheDir spill read changed splat count");
+        default_session_dir = default_cache->scratch().directory();
+        require(
+            !default_session_dir.empty() && std::filesystem::exists(default_session_dir) &&
+                std::filesystem::equivalent(default_session_dir.parent_path(), std::filesystem::temp_directory_path()),
+            "Default cacheDir did not create a session subfolder under OS temp directory"
+        );
+    }
+    require(
+        !std::filesystem::exists(default_session_dir),
+        "Default OS temp session cache subfolder was not cleaned up on teardown"
+    );
+
+    // Verify "memoryLimit": 0 runs pure in-memory with zero evictions and zero temp cache files.
+    const auto cache_unlimited = ooc_dir / "cache-unlimited";
+    const auto out_unlimited = ooc_dir / "out-unlimited";
+    std::filesystem::create_directories(cache_unlimited);
+    std::filesystem::create_directories(out_unlimited);
+    pipeline::run(
+        { { "version", 1 },
+            { "memoryLimit", 0 },
+            { "cacheDir", cache_unlimited.generic_string() },
+            { "tasks",
+                io::Json::array(
+                    { { { "id", "read" }, { "type", "Read" },
+                          { "config",
+                              { { "inputs", io::Json::array({ input_path.generic_string() }) },
+                                  { "output", "source" } } } },
+                        { { "id", "modify" }, { "type", "Modify" },
+                            { "config",
+                                { { "input", "source" }, { "output", "source" },
+                                    { "modifyPaths", io::Json::array({ modify_path.generic_string() }) } } } },
+                        { { "id", "filter" }, { "type", "Filter" },
+                            { "config",
+                                { { "input", "source" }, { "output", "filtered" }, { "mode", "box" },
+                                    { "box", { { "min", { -5, -5, -5 } }, { "max", { 5, 5, 5 } } } } } },
+                            { "release", io::Json::array({ "source" }) } },
+                        { { "id", "write" }, { "type", "Write" },
+                            { "config",
+                                { { "input", "filtered" }, { "output", (out_unlimited / "filtered.ply").generic_string() },
+                                    { "enableMortonSort", false } } },
+                            { "release", io::Json::array({ "filtered" }) } } }
+                ) } }
+    );
+    equal_splat_chunks(
+        io::read_splat(out_unlimited / "filtered.ply"), io::read_splat(out_low / "filtered.ply"),
+        "memoryLimit=0 pure in-memory pipeline differed from 8MB out-of-core run"
+    );
+    require(
+        std::filesystem::is_empty(cache_unlimited),
+        "memoryLimit=0 pipeline unexpectedly created files inside cacheDir"
+    );
+    {
+        auto unlimited_cache = std::make_shared<storage::TieredCache>(
+            storage::TieredCacheConfig { 0, cache_unlimited }
+        );
+        require(unlimited_cache->budget().is_unlimited(), "memoryLimit=0 cache did not report is_unlimited()");
+        storage::ScopedCacheScope scope(unlimited_cache);
+        auto loaded = io::read_splat(input_path);
+        unlimited_cache->evict_bytes(1024ULL * 1024 * 1024);
+        const auto ustats = unlimited_cache->stats();
+        require(
+            ustats.memory_limit_bytes == 0 && ustats.page_evictions == 0 && ustats.l2_bytes_written == 0 &&
+                !unlimited_cache->scratch().has_backing_file(),
+            "memoryLimit=0 pure in-memory cache unexpectedly spilled to disk"
+        );
+    }
+
+    std::cout << "Out-of-core 8MiB pipeline passed: limit=" << final_stats.memory_limit_bytes
+              << " l1_resident=" << final_stats.l1_resident_bytes << " evictions=" << final_stats.page_evictions
+              << " l2_written=" << final_stats.l2_bytes_written << " faults=" << final_stats.page_fault_reads
+              << " l2_read=" << final_stats.l2_bytes_read << '\n';
+}
+
+void auto_lod_adaptive_paths(const std::filesystem::path& directory) {
+    const auto validate_reduced_splat = [](const splat::Splat& cloud, float min_alpha, const char* context_msg) {
+        for (size_t page = 0; page < cloud.page_count(); ++page) {
+            const auto chunk = cloud.pin_read_chunk(page, splat::ColAll, storage::PinHint::Streaming);
+            const auto x = chunk.x(), y = chunk.y(), z = chunk.z(), alpha = chunk.alpha();
+            const auto sx = chunk.scale_x(), sy = chunk.scale_y(), sz = chunk.scale_z();
+            const auto r = chunk.red(), g = chunk.green(), b = chunk.blue();
+            for (size_t i = 0; i < chunk.count(); ++i) {
+                require(
+                    std::isfinite(x[i]) && std::isfinite(y[i]) && std::isfinite(z[i]) &&
+                        std::isfinite(sx[i]) && std::isfinite(sy[i]) && std::isfinite(sz[i]) &&
+                        sx[i] > 0.0f && sy[i] > 0.0f && sz[i] > 0.0f &&
+                        std::isfinite(alpha[i]) && alpha[i] >= min_alpha &&
+                        std::isfinite(r[i]) && std::isfinite(g[i]) && std::isfinite(b[i]),
+                    context_msg
+                );
+                for (float coeff : chunk.sh_row(i)) {
+                    require(std::isfinite(coeff), context_msg);
+                }
+            }
+        }
+    };
+
+    const auto lod_dir = directory / "auto-lod-adaptive";
+    std::filesystem::create_directories(lod_dir);
+
+    // 1. Direct Unsplit Fast Path (5,000 SH1 points -> reduced cleanly without block splitting),
+    // including scale sanitization and opacity pruning parity with Splat::prepare_lod().
+    {
+        constexpr size_t SMALL_COUNT = 5000;
+        auto cloud = std::make_shared<splat::Splat>(SMALL_COUNT, 1);
+        for (size_t page = 0; page < cloud->page_count(); ++page) {
+            auto chunk = cloud->pin_write_chunk(page, splat::ColAll, true);
+            const auto x = chunk.x(), y = chunk.y(), z = chunk.z(), alpha = chunk.alpha();
+            const auto sx = chunk.scale_x(), sy = chunk.scale_y(), sz = chunk.scale_z();
+            const auto qx = chunk.quat_x(), qy = chunk.quat_y(), qz = chunk.quat_z(), qw = chunk.quat_w();
+            const auto r = chunk.red(), g = chunk.green(), b = chunk.blue();
+            for (size_t local = 0; local < chunk.count(); ++local) {
+                const size_t i = chunk.start_row() + local;
+                x[local] = static_cast<float>(i % 20) * 0.1f;
+                y[local] = static_cast<float>((i / 20) % 25) * 0.1f;
+                z[local] = static_cast<float>(i / 500) * 0.1f;
+                sx[local] = 0.04f;
+                sy[local] = 0.03f;
+                sz[local] = 0.05f;
+                qx[local] = 0.0f;
+                qy[local] = 0.0f;
+                qz[local] = 0.0f;
+                qw[local] = 1.0f;
+                alpha[local] = 0.75f;
+                r[local] = 0.2f + static_cast<float>(i % 5) * 0.1f;
+                g[local] = 0.3f + static_cast<float>((i + 1) % 5) * 0.1f;
+                b[local] = 0.4f + static_cast<float>((i + 2) % 5) * 0.1f;
+                const auto sh = chunk.sh_row(local);
+                for (size_t c = 0; c < sh.size(); ++c) {
+                    sh[c] = static_cast<float>(static_cast<int32_t>((i + c) % 9) - 4) * 0.01f;
+                }
+            }
+        }
+        // Inject invalid scales (must sanitize to 1e-6f) and invalid/low opacities (must prune).
+        cloud->set_scale(0, { -1.0f, 0.0f, 0.05f });
+        cloud->set_scale(1, { std::numeric_limits<float>::quiet_NaN(), 0.03f, 0.05f });
+        cloud->set_opacity(2, std::numeric_limits<float>::quiet_NaN());
+        cloud->set_opacity(3, 0.001f);
+
+        pipeline::TaskContext context;
+        context.set({ { "output", "src" } }, std::move(cloud));
+        auto task = pipeline::create_task("AutoLod");
+
+        // Invalid splitNormal must still be validated and rejected on the unsplit fast path.
+        bool rejected_bad_normal = false;
+        try {
+            task->exec(
+                { { "input", "src" }, { "output", "src" }, { "ratio", 0.4 }, { "splitNormal", "invalid" } }, context
+            );
+        } catch (const std::exception&) {
+            rejected_bad_normal = true;
+        }
+        require(rejected_bad_normal, "AutoLod failed to validate splitNormal on the unsplit fast path");
+        require(
+            context.splat_ptr({ { "input", "src" } })->size() == SMALL_COUNT,
+            "Invalid splitNormal consumed input resource"
+        );
+
+        context.begin_task(io::Json::array({ "src" }));
+        task->exec({ { "input", "src" }, { "output", "out" }, { "ratio", 0.4 } }, context);
+        context.finish_task();
+
+        const auto& out = *context.splat_ptr({ { "input", "out" } });
+        require(out.sh_degree == 1, "AutoLod unsplit fast path changed SH degree");
+        require(out.block_counts.empty(), "AutoLod unexpectedly split a 5,000-point cloud");
+        require(
+            out.size() >= 1500 && out.size() <= 2000,
+            "AutoLod unsplit fast path did not reduce 5,000 points to target"
+        );
+        validate_reduced_splat(out, 0.005f, "AutoLod unsplit fast path emitted invalid scale, opacity, or attributes");
+    }
+
+    // 2. Tiny cloud (<= 2,000 points) preserves count while sanitizing scales/opacities and bounding box.
+    {
+        auto tiny = std::make_shared<splat::Splat>(128, 0);
+        for (size_t i = 0; i < tiny->size(); ++i) {
+            tiny->set_mean(i, { static_cast<float>(i) * 0.1f, 0.0f, 0.0f });
+            tiny->set_scale(i, { 0.05f, 0.05f, 0.05f });
+            tiny->set_opacity(i, 0.8f);
+        }
+        tiny->set_scale(0, { std::numeric_limits<float>::quiet_NaN(), -1.0f, 0.0f });
+        tiny->set_opacity(1, std::numeric_limits<float>::quiet_NaN());
+
+        pipeline::TaskContext context;
+        context.set({ { "output", "tiny" } }, tiny);
+        context.begin_task(io::Json::array({ "tiny" }));
+        pipeline::create_task("AutoLod")->exec(
+            { { "input", "tiny" }, { "output", "tiny_out" }, { "ratio", 0.5 } }, context
+        );
+        context.finish_task();
+
+        const auto& tiny_out = *context.splat_ptr({ { "input", "tiny_out" } });
+        require(tiny_out.size() == 128, "AutoLod modified row count for a cloud <= 2,000 points");
+        require(!tiny_out.bounding_box.isEmpty(), "AutoLod omitted bounding box on tiny cloud");
+        const auto s0 = tiny_out.scale(0);
+        require(
+            std::isfinite(s0.x()) && std::isfinite(s0.y()) && std::isfinite(s0.z()) &&
+                s0.x() > 0.0f && s0.y() > 0.0f && s0.z() > 0.0f,
+            "AutoLod did not sanitize invalid scale on tiny cloud"
+        );
+        require(std::isfinite(tiny_out.opacity(1)), "AutoLod did not sanitize NaN opacity on tiny cloud");
+    }
+
+    // 3. Memory/Locality-Bounded Split Fallback Path (> 250,000 points under "64MB" budget with splitNormal="y").
+    {
+        constexpr size_t LARGE_COUNT = 260000; // > AUTO_LOD_MIN_BLOCK_ROWS (250,000)
+        const auto large_path = lod_dir / "large.ply";
+        const auto cache_task = lod_dir / "cache-64mb-task";
+        const auto cache_pipe = lod_dir / "cache-64mb-pipe";
+        const auto out_pipe = lod_dir / "large_reduced.ply";
+        std::filesystem::create_directories(cache_task);
+        std::filesystem::create_directories(cache_pipe);
+
+        auto build_large_cloud = [&]() {
+            auto cloud = std::make_shared<splat::Splat>(LARGE_COUNT, 0);
+            for (size_t page = 0; page < cloud->page_count(); ++page) {
+                auto chunk = cloud->pin_write_chunk(page, splat::ColAll, true);
+                const auto x = chunk.x(), y = chunk.y(), z = chunk.z(), alpha = chunk.alpha();
+                const auto sx = chunk.scale_x(), sy = chunk.scale_y(), sz = chunk.scale_z();
+                const auto qx = chunk.quat_x(), qy = chunk.quat_y(), qz = chunk.quat_z(), qw = chunk.quat_w();
+                const auto r = chunk.red(), g = chunk.green(), b = chunk.blue();
+                for (size_t local = 0; local < chunk.count(); ++local) {
+                    const size_t i = chunk.start_row() + local;
+                    // 100 x 26 x 100 grid spans all 4 XZ quadrants for SplitNormal::Y.
+                    x[local] = (static_cast<float>(i % 100) - 49.5f) * 0.1f;
+                    z[local] = (static_cast<float>((i / 100) % 100) - 49.5f) * 0.1f;
+                    y[local] = (static_cast<float>(i / 10000) - 12.5f) * 0.1f;
+                    sx[local] = 0.03f;
+                    sy[local] = 0.03f;
+                    sz[local] = 0.03f;
+                    qx[local] = 0.0f;
+                    qy[local] = 0.0f;
+                    qz[local] = 0.0f;
+                    qw[local] = 1.0f;
+                    alpha[local] = 0.75f;
+                    r[local] = 0.25f + static_cast<float>(i % 5) * 0.1f;
+                    g[local] = 0.30f + static_cast<float>((i + 2) % 5) * 0.1f;
+                    b[local] = 0.35f + static_cast<float>((i + 4) % 5) * 0.1f;
+                }
+            }
+            return cloud;
+        };
+
+        {
+            auto source = build_large_cloud();
+            io::write_splat(large_path, *source, { .enable_morton_sort = false });
+        }
+
+        // Direct AutoLodTask execution under a 64MB ScopedCacheScope verifies block splitting explicitly.
+        {
+            const uint64_t limit_64mb = storage::parse_memory_limit_spec("64MB");
+            storage::ScopedCacheScope scope(storage::TieredCacheConfig { limit_64mb, cache_task });
+            pipeline::TaskContext context;
+            context.set({ { "output", "large" } }, build_large_cloud());
+            context.begin_task(io::Json::array({ "large" }));
+            pipeline::create_task("AutoLod")->exec(
+                { { "input", "large" }, { "output", "reduced" }, { "ratio", 0.5 }, { "splitNormal", "y" } }, context
+            );
+            context.finish_task();
+
+            const auto& reduced = *context.splat_ptr({ { "input", "reduced" } });
+            require(
+                reduced.block_counts.size() > 1,
+                "AutoLod did not enter the split fallback path for > 250,000 points under 64MB budget"
+            );
+            const size_t block_sum =
+                std::accumulate(reduced.block_counts.begin(), reduced.block_counts.end(), size_t { 0 });
+            require(block_sum == reduced.size(), "AutoLod split fallback block_counts did not sum to result size");
+            require(
+                reduced.size() >= 120000 && reduced.size() <= 130000,
+                "AutoLod split fallback did not reduce > 250,000 points to 50% target"
+            );
+            validate_reduced_splat(
+                reduced, 0.005f, "AutoLod split fallback emitted invalid scale, opacity, or attributes"
+            );
+        }
+        require(
+            std::filesystem::exists(cache_task) && std::filesystem::is_empty(cache_task),
+            "64MB AutoLod task run left temporary files in cacheDir"
+        );
+
+        // End-to-end pipeline::run with "memoryLimit": "64MB" and "splitNormal": "y".
+        pipeline::run(
+            { { "version", 1 },
+                { "memoryLimit", "64MB" },
+                { "cacheDir", cache_pipe.generic_string() },
+                { "tasks",
+                    io::Json::array(
+                        { { { "id", "read" }, { "type", "Read" },
+                              { "config",
+                                  { { "inputs", io::Json::array({ large_path.generic_string() }) },
+                                      { "output", "large" } } } },
+                            { { "id", "auto-lod" }, { "type", "AutoLod" },
+                                { "config",
+                                    { { "input", "large" }, { "output", "reduced" }, { "ratio", 0.5 },
+                                        { "splitNormal", "y" } } },
+                                { "release", io::Json::array({ "large" }) } },
+                            { { "id", "write" }, { "type", "Write" },
+                                { "config",
+                                    { { "input", "reduced" }, { "output", out_pipe.generic_string() },
+                                        { "enableMortonSort", false } } },
+                                { "release", io::Json::array({ "reduced" }) } } }
+                    ) } }
+        );
+        require(
+            std::filesystem::exists(cache_pipe) && std::filesystem::is_empty(cache_pipe),
+            "64MB AutoLod pipeline::run left temporary files in cacheDir"
+        );
+        const auto decoded = io::read_splat(out_pipe);
+        require(
+            decoded.size() >= 120000 && decoded.size() <= 130000 && decoded.sh_degree == 0,
+            "64MB AutoLod pipeline::run produced unexpected count or SH degree"
+        );
+        validate_reduced_splat(decoded, 0.0049f, "64MB AutoLod pipeline::run wrote invalid Gaussian attributes");
+    }
+}
 } // namespace
 int main() {
     const auto directory =
@@ -426,14 +1040,14 @@ int main() {
         splat::Splat points(16, 3);
         for (size_t i = 0; i < points.size(); ++i) {
             for (size_t a = 0; a < 3; ++a) {
-                points.gaussians[i].attribute(a) = static_cast<float>(std::sin((i + 1) * (a + 1)));
-                points.gaussians[i].attribute(splat::ScaleX + a) = 0.125f;
-                points.gaussians[i].attribute(splat::Red + a) = static_cast<float>((i + a) % 8) / 8;
+                points.set_attribute(i, a, static_cast<float>(std::sin((i + 1) * (a + 1))));
+                points.set_attribute(i, splat::ScaleX + a, 0.125f);
+                points.set_attribute(i, splat::Red + a, static_cast<float>((i + a) % 8) / 8);
             }
-            points.gaussians[i].attribute(splat::Alpha) = 0.75f;
-            points.gaussians[i].attribute(splat::QuatW) = 1;
+            points.set_attribute(i, splat::Alpha, 0.75f);
+            points.set_attribute(i, splat::QuatW, 1);
             for (size_t c = 0; c < points.sh_count(); ++c) {
-                points.gaussians[i].attribute(splat::ShOffset + c) = static_cast<float>(std::sin(i + c) * 0.1);
+                points.set_attribute(i, splat::ShOffset + c, static_cast<float>(std::sin(i + c) * 0.1));
             }
         }
         write_gpu_requirements();
@@ -449,7 +1063,7 @@ int main() {
             for (size_t i = 0; i < points.size(); ++i) {
                 for (size_t a = 0; a < 3; ++a) {
                     require(
-                        std::abs(decoded.gaussians[i].attribute(a) - points.gaussians[i].attribute(a)) < 0.001,
+                        std::abs(decoded.attribute(i, a) - points.attribute(i, a)) < 0.001,
                         "Position quantization exceeded format tolerance"
                     );
                 }
@@ -460,7 +1074,7 @@ int main() {
         io::write_splat(directory / "high.esz", points, { .high_precision = true, .enable_morton_sort = false });
         const auto high = io::read_splat(directory / "high.esz");
         for (size_t i = 0; i < points.size(); ++i) {
-            require(high.gaussians[i].mean.x() == points.gaussians[i].mean.x(), "High precision ESZ positions changed");
+            require(high.mean(i).x() == points.mean(i).x(), "High precision ESZ positions changed");
         }
         auto without_sh = points;
         without_sh.limit_sh_degree(0);
@@ -471,34 +1085,34 @@ int main() {
             const std::array<float, 4> quaternion { 0.25f, -0.5f, 0.5f, -0.25f };
             for (size_t i = 0; i < rotations.size(); ++i) {
                 for (size_t a = 0; a < 3; ++a) {
-                    rotations.gaussians[i].attribute(splat::ScaleX + a) = 1;
+                    rotations.set_attribute(i, splat::ScaleX + a, 1);
                 }
-                rotations.gaussians[i].attribute(splat::Alpha) = 0.5f;
+                rotations.set_attribute(i, splat::Alpha, 0.5f);
                 for (size_t c = 0; c < 4; ++c) {
-                    rotations.gaussians[i].attribute(splat::QuatX + c) = i == 2 ? 0 : quaternion[c] * (i == 0 ? 1 : -1);
+                    rotations.set_attribute(i, splat::QuatX + c, i == 2 ? 0 : quaternion[c] * (i == 0 ? 1 : -1));
                 }
             }
             io::write_splat(directory / "rotations.ply", rotations, { .enable_morton_sort = false });
             const auto normalized = io::read_splat(directory / "rotations.ply");
             require(
-                normalized.gaussians[0].rotation.w() < 0 && normalized.gaussians[1].rotation.w() > 0,
+                normalized.rotation(0).w() < 0 && normalized.rotation(1).w() > 0,
                 "Input normalization changed quaternion signs"
             );
             require(
-                std::abs(normalized.gaussians[0].rotation.norm() - 1) < 1e-6f,
+                std::abs(normalized.rotation(0).norm() - 1) < 1e-6f,
                 "Input normalization did not produce a unit quaternion"
             );
             require(
-                normalized.gaussians[0].rotation.angularDistance(normalized.gaussians[1].rotation) < 1e-6f,
+                normalized.rotation(0).angularDistance(normalized.rotation(1)) < 1e-6f,
                 "Equivalent quaternion signs changed rotation"
             );
             for (size_t c = splat::QuatX; c <= splat::QuatW; ++c) {
                 require(
-                    normalized.gaussians[0].attribute(c) == -normalized.gaussians[1].attribute(c),
+                    normalized.attribute(0, c) == -normalized.attribute(1, c),
                     "Input normalization changed quaternion component signs"
                 );
                 require(
-                    normalized.gaussians[2].attribute(c) == 0, "Zero quaternion changed during input normalization"
+                    normalized.attribute(2, c) == 0, "Zero quaternion changed during input normalization"
                 );
             }
             io::write_splat(directory / "rotations.splat", normalized, { .enable_morton_sort = false });
@@ -562,6 +1176,48 @@ int main() {
         emeans_workspace_budget();
         emeans_dispatch_size();
         lloyd_submission_size();
+        const auto empty_schedule =
+            spatial::cluster_schedule(0, 129, 48, { 128 * 1024 * 1024, 65535, 32 * 1024 * 1024 });
+        require(
+            empty_schedule.batch_rows == 0 && empty_schedule.cached_batches == 0 && empty_schedule.streaming_slots == 0,
+            "Empty cluster schedule must return zeros"
+        );
+        // Explicit release of the output key on an in-place (input == output) task must not destroy the output.
+        {
+            pipeline::TaskContext inplace_ctx;
+            inplace_ctx.set({ { "output", "a" } }, std::make_shared<splat::Splat>(points));
+            inplace_ctx.begin_task(io::Json::array({ "a" }));
+            pipeline::create_task("Select")->exec(
+                { { "input", "a" }, { "output", "a" }, { "indices", io::Json::array({ 0, 1, 2, 3 }) } }, inplace_ctx
+            );
+            inplace_ctx.finish_task();
+            require(
+                inplace_ctx.splat_ptr({ { "input", "a" } })->size() == 4,
+                "In-place release erased the newly written output slot"
+            );
+            pipeline::run(
+                { { "version", 1 },
+                    { "tasks",
+                        io::Json::array(
+                            { { { "id", "read" }, { "type", "Read" },
+                                  { "config",
+                                      { { "inputs", io::Json::array({ path("input.ply") }) }, { "output", "a" } } } },
+                                { { "id", "select" }, { "type", "Select" },
+                                    { "config",
+                                        { { "input", "a" }, { "output", "a" },
+                                            { "indices", io::Json::array({ 0, 1, 2 }) } } },
+                                    { "release", io::Json::array({ "a" }) } },
+                                { { "id", "write" }, { "type", "Write" },
+                                    { "config",
+                                        { { "input", "a" }, { "output", path("inplace.ply") },
+                                            { "enableMortonSort", false } } } } }
+                        ) } }
+            );
+            require(
+                io::read_splat(directory / "inplace.ply").size() == 3,
+                "Pipeline in-place release erased output before downstream Write"
+            );
+        }
         for (const size_t budget : { 32 * 1024 * 1024, 48 * 1024 * 1024 }) {
             const auto schedule = spatial::cluster_schedule(200003, 129, 48, { 128 * 1024 * 1024, 65535, budget });
             const auto bytes =
@@ -590,6 +1246,8 @@ int main() {
                 "Callback batching changed cached/streaming budget selection"
             );
         }
+        out_of_core_low_memory_pipeline(directory);
+        auto_lod_adaptive_paths(directory);
         std::cout << "Pipeline, formats, short scores, and voxel topology contracts passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

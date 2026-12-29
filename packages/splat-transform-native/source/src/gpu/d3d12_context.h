@@ -17,7 +17,6 @@ public:
     ~Buffer() override;
     ID3D12Resource* handle() const { return this->resource_.get(); }
     D3D12_GPU_VIRTUAL_ADDRESS gpu_address() const { return this->resource_->GetGPUVirtualAddress(); }
-    BufferMemory memory() const { return this->memory_; }
     std::byte* mapped_data() override;
     void flush() override;
     void invalidate() override;
@@ -32,7 +31,6 @@ struct Pipeline final : detail::BackendPipeline {
     wil::com_ptr<ID3D12RootSignature> root_signature;
     wil::com_ptr<ID3D12PipelineState> pso;
     std::vector<BufferAccess> bindings;
-    uint32_t push_constant_bytes = 0;
 };
 class Commands;
 class Queue;
@@ -61,6 +59,6 @@ private:
     wil::com_ptr<D3D12MA::Allocator> allocator_;
     wil::com_ptr<ID3D12RootSignature> fill_root_signature_;
     wil::com_ptr<ID3D12PipelineState> fill_pso_;
-    size_t storage_limit_ = 0;
+    DWORD callback_cookie_ = 0;
 };
 } // namespace splat_transform::gpu::d3d12

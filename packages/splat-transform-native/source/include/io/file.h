@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -19,6 +20,7 @@ using Bytes = std::vector<std::byte>;
 using Archive = std::unordered_map<std::string, Bytes>;
 
 template<typename T>
+    requires std::is_trivially_copyable_v<T>
 T decode_scalar(const std::byte* source, bool little_endian = true) noexcept {
     std::array<std::byte, sizeof(T)> bytes;
     std::copy_n(source, sizeof(T), bytes.begin());
@@ -32,7 +34,6 @@ class ByteReader {
 public:
     explicit ByteReader(std::span<const std::byte> bytes) : bytes_(bytes) {}
     size_t remaining() const noexcept { return this->bytes_.size() - this->offset_; }
-    std::span<const std::byte> remaining_bytes() const noexcept { return this->bytes_.subspan(this->offset_); }
     std::span<const std::byte> take(size_t count) {
         if (count > this->remaining()) {
             throw std::runtime_error("Truncated input at byte " + std::to_string(this->offset_));
@@ -42,10 +43,12 @@ public:
         return result;
     }
     template<typename T>
+        requires std::is_trivially_copyable_v<T>
     T read(bool little_endian = true) {
         return decode_scalar<T>(this->take(sizeof(T)).data(), little_endian);
     }
     template<typename T>
+        requires std::is_trivially_copyable_v<T>
     T read_at(size_t offset, bool little_endian = true) const {
         if (offset > this->bytes_.size() || sizeof(T) > this->bytes_.size() - offset) {
             throw std::runtime_error("Invalid binary offset");
@@ -59,6 +62,7 @@ private:
 };
 
 template<typename T>
+    requires std::is_trivially_copyable_v<T>
 void append(Bytes& output, T value) {
     auto bytes = std::bit_cast<std::array<std::byte, sizeof(T)>>(value);
     if constexpr (std::endian::native != std::endian::little) {
@@ -98,17 +102,14 @@ struct FileOptions {
 };
 void write_splat(const std::filesystem::path& path, const splat::Splat& data, const FileOptions& options = {});
 
-struct FileInput {
-    std::filesystem::path path;
-    std::span<const std::byte> bytes;
-    uint32_t max_sh_degree = splat::MAX_SH_DEGREE;
-    uint32_t retained_degree(uint32_t degree, uint32_t format_maximum = splat::MAX_SH_DEGREE) const {
-        if (degree > format_maximum) {
-            throw std::runtime_error("Unsupported SH degree");
-        }
-        return std::min(degree, this->max_sh_degree);
+inline uint32_t retained_sh_degree(
+    uint32_t degree, uint32_t max_sh_degree, uint32_t format_maximum = splat::MAX_SH_DEGREE
+) {
+    if (degree > format_maximum) {
+        throw std::runtime_error("Unsupported SH degree");
     }
-};
+    return std::min(degree, max_sh_degree);
+}
 
 class IFile {
 public:
@@ -116,9 +117,10 @@ public:
     virtual std::string_view name() const noexcept = 0;
     // Highest SH degree representable by the configured format and version.
     virtual uint32_t max_sh_degree() const noexcept = 0;
-    virtual splat::Splat read(const FileInput& input) const = 0;
-    virtual splat::Splat read(const std::filesystem::path& path, uint32_t max_sh_degree) const;
-    virtual Bytes write(const splat::Splat& splat, std::span<const uint32_t> indices) const;
+    virtual splat::Splat read(
+        const std::filesystem::path& path, uint32_t max_sh_degree = splat::MAX_SH_DEGREE
+    ) const = 0;
+    // Empty indices on a non-empty splat denote identity order [0, splat.size()).
     virtual void write(
         const std::filesystem::path& path, const splat::Splat& splat, std::span<const uint32_t> indices
     ) const;
@@ -132,5 +134,4 @@ enum class FileOperation {
 std::unique_ptr<IFile> create_file(
     std::string_view extension, const FileOptions& options = {}, FileOperation operation = FileOperation::Read
 );
-splat::Splat read_splat(const FileInput& input);
 } // namespace splat_transform::io

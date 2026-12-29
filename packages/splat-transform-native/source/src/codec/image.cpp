@@ -8,7 +8,9 @@
 
 namespace splat_transform::codec {
 Bytes encode_webp(std::span<const std::byte> rgba, uint32_t width, uint32_t height, bool lossless, float quality) {
-    if (rgba.size() != static_cast<size_t>(width) * height * 4 || !width || !height) {
+    constexpr uint32_t MAX_WEBP_DIMENSION = 16383u;
+    if (rgba.size() != static_cast<size_t>(width) * height * 4 || !width || !height ||
+        width > MAX_WEBP_DIMENSION || height > MAX_WEBP_DIMENSION) {
         throw std::runtime_error("Invalid WebP image dimensions");
     }
     WebPConfig config;
@@ -38,18 +40,25 @@ Bytes encode_webp(std::span<const std::byte> rgba, uint32_t width, uint32_t heig
     return Bytes(bytes.begin(), bytes.end());
 }
 Image decode_webp(std::span<const std::byte> bytes) {
+    constexpr uint32_t MAX_WEBP_DIMENSION = 16383u;
     int32_t width = 0, height = 0;
-    auto pixels = std::unique_ptr<uint8_t, decltype(&WebPFree)>(
-        WebPDecodeRGBA(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), &width, &height), WebPFree
-    );
-    if (!pixels) {
+    const auto* src = reinterpret_cast<const uint8_t*>(bytes.data());
+    if (!WebPGetInfo(src, bytes.size(), &width, &height) || width <= 0 || height <= 0 ||
+        static_cast<uint32_t>(width) > MAX_WEBP_DIMENSION || static_cast<uint32_t>(height) > MAX_WEBP_DIMENSION) {
         throw std::runtime_error("WebP decode failed");
     }
-    const auto rgba = std::as_bytes(std::span(pixels.get(), static_cast<size_t>(width) * height * 4));
-    return { Bytes(rgba.begin(), rgba.end()), static_cast<uint32_t>(width), static_cast<uint32_t>(height) };
+    const size_t stride = static_cast<size_t>(width) * 4;
+    const size_t total_bytes = stride * static_cast<size_t>(height);
+    Image output { Bytes(total_bytes), static_cast<uint32_t>(width), static_cast<uint32_t>(height) };
+    if (!WebPDecodeRGBAInto(
+            src, bytes.size(), reinterpret_cast<uint8_t*>(output.rgba.data()), total_bytes, static_cast<int32_t>(stride)
+        )) {
+        throw std::runtime_error("WebP decode failed");
+    }
+    return output;
 }
 Bytes encode_avif(std::span<const std::byte> rgba, uint32_t width, uint32_t height, int32_t quality) {
-    if (rgba.size() != static_cast<size_t>(width) * height * 4) {
+    if (rgba.size() != static_cast<size_t>(width) * height * 4 || !width || !height) {
         throw std::runtime_error("Invalid AVIF image dimensions");
     }
     avif::ImagePtr image(avifImageCreate(width, height, 8, AVIF_PIXEL_FORMAT_YUV444));

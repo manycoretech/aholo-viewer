@@ -1,7 +1,16 @@
 #include <pipeline/tasks/write.h>
+#include <storage/tiered_cache.h>
 #include <utility/logger.h>
 #include <utility/thread_pool.h>
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <exception>
+#include <limits>
+#include <mutex>
 #include <utility>
+#include <vector>
 
 namespace splat_transform::pipeline {
 using io::Json;
@@ -21,15 +30,49 @@ io::FileOptions file_options(const Json& config) {
     }
     return options;
 }
+
+uint64_t estimate_write_working_bytes(const SplatPtr& data) noexcept {
+    return std::max<uint64_t>(48ULL << 20, static_cast<uint64_t>(data->size()) * 260ULL);
+}
+
+uint64_t compute_usable_write_limit(
+    const std::shared_ptr<storage::TieredCache>& cache,
+    uint64_t active_write_bytes
+) noexcept {
+    if (!cache || cache->budget().is_unlimited()) {
+        return std::numeric_limits<uint64_t>::max();
+    }
+    const uint64_t limit = cache->budget().limit_bytes();
+    // Reserve 20% headroom for C++ allocator, OS overhead, and active L1 cache pages.
+    const uint64_t usable = (limit / 5) * 4 + ((limit % 5) * 4) / 5;
+    const uint64_t total_reserved = cache->budget().reserved_bytes();
+    const uint64_t other_reserved =
+        total_reserved > active_write_bytes ? (total_reserved - active_write_bytes) : 0;
+    return usable > other_reserved ? (usable - other_reserved) : 0;
+}
+
+struct WriteAdmissionGate {
+    std::mutex mutex;
+    std::condition_variable cv;
+    size_t active = 0;
+    uint64_t active_bytes = 0;
+    std::atomic<bool> failed { false };
+    std::exception_ptr first_error;
+};
+
 struct SplatWrite {
     std::filesystem::path path;
     SplatPtr data;
     io::FileOptions options;
-    void operator()() const { io::write_splat(this->path, *this->data, this->options); }
+    void operator()() const {
+        io::write_splat(this->path, *this->data, this->options);
+        this->data->demote_to_archive();
+        storage::TieredCache::evict_current_if_over_budget();
+    }
 };
 void write_resource(
     const Resource& resource, const std::filesystem::path& path, const io::FileOptions& options,
-    const PathResolver& paths
+    const PathResolver& paths, size_t parallel_limit
 ) {
     const auto output = path.string();
     auto& logger = utility::logger();
@@ -50,16 +93,21 @@ void write_resource(
     }
     std::filesystem::create_directories(path);
     const auto& files = std::get<std::vector<SingleFile>>(resource);
-    auto& pool = threading::default_pool();
-    const auto concurrency = pool.thread_count();
+    auto& pool = utility::threading::default_pool();
+    const size_t max_workers = std::max<size_t>(1, std::min(pool.thread_count(), parallel_limit));
+    auto cache = storage::TieredCache::current();
+    const bool unlimited = !cache || cache->budget().is_unlimited();
     logger.info("writing bundle -> dir=\"", output, "\" files=", files.size());
     bool sh_truncated = false;
     {
         auto quiet = logger.silence();
-        threading::TaskGroup<void> pending(pool, files.size());
+        std::vector<SplatWrite> cpu_files;
         std::vector<SplatWrite> gpu_files;
+        cpu_files.reserve(files.size());
+        std::mutex progress_mutex;
         size_t index = 0;
         auto progress = [&](const std::filesystem::path& file) {
+            std::lock_guard lock(progress_mutex);
             logger.progress("- ", file.lexically_normal().string(), " (", ++index, '/', files.size(), ')');
         };
         for (const auto& file : files) {
@@ -77,17 +125,106 @@ void write_resource(
             }
             if (format->requires_gpu()) {
                 gpu_files.push_back(std::move(write));
-                continue;
+            } else {
+                cpu_files.push_back(std::move(write));
             }
-            progress(destination);
-            if (pending.size() >= concurrency) {
-                pending.get(pending.size() - concurrency);
+        }
+
+        // Largest-Processing-Time-First order so giant merged chunks start at t = 0
+        // instead of blocking behind smaller files or serializing the tail.
+        std::stable_sort(cpu_files.begin(), cpu_files.end(), [](const SplatWrite& lhs, const SplatWrite& rhs) {
+            return lhs.data->size() > rhs.data->size();
+        });
+
+        if (!cpu_files.empty()) {
+            const size_t worker_count = std::min(max_workers, cpu_files.size());
+            std::atomic<size_t> next_idx { 0 };
+            WriteAdmissionGate gate;
+            utility::threading::TaskGroup<void> workers(pool, worker_count);
+            for (size_t w = 0; w < worker_count; ++w) {
+                workers.submit([&] {
+                    while (!gate.failed.load(std::memory_order_acquire)) {
+                        const size_t file_idx = next_idx.fetch_add(1, std::memory_order_relaxed);
+                        if (file_idx >= cpu_files.size()) {
+                            return;
+                        }
+                        const auto& write = cpu_files[file_idx];
+                        const uint64_t working_bytes = estimate_write_working_bytes(write.data);
+                        uint64_t reserve_bytes = 0;
+
+                        if (!unlimited) {
+                            const uint64_t limit = cache->budget().limit_bytes();
+                            const uint64_t usable_cap = (limit / 5) * 4 + ((limit % 5) * 4) / 5;
+                            std::unique_lock lock(gate.mutex);
+                            gate.cv.wait(lock, [&] {
+                                if (gate.failed.load(std::memory_order_acquire)) {
+                                    return true;
+                                }
+                                // 1-solo-worker progress guarantee so a single huge chunk always proceeds.
+                                if (gate.active == 0) {
+                                    return true;
+                                }
+                                const uint64_t usable = compute_usable_write_limit(cache, gate.active_bytes);
+                                return gate.active_bytes + working_bytes <= usable;
+                            });
+                            if (gate.failed.load(std::memory_order_acquire)) {
+                                return;
+                            }
+                            reserve_bytes = gate.active == 0 ? std::min(working_bytes, usable_cap) : working_bytes;
+                            ++gate.active;
+                            gate.active_bytes += reserve_bytes;
+                        }
+
+                        struct ReleaseGuard {
+                            WriteAdmissionGate& gate;
+                            uint64_t bytes;
+                            bool tracked;
+                            ~ReleaseGuard() noexcept {
+                                if (!this->tracked) {
+                                    return;
+                                }
+                                {
+                                    std::lock_guard lock(this->gate.mutex);
+                                    if (this->gate.active > 0) {
+                                        --this->gate.active;
+                                    }
+                                    this->gate.active_bytes = this->gate.active_bytes > this->bytes
+                                                                  ? (this->gate.active_bytes - this->bytes)
+                                                                  : 0;
+                                }
+                                this->gate.cv.notify_all();
+                            }
+                        } release_guard { gate, reserve_bytes, !unlimited };
+
+                        try {
+                            storage::ScopedReservation write_reservation;
+                            if (!unlimited) {
+                                write_reservation = cache->budget().reserve_compute(reserve_bytes);
+                            }
+                            progress(write.path);
+                            write();
+                        } catch (...) {
+                            {
+                                std::lock_guard lock(gate.mutex);
+                                if (!gate.first_error) {
+                                    gate.first_error = std::current_exception();
+                                }
+                                gate.failed.store(true, std::memory_order_release);
+                            }
+                            gate.cv.notify_all();
+                            return;
+                        }
+                    }
+                });
             }
-            pending.submit(std::move(write));
+            for (size_t w = 0; w < workers.size(); ++w) {
+                workers.get(w);
+            }
+            if (gate.first_error) {
+                std::rethrow_exception(gate.first_error);
+            }
         }
-        for (size_t i = pending.size() > concurrency ? pending.size() - concurrency : 0; i < pending.size(); ++i) {
-            pending.get(i);
-        }
+
         for (const auto& write : gpu_files) {
             progress(write.path);
             write();
@@ -102,7 +239,14 @@ void write_resource(
 void WriteTask::exec(const Json& config, TaskContext& context) const {
     const auto& resource = context.input(config);
     const auto output = context.paths.resolve(config.at("output").get<std::string>());
-    write_resource(resource, output, file_options(config), context.paths);
+    size_t parallel_limit = utility::threading::default_pool().thread_count();
+    if (config.contains("parallelCounts") && config.at("parallelCounts").is_number_integer()) {
+        const auto requested = config.at("parallelCounts").get<int64_t>();
+        if (requested > 0) {
+            parallel_limit = static_cast<size_t>(requested);
+        }
+    }
+    write_resource(resource, output, file_options(config), context.paths, parallel_limit);
     if (const auto* files = std::get_if<std::vector<SingleFile>>(&resource)) {
         for (const auto& file : *files) {
             if (file.name == "lod-meta.json" && std::holds_alternative<std::string>(file.content)) {

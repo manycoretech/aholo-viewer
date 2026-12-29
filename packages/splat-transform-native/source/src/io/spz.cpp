@@ -5,8 +5,12 @@
 #include <codec/compression_stream.h>
 #include <codec/quantization.h>
 #include <io/file.h>
+#include <storage/tiered_cache.h>
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <optional>
 
 namespace splat_transform::io {
@@ -14,8 +18,18 @@ namespace {
 constexpr uint32_t SPZ_MAGIC = 0x5053474e;
 constexpr uint32_t spz_max_sh_degree(uint32_t version) { return version == 4 ? 4 : 3; }
 constexpr float COLOR_SCALE = splat::SH_C0 / 0.15f;
-} // namespace
-namespace {
+
+constexpr uint32_t spz_field_column_mask(size_t field) noexcept {
+    switch (field) {
+    case 0:
+    case 1: return splat::ColHot;
+    case 2: return splat::ColColor;
+    case 3:
+    case 4: return splat::ColShape;
+    default: return splat::ColSH;
+    }
+}
+
 void read_attribute(
     StreamReader& input, splat::Splat& result, uint32_t degree, uint32_t version, uint32_t fractional_bits, size_t field
 ) {
@@ -29,70 +43,116 @@ void read_attribute(
         return;
     }
     const float fraction = std::ldexp(1.0f, -static_cast<int32_t>(fractional_bits));
+    const uint32_t mask = spz_field_column_mask(field);
+    const size_t page_bytes = splat_chunk_bytes(mask, result.sh_count());
+    const size_t retained_sh = result.sh_count();
+
     decode_records(
-        input, result.size(), strides[field], [&](std::span<const std::byte> bytes, size_t first, size_t count) {
+        input, result.size(), strides[field],
+        [&](std::span<const std::byte> bytes, size_t first, size_t count) {
             ByteReader reader(bytes);
-            for (size_t i = first; i < first + count; ++i) {
-                auto& point = result.gaussians[i];
+            const size_t end = first + count;
+            for (size_t row = first; row < end;) {
+                const size_t page = row >> splat::Splat::PAGE_SHIFT;
+                const size_t local_begin = row & splat::Splat::PAGE_MASK;
+                const size_t rows_in_page = std::min(splat::Splat::PAGE_ROWS - local_begin, end - row);
+                const bool full_page =
+                    (field == 2 || field == 5) && local_begin == 0 && rows_in_page == result.page_row_count(page);
+                auto chunk = result.pin_write_chunk(page, mask, full_page, storage::PinHint::Streaming);
                 if (field == 0) {
-                    for (size_t axis = 0; axis < 3; ++axis) {
-                        if (version == 1) {
-                            point.attribute(axis) = from_half(reader.read<uint16_t>());
-                        } else {
-                            const auto value = reader.take(3);
-                            const uint32_t bits = std::to_integer<uint32_t>(value[0]) |
-                                                  (std::to_integer<uint32_t>(value[1]) << 8) |
-                                                  (std::to_integer<uint32_t>(value[2]) << 16);
-                            const int32_t scalar = static_cast<int32_t>(bits) - ((bits & 0x800000) ? 0x1000000 : 0);
-                            point.attribute(axis) = static_cast<float>(scalar * fraction);
+                    auto xs = chunk.x(), ys = chunk.y(), zs = chunk.z();
+                    for (size_t k = 0; k < rows_in_page; ++k) {
+                        const size_t l = local_begin + k;
+                        std::array<float, 3> xyz {};
+                        for (size_t axis = 0; axis < 3; ++axis) {
+                            if (version == 1) {
+                                xyz[axis] = from_half(reader.read<uint16_t>());
+                            } else {
+                                const auto value = reader.take(3);
+                                const uint32_t bits = std::to_integer<uint32_t>(value[0]) |
+                                                      (std::to_integer<uint32_t>(value[1]) << 8) |
+                                                      (std::to_integer<uint32_t>(value[2]) << 16);
+                                const int32_t scalar =
+                                    static_cast<int32_t>(bits) - ((bits & 0x800000) ? 0x1000000 : 0);
+                                xyz[axis] = static_cast<float>(scalar * fraction);
+                            }
                         }
+                        xs[l] = xyz[0];
+                        ys[l] = xyz[1];
+                        zs[l] = xyz[2];
                     }
                 } else if (field == 1) {
-                    point.opacity = static_cast<float>(reader.read<uint8_t>() / 255.0f);
+                    auto alphas = chunk.alpha();
+                    for (size_t k = 0; k < rows_in_page; ++k) {
+                        alphas[local_begin + k] = static_cast<float>(reader.read<uint8_t>() / 255.0f);
+                    }
                 } else if (field == 2) {
-                    for (size_t c = 0; c < 3; ++c) {
-                        point.attribute(splat::Red + c) =
-                            ((reader.read<uint8_t>() / 255.0f - 0.5f) * COLOR_SCALE + 0.5f);
+                    auto rs = chunk.red(), gs = chunk.green(), bs = chunk.blue();
+                    for (size_t k = 0; k < rows_in_page; ++k) {
+                        const size_t l = local_begin + k;
+                        rs[l] = ((reader.read<uint8_t>() / 255.0f - 0.5f) * COLOR_SCALE + 0.5f);
+                        gs[l] = ((reader.read<uint8_t>() / 255.0f - 0.5f) * COLOR_SCALE + 0.5f);
+                        bs[l] = ((reader.read<uint8_t>() / 255.0f - 0.5f) * COLOR_SCALE + 0.5f);
                     }
                 } else if (field == 3) {
-                    for (size_t c = 0; c < 3; ++c) {
-                        point.scale[c] = std::exp(reader.read<uint8_t>() / 16.0f - 10);
+                    auto sxs = chunk.scale_x(), sys = chunk.scale_y(), szs = chunk.scale_z();
+                    for (size_t k = 0; k < rows_in_page; ++k) {
+                        const size_t l = local_begin + k;
+                        sxs[l] = std::exp(reader.read<uint8_t>() / 16.0f - 10);
+                        sys[l] = std::exp(reader.read<uint8_t>() / 16.0f - 10);
+                        szs[l] = std::exp(reader.read<uint8_t>() / 16.0f - 10);
                     }
                 } else if (field == 4) {
-                    auto& rotation = point.rotation.coeffs();
-                    float sum = 0;
-                    if (version < 3) {
-                        for (size_t c = 0; c < 3; ++c) {
-                            rotation[c] = reader.read<uint8_t>() / 127.5f - 1;
-                            sum += rotation[c] * rotation[c];
-                        }
-                        rotation[3] = std::sqrt(std::max(0.0f, 1 - sum));
-                    } else {
-                        auto packed = reader.read<uint32_t>();
-                        const auto largest = packed >> 30;
-                        for (int32_t c = 3; c >= 0; --c) {
-                            if (static_cast<uint32_t>(c) == largest) {
-                                continue;
+                    auto qxs = chunk.quat_x(), qys = chunk.quat_y(), qzs = chunk.quat_z(), qws = chunk.quat_w();
+                    for (size_t k = 0; k < rows_in_page; ++k) {
+                        Eigen::Quaternionf q;
+                        auto& rotation = q.coeffs();
+                        float sum = 0;
+                        if (version < 3) {
+                            for (size_t c = 0; c < 3; ++c) {
+                                rotation[c] = reader.read<uint8_t>() / 127.5f - 1;
+                                sum += rotation[c] * rotation[c];
                             }
-                            const auto magnitude = packed & 0x1ff;
-                            const auto sign = (packed >> 9) & 1;
-                            packed >>= 10;
-                            rotation[c] = std::sqrt(0.5f) * (static_cast<float>(magnitude) / 511) * (sign ? -1 : 1);
-                            sum += rotation[c] * rotation[c];
+                            rotation[3] = std::sqrt(std::max(0.0f, 1 - sum));
+                        } else {
+                            auto packed = reader.read<uint32_t>();
+                            const auto largest = packed >> 30;
+                            for (int32_t c = 3; c >= 0; --c) {
+                                if (static_cast<uint32_t>(c) == largest) {
+                                    continue;
+                                }
+                                const auto magnitude = packed & 0x1ff;
+                                const auto sign = (packed >> 9) & 1;
+                                packed >>= 10;
+                                rotation[c] =
+                                    std::sqrt(0.5f) * (static_cast<float>(magnitude) / 511) * (sign ? -1 : 1);
+                                sum += rotation[c] * rotation[c];
+                            }
+                            rotation[largest] = std::sqrt(std::max(0.0f, 1 - sum));
                         }
-                        rotation[largest] = std::sqrt(std::max(0.0f, 1 - sum));
+                        q.normalize();
+                        const size_t l = local_begin + k;
+                        qxs[l] = rotation[0];
+                        qys[l] = rotation[1];
+                        qzs[l] = rotation[2];
+                        qws[l] = rotation[3];
                     }
-                    point.rotation.normalize();
                 } else {
-                    for (size_t c = 0; c < sh_count; ++c) {
-                        const auto value = (static_cast<int32_t>(reader.read<uint8_t>()) - 128) / 128.0f;
-                        if (c < result.sh_count()) {
-                            point.sh[c + 3] = value;
+                    float* sh_rest = chunk.sh_rest().data();
+                    for (size_t k = 0; k < rows_in_page; ++k) {
+                        float* sh_out = sh_rest + (local_begin + k) * retained_sh;
+                        for (size_t c = 0; c < sh_count; ++c) {
+                            const auto value = (static_cast<int32_t>(reader.read<uint8_t>()) - 128) / 128.0f;
+                            if (c < retained_sh) {
+                                sh_out[c] = value;
+                            }
                         }
                     }
                 }
+                row += rows_in_page;
             }
-        }
+        },
+        page_bytes
     );
 }
 splat::Splat read_spz_stream(StreamReader& source, uint32_t max_sh_degree) {
@@ -114,18 +174,18 @@ splat::Splat read_spz_stream(StreamReader& source, uint32_t max_sh_degree) {
     const auto fractional_bits = input.read<uint8_t>();
     input.read<uint8_t>();
     const auto streams = input.read<uint8_t>();
-    if (degree > spz_max_sh_degree(version) || fractional_bits > 30) {
-        throw std::runtime_error("Invalid SPZ SH degree or fractional bits");
+    if (fractional_bits > 30) {
+        throw std::runtime_error("Invalid SPZ fractional bits");
     }
-    splat::Splat result(count, std::min(static_cast<uint32_t>(degree), max_sh_degree));
+    splat::Splat result(count, retained_sh_degree(degree, max_sh_degree, spz_max_sh_degree(version)));
     if (version == 4) {
         const auto toc_offset = input.read<uint32_t>();
         if (toc_offset < 32 || streams != (degree ? 6 : 5)) {
             throw std::runtime_error("Invalid SPZ TOC");
         }
         input.skip(toc_offset - 20);
-        const std::array<size_t, 6> expected { static_cast<size_t>(count) * 9, count, static_cast<size_t>(count) * 3,
-            static_cast<size_t>(count) * 3, static_cast<size_t>(count) * 4,
+        const std::array<size_t, 6> expected { static_cast<size_t>(count) * 9, static_cast<size_t>(count),
+            static_cast<size_t>(count) * 3, static_cast<size_t>(count) * 3, static_cast<size_t>(count) * 4,
             static_cast<size_t>(count) * splat::SH_COUNTS[degree] };
         std::array<size_t, 6> compressed_sizes {};
         for (size_t field = 0; field < streams; ++field) {
@@ -150,10 +210,6 @@ splat::Splat read_spz_stream(StreamReader& source, uint32_t max_sh_degree) {
 }
 } // namespace
 uint32_t SpzFile::max_sh_degree() const noexcept { return spz_max_sh_degree(this->version_); }
-splat::Splat SpzFile::read(const FileInput& source) const {
-    StreamReader reader(source.bytes);
-    return read_spz_stream(reader, source.max_sh_degree);
-}
 splat::Splat SpzFile::read(const std::filesystem::path& path, uint32_t max_sh_degree) const {
     StreamReader reader(path);
     return read_spz_stream(reader, max_sh_degree);
@@ -164,23 +220,80 @@ class SpzWriter {
 public:
     SpzWriter(
         const splat::Splat& data, std::span<const uint32_t> indices, int32_t version, int32_t level,
-        const ShBits& sh_bits
+        const ShBits& sh_bits, bool compressed
     )
-        : data_(data), indices_(indices), version_(version), level_(level),
+        : data_(data), order_(data, indices), version_(version), level_(level), compressed_(compressed),
           sh_steps_(codec::sh_quantization_steps(sh_bits)) {
-        if (indices.size() > std::numeric_limits<uint32_t>::max()) {
+        if (this->order_.size() > std::numeric_limits<uint32_t>::max()) {
             throw std::runtime_error("Too many SPZ points");
         }
         const auto degree = std::min(data.sh_degree, spz_max_sh_degree(version));
         this->strides_.back() = splat::SH_COUNTS[degree];
         for (size_t field = 0; field < this->strides_.size(); ++field) {
-            this->offsets_[field + 1] = this->offsets_[field] + indices.size() * this->strides_[field];
+            this->offsets_[field + 1] = this->offsets_[field] + this->order_.size() * this->strides_[field];
         }
+
+        if (!this->order_.empty()) {
+            const uint32_t pin_mask = splat::ColBase | (degree > 0 ? splat::ColSH : 0);
+            this->pinned_chunks_ = prepin_if_l1(data, pin_mask);
+        }
+
+        float max_abs = 0.0f;
+        if (!this->order_.empty()) {
+            const auto scan_range = [&](size_t begin, size_t end) -> float {
+                float local_max = 0.0f;
+                for_each_indexed_range(
+                    data, this->pinned_chunks_, this->order_, begin, end - begin, splat::ColHot, false,
+                    [&](size_t, const splat::SplatChunkReadView& chunk, size_t local) {
+                        const float ax = std::abs(chunk.x()[local]);
+                        const float ay = std::abs(chunk.y()[local]);
+                        const float az = std::abs(chunk.z()[local]);
+                        if (std::isfinite(ax) && ax > local_max) {
+                            local_max = ax;
+                        }
+                        if (std::isfinite(ay) && ay > local_max) {
+                            local_max = ay;
+                        }
+                        if (std::isfinite(az) && az > local_max) {
+                            local_max = az;
+                        }
+                    }
+                );
+                return local_max;
+            };
+            if (this->order_.size() > splat::Splat::PAGE_ROWS &&
+                (!this->pinned_chunks_.empty() || this->order_.identity())) {
+                const size_t pages = (this->order_.size() + splat::Splat::PAGE_ROWS - 1) / splat::Splat::PAGE_ROWS;
+                std::vector<float> partial_max(pages, 0.0f);
+                const size_t page_bytes =
+                    this->pinned_chunks_.empty() ? splat_chunk_bytes(splat::ColHot, 0) : size_t { 0 };
+                parallel_rows(
+                    this->order_.size(),
+                    [&](size_t begin, size_t end) {
+                        partial_max[begin >> splat::Splat::PAGE_SHIFT] = scan_range(begin, end);
+                    },
+                    page_bytes
+                );
+                for (float v : partial_max) {
+                    max_abs = std::max(max_abs, v);
+                }
+            } else {
+                max_abs = scan_range(0, this->order_.size());
+            }
+        }
+        uint8_t fractional_bits = 12;
+        while (fractional_bits > 0 &&
+               static_cast<double>(max_abs) * static_cast<double>(std::ldexp(1.0f, fractional_bits)) > 8388600.0) {
+            --fractional_bits;
+        }
+        this->fractional_bits_ = fractional_bits;
+        this->position_scale_ = std::ldexp(1.0f, static_cast<int32_t>(fractional_bits));
+
         append(this->header_, SPZ_MAGIC);
         append(this->header_, static_cast<uint32_t>(version));
-        append(this->header_, static_cast<uint32_t>(indices.size()));
+        append(this->header_, static_cast<uint32_t>(this->order_.size()));
         this->header_.push_back(static_cast<std::byte>(degree));
-        this->header_.push_back(std::byte { 12 });
+        this->header_.push_back(static_cast<std::byte>(fractional_bits));
         this->header_.push_back(std::byte { 1 });
         this->header_.push_back(static_cast<std::byte>(version == 4 ? (degree ? 6 : 5) : 0));
     }
@@ -198,7 +311,7 @@ public:
                     this->encode(offset - this->header_.size(), bytes, false);
                 }
             };
-            if (this->level_ != -1) {
+            if (this->compressed_) {
                 codec::gzip_stream(size, read, output, this->level_);
             } else {
                 Bytes bytes(std::min(size, static_cast<size_t>(8 * 1024 * 1024)));
@@ -239,56 +352,69 @@ public:
     }
 
 private:
-    void encode_rows(size_t field, size_t first, size_t count, std::byte* output) const {
-        for (size_t row = 0; row < count; ++row, output += this->strides_[field]) {
-            const auto& point = this->data_.gaussians[this->indices_[first + row]];
-            if (field == 0) {
-                for (size_t c = 0; c < 3; ++c) {
-                    const auto value = static_cast<uint32_t>(static_cast<int32_t>(
-                        std::clamp(static_cast<float>(point.attribute(c)) * 4096, -8388607.0f, 8388607.0f)
-                    ));
-                    output[c * 3] = static_cast<std::byte>(value & 255);
-                    output[c * 3 + 1] = static_cast<std::byte>((value >> 8) & 255);
-                    output[c * 3 + 2] = static_cast<std::byte>((value >> 16) & 255);
-                }
-            } else if (field == 1) {
-                output[0] = codec::quantize_byte(point.attribute(splat::Alpha) * 255);
-            } else if (field == 2) {
-                for (size_t c = 0; c < 3; ++c) {
-                    output[c] =
-                        codec::quantize_byte(((point.attribute(splat::Red + c) - 0.5f) / COLOR_SCALE + 0.5f) * 255);
-                }
-            } else if (field == 3) {
-                for (size_t c = 0; c < 3; ++c) {
-                    output[c] = codec::quantize_byte((std::log(point.attribute(splat::ScaleX + c)) + 10) * 16);
-                }
-            } else if (field == 4) {
-                const auto& rotation = point.rotation.coeffs();
-                uint32_t largest = 0;
-                for (uint32_t c = 1; c < 4; ++c) {
-                    if (std::abs(rotation[c]) > std::abs(rotation[largest])) {
-                        largest = c;
-                    }
-                }
-                uint32_t packed = largest;
-                for (uint32_t c = 0; c < 4; ++c) {
-                    if (c == largest) {
-                        continue;
-                    }
-                    const uint32_t sign = (rotation[c] < 0) != (rotation[largest] < 0);
-                    const auto magnitude =
-                        static_cast<uint32_t>(std::floor(511 * (std::abs(rotation[c]) / std::sqrt(0.5f)) + 0.5f));
-                    packed = (packed << 10) | (sign << 9) | magnitude;
-                }
-                for (size_t c = 0; c < 4; ++c) {
-                    output[c] = static_cast<std::byte>(packed >> (8 * c));
-                }
-            } else {
-                for (size_t c = 0; c < this->strides_[field]; ++c) {
-                    output[c] = codec::quantize_sh(point.attribute(splat::ShOffset + c), this->sh_steps_[c / 3]);
+    void encode_row(
+        size_t field, size_t stride, const splat::SplatChunkReadView& chunk, size_t local, std::byte* output
+    ) const noexcept {
+        if (field == 0) {
+            const std::array<float, 3> xyz { chunk.x()[local], chunk.y()[local], chunk.z()[local] };
+            for (size_t c = 0; c < 3; ++c) {
+                const auto value = static_cast<uint32_t>(static_cast<int32_t>(
+                    std::clamp(xyz[c] * this->position_scale_, -8388607.0f, 8388607.0f)
+                ));
+                output[c * 3] = static_cast<std::byte>(value & 255);
+                output[c * 3 + 1] = static_cast<std::byte>((value >> 8) & 255);
+                output[c * 3 + 2] = static_cast<std::byte>((value >> 16) & 255);
+            }
+        } else if (field == 1) {
+            output[0] = codec::quantize_byte(chunk.alpha()[local] * 255);
+        } else if (field == 2) {
+            const std::array<float, 3> rgb { chunk.red()[local], chunk.green()[local], chunk.blue()[local] };
+            for (size_t c = 0; c < 3; ++c) {
+                output[c] = codec::quantize_byte(((rgb[c] - 0.5f) / COLOR_SCALE + 0.5f) * 255);
+            }
+        } else if (field == 3) {
+            const std::array<float, 3> scales { chunk.scale_x()[local], chunk.scale_y()[local],
+                chunk.scale_z()[local] };
+            for (size_t c = 0; c < 3; ++c) {
+                output[c] = codec::quantize_byte((std::log(scales[c]) + 10) * 16);
+            }
+        } else if (field == 4) {
+            const std::array<float, 4> rotation { chunk.quat_x()[local], chunk.quat_y()[local],
+                chunk.quat_z()[local], chunk.quat_w()[local] };
+            uint32_t largest = 0;
+            for (uint32_t c = 1; c < 4; ++c) {
+                if (std::abs(rotation[c]) > std::abs(rotation[largest])) {
+                    largest = c;
                 }
             }
+            uint32_t packed = largest;
+            for (uint32_t c = 0; c < 4; ++c) {
+                if (c == largest) {
+                    continue;
+                }
+                const uint32_t sign = (rotation[c] < 0) != (rotation[largest] < 0);
+                const auto magnitude =
+                    static_cast<uint32_t>(std::floor(511 * (std::abs(rotation[c]) / std::sqrt(0.5f)) + 0.5f));
+                packed = (packed << 10) | (sign << 9) | magnitude;
+            }
+            for (size_t c = 0; c < 4; ++c) {
+                output[c] = static_cast<std::byte>(packed >> (8 * c));
+            }
+        } else {
+            const auto sh = chunk.sh_row(local);
+            for (size_t c = 0; c < stride; ++c) {
+                output[c] = codec::quantize_sh(sh[c], this->sh_steps_[c / 3]);
+            }
         }
+    }
+    void encode_rows(size_t field, size_t first, size_t count, std::byte* output, bool parallel) const {
+        const size_t stride = this->strides_[field];
+        for_each_indexed_range(
+            this->data_, this->pinned_chunks_, this->order_, first, count, spz_field_column_mask(field), parallel,
+            [&](size_t out_row, const splat::SplatChunkReadView& chunk, size_t local) {
+                this->encode_row(field, stride, chunk, local, output + (out_row - first) * stride);
+            }
+        );
     }
     void encode_field(size_t field, size_t offset, std::span<std::byte> bytes, bool parallel) const {
         const size_t stride = this->strides_[field];
@@ -296,26 +422,19 @@ private:
         const size_t skip = offset % stride;
         std::array<std::byte, splat::SH_COUNTS.back()> partial;
         if (skip) {
-            this->encode_rows(field, first++, 1, partial.data());
+            this->encode_rows(field, first++, 1, partial.data(), false);
             const size_t count = std::min(bytes.size(), stride - skip);
             std::copy_n(partial.data() + skip, count, bytes.data());
             bytes = bytes.subspan(count);
         }
         const size_t rows = bytes.size() / stride;
         if (rows) {
-            const auto run = [&](size_t begin, size_t end) {
-                this->encode_rows(field, first + begin, end - begin, bytes.data() + begin * stride);
-            };
-            if (parallel) {
-                parallel_rows(rows, run);
-            } else {
-                run(0, rows);
-            }
+            this->encode_rows(field, first, rows, bytes.data(), parallel);
             first += rows;
             bytes = bytes.subspan(rows * stride);
         }
         if (!bytes.empty()) {
-            this->encode_rows(field, first, 1, partial.data());
+            this->encode_rows(field, first, 1, partial.data(), false);
             std::copy_n(partial.data(), bytes.size(), bytes.data());
         }
     }
@@ -330,32 +449,22 @@ private:
         }
     }
     const splat::Splat& data_;
-    std::span<const uint32_t> indices_;
+    RowOrder order_;
     int32_t version_, level_;
+    bool compressed_ = true;
+    uint8_t fractional_bits_ = 12;
+    float position_scale_ = 4096.0f;
     std::array<float, 24> sh_steps_;
     std::array<size_t, 6> strides_ { 9, 1, 3, 3, 4, 0 };
     std::array<size_t, 7> offsets_ {};
     Bytes header_;
+    std::vector<splat::SplatChunkReadView> pinned_chunks_;
 };
 } // namespace
-Bytes SpzFile::write(const splat::Splat& data, std::span<const uint32_t> indices) const {
-    SpzWriter writer(data, indices, this->version_, this->compression_level_, this->sh_bits_);
-    Bytes output;
-    size_t position = 0;
-    writer.write(
-        [&](std::span<const std::byte> bytes) {
-            output.resize(std::max(output.size(), position + bytes.size()));
-            std::copy(bytes.begin(), bytes.end(), output.begin() + position);
-            position += bytes.size();
-        },
-        [&](size_t offset) { position = offset; }
-    );
-    return output;
-}
 void SpzFile::write(
     const std::filesystem::path& path, const splat::Splat& data, std::span<const uint32_t> indices
 ) const {
-    SpzWriter writer(data, indices, this->version_, this->compression_level_, this->sh_bits_);
+    SpzWriter writer(data, indices, this->version_, this->compression_level_, this->sh_bits_, this->compressed_);
     FileStream output(path, FileStream::Access::Write);
     writer.write(
         [&](std::span<const std::byte> bytes) { output.write(bytes); }, [&](size_t offset) { output.seek(offset); }

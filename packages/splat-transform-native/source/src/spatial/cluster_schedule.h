@@ -4,6 +4,8 @@
 #include <stdexcept>
 
 namespace splat_transform::spatial {
+inline constexpr size_t MAX_CLUSTER_BATCH_ROWS = 262144;
+
 struct ClusterLimits {
     size_t storage_buffer_bytes;
     size_t workgroups;
@@ -29,11 +31,16 @@ inline size_t lloyd_submission_rows(size_t current, size_t sample_rows, double s
 inline ClusterSchedule cluster_schedule(
     size_t rows, size_t centroids, size_t stride, ClusterLimits limits, size_t max_batch_rows = 0
 ) {
+    if (!rows) {
+        return { 0, 0, 0 };
+    }
     const size_t fixed = centroids * (stride + 1) * sizeof(float);
     if (limits.memory_bytes <= fixed + 128 * (stride + 1) * sizeof(float)) {
         throw std::runtime_error("Insufficient GPU memory budget for clustering centroids and one batch");
     }
-    size_t batch_rows = std::min(limits.storage_buffer_bytes / (stride * sizeof(float)), limits.workgroups * 128);
+    size_t batch_rows = std::min(
+        { limits.storage_buffer_bytes / (stride * sizeof(float)), limits.workgroups * 128, MAX_CLUSTER_BATCH_ROWS }
+    );
     if (max_batch_rows) {
         batch_rows = std::min(batch_rows, max_batch_rows);
     }

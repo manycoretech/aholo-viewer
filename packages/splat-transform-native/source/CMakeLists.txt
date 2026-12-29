@@ -20,11 +20,9 @@ else()
     set(SPLAT_TRANSFORM_BACKEND_D3D12 OFF)
 endif()
 option(SPLAT_TRANSFORM_TEST_GPU "Run tests requiring an available GPU compute runtime" OFF)
-option(SPLAT_TRANSFORM_TEST_NATIVE_FILE_IO "Require Asio's native file backend in runtime tests" OFF)
 
 find_package(Threads REQUIRED)
 find_package(CLI11 CONFIG REQUIRED)
-find_package(Boost CONFIG REQUIRED COMPONENTS asio)
 find_package(Eigen3 CONFIG REQUIRED)
 find_package(nanoflann CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
@@ -32,7 +30,17 @@ find_package(CURL REQUIRED)
 find_package(WebP CONFIG REQUIRED)
 find_package(libavif CONFIG REQUIRED)
 find_package(xxHash CONFIG REQUIRED)
-find_package(ZLIB REQUIRED)
+find_package(unordered_dense CONFIG REQUIRED)
+find_package(zlib-ng CONFIG REQUIRED)
+if(TARGET zlib-ng::zlib-ng)
+    set(_SPLAT_ZLIB_NG_TARGET zlib-ng::zlib-ng)
+elseif(TARGET zlib-ng::zlibstatic)
+    set(_SPLAT_ZLIB_NG_TARGET zlib-ng::zlibstatic)
+elseif(TARGET zlib-ng::zlib)
+    set(_SPLAT_ZLIB_NG_TARGET zlib-ng::zlib)
+else()
+    message(FATAL_ERROR "zlib-ng imported CMake target not found")
+endif()
 find_package(zstd CONFIG REQUIRED)
 find_package(libzip CONFIG REQUIRED)
 if(SPLAT_TRANSFORM_BACKEND_VULKAN)
@@ -42,8 +50,9 @@ endif()
 if(SPLAT_TRANSFORM_BACKEND_D3D12)
     find_package(directx-headers CONFIG REQUIRED)
     if(NOT D3D12_LIB)
+        unset(D3D12_LIB CACHE)
         set(_SPLAT_WIN_SDK_ARCH "x64")
-        if(CMAKE_GENERATOR_PLATFORM MATCHES "ARM64" OR CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|aarch64")
+        if(VCPKG_TARGET_TRIPLET MATCHES "^arm64" OR CMAKE_GENERATOR_PLATFORM MATCHES "ARM64" OR CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|aarch64")
             set(_SPLAT_WIN_SDK_ARCH "arm64")
         endif()
         get_filename_component(_SPLAT_WIN_KITS_ROOT
@@ -67,6 +76,11 @@ set(SPLAT_TRANSFORM_SOURCE_FILES
     src/utility/logger.cpp
     src/utility/random.cpp
     src/utility/thread_pool.cpp
+    src/storage/memory_budget.cpp
+    src/storage/layout_planner.cpp
+    src/storage/scratch_store.cpp
+    src/storage/tiered_cache.cpp
+    src/storage/tiered_table.cpp
     src/splat/splat.cpp
     src/splat/splat_lod.cpp
     src/splat/splat_block.cpp
@@ -167,8 +181,14 @@ set(SPLAT_TRANSFORM_HEADER_FILES
     include/splat/splat.h
     include/splat/splat_block.h
     include/splat/splat_lod.h
+    include/storage/memory_budget.h
+    include/storage/schema.h
+    include/storage/scratch_store.h
+    include/storage/tiered_cache.h
+    include/storage/tiered_table.h
     include/utility/logger.h
     include/utility/parallel.h
+    include/utility/radix_sort.h
     include/utility/random.h
     include/utility/string.h
     include/utility/thread_pool.h
@@ -176,6 +196,7 @@ set(SPLAT_TRANSFORM_HEADER_FILES
     include/voxel/voxel.h
 )
 set(SPLAT_TRANSFORM_PRIVATE_HEADER_FILES
+    src/utility/platform_limits.h
     src/gpu/backend.h
     src/spatial/cluster_schedule.h
     src/spatial/cluster_gpu.h
@@ -228,16 +249,10 @@ set_source_files_properties(src/utility/logger.cpp PROPERTIES
     COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:AppleClang>:-fexperimental-library>"
 )
 target_link_libraries(splat_transform_core
-    PUBLIC Eigen3::Eigen nlohmann_json::nlohmann_json Threads::Threads
-    PRIVATE nanoflann::nanoflann WebP::webp avif xxHash::xxhash ZLIB::ZLIB zstd::libzstd
-        libzip::zip ${CMAKE_DL_LIBS} CURL::libcurl Boost::asio
+    PUBLIC Eigen3::Eigen nlohmann_json::nlohmann_json Threads::Threads unordered_dense::unordered_dense
+    PRIVATE nanoflann::nanoflann WebP::webp avif xxHash::xxhash ${_SPLAT_ZLIB_NG_TARGET} zstd::libzstd
+        libzip::zip ${CMAKE_DL_LIBS} CURL::libcurl
 )
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    find_path(URING_INCLUDE_DIR liburing.h REQUIRED)
-    find_library(URING_LIBRARY uring REQUIRED)
-    target_include_directories(splat_transform_core PRIVATE "${URING_INCLUDE_DIR}")
-    target_link_libraries(splat_transform_core PRIVATE "${URING_LIBRARY}")
-endif()
 # Clang's AArch64 SME code needs builtins absent from GCC 12's runtime.
 # Keep the GCC unwinder used by libstdc++, including when linked statically.
 target_link_options(splat_transform_core INTERFACE
@@ -249,7 +264,6 @@ set_target_properties(splat_transform_core PROPERTIES
 )
 target_compile_definitions(splat_transform_core
     PUBLIC "$<$<PLATFORM_ID:Windows>:NOMINMAX;WIN32_LEAN_AND_MEAN;UNICODE;_UNICODE;_WIN32_WINNT=0x0A00;WINVER=0x0A00>"
-    PRIVATE "$<$<PLATFORM_ID:Linux>:BOOST_ASIO_HAS_IO_URING>"
 )
 if(SPLAT_TRANSFORM_BACKEND_VULKAN)
     target_link_libraries(splat_transform_core PRIVATE Vulkan::Headers GPUOpen::VulkanMemoryAllocator)
@@ -260,7 +274,7 @@ if(SPLAT_TRANSFORM_BACKEND_VULKAN)
 endif()
 if(SPLAT_TRANSFORM_BACKEND_D3D12)
     target_link_libraries(splat_transform_core PRIVATE
-        Microsoft::DirectX-Headers Microsoft::DirectX-Guids GPUOpen::D3D12MemoryAllocator WIL::WIL d3d12 dxgi
+        Microsoft::DirectX-Headers Microsoft::DirectX-Guids GPUOpen::D3D12MemoryAllocator WIL::WIL
     )
     target_compile_definitions(splat_transform_core PUBLIC SPLAT_TRANSFORM_BACKEND_D3D12)
 endif()
@@ -287,16 +301,31 @@ set(SPLAT_TRANSFORM_TARGETS splat_transform_core splat-transform)
 
 include(cmake/shaders.cmake)
 if(SPLAT_TRANSFORM_BACKEND_D3D12 AND TARGET Microsoft::DirectX12-Core)
-    set(_SPLAT_D3D12_STAGE_DIR "${CMAKE_CURRENT_BINARY_DIR}$<$<BOOL:${CMAKE_CONFIGURATION_TYPES}>:/$<CONFIG>>/D3D12")
-    add_custom_target(splat_transform_stage_d3d12_runtime ALL
+    if(CMAKE_CONFIGURATION_TYPES)
+        set(_SPLAT_D3D12_STAGE_DIR "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/D3D12")
+    else()
+        set(_SPLAT_D3D12_STAGE_DIR "${CMAKE_CURRENT_BINARY_DIR}/D3D12")
+    endif()
+    set(_SPLAT_D3D12_STAGE_COMMANDS
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${_SPLAT_D3D12_STAGE_DIR}"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
             "$<IF:$<CONFIG:Debug>,$<TARGET_PROPERTY:Microsoft::DirectX12-Core,IMPORTED_LOCATION_DEBUG>,$<TARGET_PROPERTY:Microsoft::DirectX12-Core,IMPORTED_LOCATION_RELEASE>>"
             "${_SPLAT_D3D12_STAGE_DIR}/D3D12Core.dll"
-        COMMAND "${CMAKE_COMMAND}" -E "$<IF:$<CONFIG:Debug>,copy_if_different,true>"
-            "$<TARGET_PROPERTY:Microsoft::DirectX12-Layers,IMPORTED_LOCATION_DEBUG>"
-            "${_SPLAT_D3D12_STAGE_DIR}/d3d12SDKLayers.dll"
     )
+    if(TARGET Microsoft::DirectX12-Layers)
+        get_target_property(_SPLAT_D3D12_LAYERS_DLL Microsoft::DirectX12-Layers IMPORTED_LOCATION_DEBUG)
+        if(NOT _SPLAT_D3D12_LAYERS_DLL)
+            get_target_property(_SPLAT_D3D12_LAYERS_DLL Microsoft::DirectX12-Layers IMPORTED_LOCATION)
+        endif()
+        if(_SPLAT_D3D12_LAYERS_DLL AND EXISTS "${_SPLAT_D3D12_LAYERS_DLL}")
+            list(APPEND _SPLAT_D3D12_STAGE_COMMANDS
+                COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "${_SPLAT_D3D12_LAYERS_DLL}"
+                    "${_SPLAT_D3D12_STAGE_DIR}/d3d12SDKLayers.dll"
+            )
+        endif()
+    endif()
+    add_custom_target(splat_transform_stage_d3d12_runtime ALL ${_SPLAT_D3D12_STAGE_COMMANDS})
 endif()
 function(splat_transform_stage_agility_sdk TARGET_NAME)
     if(TARGET splat_transform_stage_d3d12_runtime)
@@ -317,6 +346,11 @@ if(CLANG_FORMAT)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(splat_transform_storage_tests)
+    target_sources(splat_transform_storage_tests PRIVATE tests/storage_tests.cpp)
+    target_link_libraries(splat_transform_storage_tests PRIVATE splat_transform_core)
+    add_test(NAME storage_contracts COMMAND splat_transform_storage_tests)
+    set_tests_properties(storage_contracts PROPERTIES TIMEOUT 120)
     add_executable(splat_transform_voxel_cpu_tests)
     target_sources(splat_transform_voxel_cpu_tests PRIVATE tests/voxel_cpu_tests.cpp)
     target_include_directories(splat_transform_voxel_cpu_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -336,14 +370,18 @@ if(BUILD_TESTING)
         TIMEOUT 60
         ENVIRONMENT "VK_DRIVER_FILES=${CMAKE_CURRENT_BINARY_DIR}/missing-vulkan-driver.json;VK_ICD_FILENAMES=${CMAKE_CURRENT_BINARY_DIR}/missing-vulkan-driver.json;SPLAT_TRANSFORM_D3D12_WARP=0"
     )
+    if(SPLAT_TRANSFORM_BACKEND_D3D12)
+        add_test(NAME d3d12_disabled_fallback COMMAND splat_transform_voxel_fallback_tests)
+        set_tests_properties(d3d12_disabled_fallback PROPERTIES
+            TIMEOUT 60
+            ENVIRONMENT "VK_DRIVER_FILES=${CMAKE_CURRENT_BINARY_DIR}/missing-vulkan-driver.json;VK_ICD_FILENAMES=${CMAKE_CURRENT_BINARY_DIR}/missing-vulkan-driver.json;SPLAT_TRANSFORM_DISABLE_D3D12=1"
+        )
+    endif()
     add_executable(splat_transform_streaming_tests)
     target_sources(splat_transform_streaming_tests PRIVATE tests/streaming_tests.cpp)
     target_include_directories(splat_transform_streaming_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(splat_transform_streaming_tests PRIVATE splat_transform_core)
     add_test(NAME streaming_contracts COMMAND splat_transform_streaming_tests)
-    if(SPLAT_TRANSFORM_TEST_NATIVE_FILE_IO)
-        add_test(NAME native_file_io COMMAND splat_transform_streaming_tests --require-native-file-io)
-    endif()
     add_executable(splat_transform_logging_tests)
     target_sources(splat_transform_logging_tests PRIVATE tests/logging_tests.cpp)
     target_link_libraries(splat_transform_logging_tests PRIVATE splat_transform_core)
@@ -420,6 +458,7 @@ if(BUILD_TESTING)
         add_test(NAME linux_abi COMMAND "${CMAKE_COMMAND}" "-DEXECUTABLE=$<TARGET_FILE:splat-transform>" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_linux_abi.cmake")
     endif()
     list(APPEND SPLAT_TRANSFORM_TARGETS
+        splat_transform_storage_tests
         splat_transform_voxel_cpu_tests
         splat_transform_voxel_fallback_tests
         splat_transform_streaming_tests
@@ -438,3 +477,50 @@ set_target_properties(${SPLAT_TRANSFORM_TARGETS} PROPERTIES
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
     COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:MSVC>:/Zc:__cplusplus;/utf-8>"
 )
+
+# Configure cross-platform SIMD baseline per target architecture.
+set(_SPLAT_ARCH_HINT "")
+if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+    list(LENGTH CMAKE_OSX_ARCHITECTURES _SPLAT_OSX_ARCH_COUNT)
+    if(_SPLAT_OSX_ARCH_COUNT EQUAL 1)
+        string(TOLOWER "${CMAKE_OSX_ARCHITECTURES}" _SPLAT_ARCH_HINT)
+    else()
+        set(_SPLAT_ARCH_HINT "universal")
+    endif()
+elseif(DEFINED VCPKG_TARGET_TRIPLET AND NOT "${VCPKG_TARGET_TRIPLET}" STREQUAL "")
+    string(TOLOWER "${VCPKG_TARGET_TRIPLET}" _SPLAT_ARCH_HINT)
+elseif(DEFINED CMAKE_VS_PLATFORM_NAME AND NOT "${CMAKE_VS_PLATFORM_NAME}" STREQUAL "")
+    string(TOLOWER "${CMAKE_VS_PLATFORM_NAME}" _SPLAT_ARCH_HINT)
+elseif(DEFINED CMAKE_GENERATOR_PLATFORM AND NOT "${CMAKE_GENERATOR_PLATFORM}" STREQUAL "")
+    string(TOLOWER "${CMAKE_GENERATOR_PLATFORM}" _SPLAT_ARCH_HINT)
+else()
+    string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _SPLAT_ARCH_HINT)
+endif()
+
+set(_SPLAT_TARGET_ARCH "")
+if(_SPLAT_ARCH_HINT MATCHES "(^|[-_])(arm64|aarch64)($|[-_])")
+    set(_SPLAT_TARGET_ARCH "arm64")
+elseif(_SPLAT_ARCH_HINT MATCHES "(^|[-_])(x64|x86_64|amd64)($|[-_])")
+    set(_SPLAT_TARGET_ARCH "x64")
+endif()
+
+set(_SPLAT_ARCH_COMPILE_OPTIONS "")
+if(_SPLAT_TARGET_ARCH STREQUAL "arm64")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(_SPLAT_ARCH_COMPILE_OPTIONS
+            "$<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>:-march=armv8.2-a+crc+crypto>"
+        )
+    endif()
+elseif(_SPLAT_TARGET_ARCH STREQUAL "x64")
+    if(MSVC)
+        set(_SPLAT_ARCH_COMPILE_OPTIONS "/arch:AVX2")
+    else()
+        set(_SPLAT_ARCH_COMPILE_OPTIONS
+            "$<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>:-march=x86-64-v3>"
+        )
+    endif()
+endif()
+
+if(_SPLAT_ARCH_COMPILE_OPTIONS)
+    target_compile_options(splat_transform_core PUBLIC ${_SPLAT_ARCH_COMPILE_OPTIONS})
+endif()

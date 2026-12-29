@@ -1,7 +1,5 @@
 {
   "dependencies": [
-    { "name": "boost-asio", "default-features": false },
-    { "name": "liburing", "platform": "linux" },
     { "name": "directx-headers", "platform": "windows" },
     { "name": "directx12-agility", "platform": "windows" },
     { "name": "d3d12-memory-allocator", "platform": "windows" },
@@ -12,7 +10,8 @@
     "nlohmann-json",
     { "name": "curl", "default-features": false, "features": ["ssl"] },
     "xxhash",
-    "zlib",
+    "unordered-dense",
+    "zlib-ng",
     "zstd",
     { "name": "libzip", "default-features": false },
     "vulkan-headers",
