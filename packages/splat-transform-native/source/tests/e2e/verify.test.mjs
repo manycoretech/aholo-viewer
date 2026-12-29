@@ -54,6 +54,40 @@ function makeAutoLog() {
     };
 }
 
+function makeWrites(files, total = files.length) {
+    return files.map((file, index) => ({
+        file,
+        current: index + 1,
+        total,
+    }));
+}
+
+function makeAutoChunkLog(
+    files = ['lod-meta.json', ...Array.from({ length: 14 }, (_, index) => `chunk_${index}.spz`)],
+) {
+    return {
+        kind: 'auto-chunk',
+        read: { count: 20000, sh: 3 },
+        total: { blocks: 4, chunkFiles: files.length - 1 },
+        levels: [
+            { level: 0, target: '100.00%', count: 20000, actual: 100 },
+            { level: 1, target: '0.50%', count: 100, actual: 0.5 },
+        ],
+        bundle: { files: files.length },
+        writes: makeWrites(files),
+    };
+}
+
+function makeSplitLog(files = ['block_0.spz', 'block_1.spz', 'block_2.spz', 'block_3.spz']) {
+    return {
+        kind: 'split',
+        read: { count: 20000, sh: 3 },
+        blockPrecision: 400000,
+        bundle: { files: files.length },
+        writes: makeWrites(files),
+    };
+}
+
 const baselineFiles = fs
     .readdirSync(BASELINES_DIR)
     .filter(file => file.endsWith('.json'))
@@ -395,6 +429,225 @@ test('log normalizers handle Windows CRLF output and native paths', () => {
         () => assertSplitLogMatchesMeta('split', { ...normalizedSplit, bundle: { files: 3 } }, makeMeta()),
         /block file count/,
     );
+});
+
+test('auto-chunk bundle writes accept concurrent LPT order without mutating logs', () => {
+    const baseline = makeAutoChunkLog();
+    const lptFiles = [
+        'lod-meta.json',
+        'chunk_8.spz',
+        'chunk_5.spz',
+        'chunk_11.spz',
+        'chunk_2.spz',
+        'chunk_13.spz',
+        'chunk_0.spz',
+        'chunk_9.spz',
+        'chunk_4.spz',
+        'chunk_1.spz',
+        'chunk_12.spz',
+        'chunk_6.spz',
+        'chunk_3.spz',
+        'chunk_10.spz',
+        'chunk_7.spz',
+    ];
+    const rawAutoChunkLog = [
+        '[Task:Read#0] counts: 20000, SH: 3',
+        '[Task:AutoChunkLod#1] Total blocks: 4, files: 14',
+        '[Task:AutoChunkLod#1] \tLevel 0(100.00%): 20000(100.00%)',
+        '[Task:AutoChunkLod#1] \tLevel 1 (0.50%): 100 (0.50%)',
+        `[Task:Write#2] writing bundle -> dir="/tmp/out/bear" files=${lptFiles.length}`,
+        ...lptFiles.map((file, index) => `[Task:Write#2] - /tmp/out/bear/${file} (${index + 1}/${lptFiles.length})`),
+        `[Task:Write#2] writing bundle done -> dir="/tmp/out/bear" files=${lptFiles.length}`,
+    ].join('\n');
+
+    const current = normalizeLog(rawAutoChunkLog, 'auto-chunk');
+    const originalCurrent = structuredClone(current);
+    const originalBaseline = structuredClone(baseline);
+
+    assertNormalizedLogConsistency('auto-chunk lpt', current);
+    assertNormalizedLogMatchesBaseline('auto-chunk lpt', current, baseline);
+    assertNormalizedLogMatchesBaseline('auto-chunk lpt reverse', baseline, current);
+    assert.deepEqual(current, originalCurrent);
+    assert.deepEqual(baseline, originalBaseline);
+});
+
+test('split bundle writes accept concurrent LPT order without mutating logs', () => {
+    const baseline = makeSplitLog();
+    const lptFiles = ['block_2.spz', 'block_1.spz', 'block_0.spz', 'block_3.spz'];
+    const rawSplitLog = [
+        '[Task:Read#0] counts: 20000, SH: 3',
+        '[Task:Split#1] block precision -> 400000',
+        `[Task:Write#2] writing bundle -> dir="/tmp/out/bear-split" files=${lptFiles.length}`,
+        ...lptFiles.map(
+            (file, index) => `[Task:Write#2] - /tmp/out/bear-split/${file} (${index + 1}/${lptFiles.length})`,
+        ),
+        `[Task:Write#2] writing bundle done -> dir="/tmp/out/bear-split" files=${lptFiles.length}`,
+    ].join('\n');
+
+    const current = normalizeLog(rawSplitLog, 'split');
+    const originalCurrent = structuredClone(current);
+    const originalBaseline = structuredClone(baseline);
+
+    assertNormalizedLogConsistency('split lpt', current);
+    assertNormalizedLogMatchesBaseline('split lpt', current, baseline);
+    assertNormalizedLogMatchesBaseline('split lpt reverse', baseline, current);
+    assert.deepEqual(current, originalCurrent);
+    assert.deepEqual(baseline, originalBaseline);
+});
+
+test('bundle writes reject missing, added, renamed and duplicate entries', () => {
+    const chunkBaseline = makeAutoChunkLog(['lod-meta.json', 'chunk_0.spz', 'chunk_1.spz', 'chunk_2.spz']);
+
+    const chunkMissingRaw = {
+        ...chunkBaseline,
+        writes: makeWrites(['lod-meta.json', 'chunk_2.spz', 'chunk_0.spz'], 4),
+    };
+    assert.throws(() => assertNormalizedLogConsistency('auto-chunk missing', chunkMissingRaw), /write count/);
+    assert.throws(
+        () => assertNormalizedLogMatchesBaseline('auto-chunk missing', chunkMissingRaw, chunkBaseline),
+        /write count/,
+    );
+    assert.throws(() =>
+        assertNormalizedLogMatchesBaseline(
+            'auto-chunk missing self-consistent',
+            makeAutoChunkLog(['lod-meta.json', 'chunk_2.spz', 'chunk_0.spz']),
+            chunkBaseline,
+        ),
+    );
+
+    const chunkAddedRaw = {
+        ...chunkBaseline,
+        writes: makeWrites(['lod-meta.json', 'chunk_2.spz', 'chunk_0.spz', 'chunk_1.spz', 'chunk_3.spz'], 4),
+    };
+    assert.throws(() => assertNormalizedLogConsistency('auto-chunk added', chunkAddedRaw), /write count/);
+    assert.throws(
+        () => assertNormalizedLogMatchesBaseline('auto-chunk added', chunkAddedRaw, chunkBaseline),
+        /write count/,
+    );
+    assert.throws(() =>
+        assertNormalizedLogMatchesBaseline(
+            'auto-chunk added self-consistent',
+            makeAutoChunkLog(['lod-meta.json', 'chunk_2.spz', 'chunk_0.spz', 'chunk_1.spz', 'chunk_3.spz']),
+            chunkBaseline,
+        ),
+    );
+
+    const chunkRenamed = makeAutoChunkLog(['lod-meta.json', 'chunk_2.spz', 'chunk_99.spz', 'chunk_0.spz']);
+    assert.throws(
+        () => assertNormalizedLogMatchesBaseline('auto-chunk renamed', chunkRenamed, chunkBaseline),
+        /\$\.writes\[\d+\]\.file/,
+    );
+
+    const chunkDuplicate = {
+        ...chunkBaseline,
+        writes: makeWrites(['lod-meta.json', 'chunk_2.spz', 'chunk_0.spz', 'chunk_2.spz'], 4),
+    };
+    assert.throws(() => assertNormalizedLogConsistency('auto-chunk duplicate', chunkDuplicate), /unique write count/);
+    assert.throws(
+        () => assertNormalizedLogMatchesBaseline('auto-chunk duplicate', chunkDuplicate, chunkBaseline),
+        /unique write count/,
+    );
+
+    const splitBaseline = makeSplitLog();
+
+    const splitMissingRaw = {
+        ...splitBaseline,
+        writes: makeWrites(['block_2.spz', 'block_1.spz', 'block_0.spz'], 4),
+    };
+    assert.throws(() => assertNormalizedLogConsistency('split missing', splitMissingRaw), /write count/);
+    assert.throws(
+        () => assertNormalizedLogMatchesBaseline('split missing', splitMissingRaw, splitBaseline),
+        /write count/,
+    );
+    assert.throws(() =>
+        assertNormalizedLogMatchesBaseline(
+            'split missing self-consistent',
+            makeSplitLog(['block_2.spz', 'block_0.spz', 'block_1.spz']),
+            splitBaseline,
+        ),
+    );
+
+    const splitAddedRaw = {
+        ...splitBaseline,
+        writes: makeWrites(['block_2.spz', 'block_1.spz', 'block_0.spz', 'block_3.spz', 'block_4.spz'], 4),
+    };
+    assert.throws(() => assertNormalizedLogConsistency('split added', splitAddedRaw), /write count/);
+    assert.throws(() => assertNormalizedLogMatchesBaseline('split added', splitAddedRaw, splitBaseline), /write count/);
+    assert.throws(() =>
+        assertNormalizedLogMatchesBaseline(
+            'split added self-consistent',
+            makeSplitLog(['block_4.spz', 'block_2.spz', 'block_1.spz', 'block_0.spz', 'block_3.spz']),
+            splitBaseline,
+        ),
+    );
+
+    const splitRenamed = makeSplitLog(['block_2.spz', 'block_1.spz', 'block_4.spz', 'block_3.spz']);
+    assert.throws(
+        () => assertNormalizedLogConsistency('split renamed', splitRenamed),
+        /missing expected block file: block_0\.spz/,
+    );
+    assert.throws(
+        () => assertNormalizedLogMatchesBaseline('split renamed', splitRenamed, splitBaseline),
+        /missing expected block file: block_0\.spz/,
+    );
+
+    const splitDuplicate = {
+        ...splitBaseline,
+        writes: makeWrites(['block_2.spz', 'block_1.spz', 'block_2.spz', 'block_3.spz'], 4),
+    };
+    assert.throws(() => assertNormalizedLogConsistency('split duplicate', splitDuplicate), /unique write count/);
+    assert.throws(
+        () => assertNormalizedLogMatchesBaseline('split duplicate', splitDuplicate, splitBaseline),
+        /unique write count/,
+    );
+});
+
+test('bundle writes reject malformed entries and broken current or total counters', () => {
+    for (const makeValidLog of [
+        () => makeAutoChunkLog(['lod-meta.json', 'chunk_2.spz', 'chunk_0.spz', 'chunk_1.spz']),
+        () => makeSplitLog(['block_2.spz', 'block_1.spz', 'block_0.spz', 'block_3.spz']),
+    ]) {
+        const baseline = makeValidLog();
+
+        const swappedCounters = makeValidLog();
+        swappedCounters.writes[0].current = 2;
+        swappedCounters.writes[1].current = 1;
+        assert.throws(() => assertNormalizedLogConsistency('swapped current', swappedCounters), /write\[0\] current/);
+        assert.throws(
+            () => assertNormalizedLogMatchesBaseline('swapped current', swappedCounters, baseline),
+            /write\[0\] current/,
+        );
+        assert.throws(
+            () => assertNormalizedLogMatchesBaseline('swapped baseline current', baseline, swappedCounters),
+            /write\[0\] current/,
+        );
+
+        const wrongTotal = makeValidLog();
+        wrongTotal.writes[2].total = baseline.bundle.files + 1;
+        assert.throws(() => assertNormalizedLogConsistency('wrong total', wrongTotal), /write\[2\] total/);
+        assert.throws(
+            () => assertNormalizedLogMatchesBaseline('wrong total', wrongTotal, baseline),
+            /write\[2\] total/,
+        );
+        assert.throws(
+            () => assertNormalizedLogMatchesBaseline('wrong baseline total', baseline, wrongTotal),
+            /write\[2\] total/,
+        );
+
+        for (const invalidWrites of [null, undefined, {}, 'writes']) {
+            const broken = { ...makeValidLog(), writes: invalidWrites };
+            assert.throws(() => assertNormalizedLogConsistency('invalid writes', broken), /writes should be an array/);
+        }
+
+        for (const invalidEntry of [null, [], { file: '', current: 1, total: 4 }, { file: 42, current: 1, total: 4 }]) {
+            const broken = makeValidLog();
+            broken.writes[0] = invalidEntry;
+            assert.throws(
+                () => assertNormalizedLogConsistency('invalid entry', broken),
+                /write\[0\] file must be a non-empty string/,
+            );
+        }
+    }
 });
 
 test('validateGpuListOutput validates device schema and requireDevice option', () => {

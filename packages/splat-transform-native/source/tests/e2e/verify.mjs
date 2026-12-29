@@ -412,6 +412,53 @@ function roundedPercent(part, whole) {
     return Number(((part / whole) * 100).toFixed(2));
 }
 
+function compareCodePointOrder(left, right) {
+    return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function assertBundleWritesConsistency(label, log) {
+    if (!Array.isArray(log.writes)) {
+        throw new Error(`${label} writes should be an array.`);
+    }
+    assertEqual(`${label} write count`, log.writes.length, log.bundle?.files);
+
+    for (const [index, entry] of log.writes.entries()) {
+        if (
+            !entry ||
+            typeof entry !== 'object' ||
+            Array.isArray(entry) ||
+            typeof entry.file !== 'string' ||
+            entry.file.length === 0
+        ) {
+            throw new Error(`${label} write[${index}] file must be a non-empty string.`);
+        }
+        assertEqual(`${label} write[${index}] current`, entry.current, index + 1);
+        assertEqual(`${label} write[${index}] total`, entry.total, log.bundle.files);
+    }
+
+    const writtenFiles = new Set(log.writes.map(entry => entry.file));
+    assertEqual(`${label} unique write count`, writtenFiles.size, log.bundle.files);
+    return writtenFiles;
+}
+
+function normalizeBundleWrites(log) {
+    if ((log?.kind !== 'auto-chunk' && log?.kind !== 'split') || !Array.isArray(log.writes)) {
+        return log;
+    }
+    // Bundle files are written concurrently in LPT order; preserve duplicates for comparison.
+    return {
+        ...log,
+        writes: [...log.writes]
+            .sort((left, right) => compareCodePointOrder(left.file, right.file))
+            .map((entry, index) => ({
+                ...entry,
+                file: entry.file,
+                current: index + 1,
+                total: log.bundle.files,
+            })),
+    };
+}
+
 export function assertNormalizedLogConsistency(label, log) {
     if (log.kind === 'auto') {
         assertEqual(`${label} result/write count`, log.result.count, log.write.count);
@@ -431,15 +478,17 @@ export function assertNormalizedLogConsistency(label, log) {
                 roundedPercent(level.count, log.read.count),
             );
         }
+        assertBundleWritesConsistency(label, log);
         return;
     }
 
     if (log.kind === 'split') {
-        assertEqual(`${label} write count`, log.writes.length, log.bundle.files);
-        for (const [index, entry] of log.writes.entries()) {
-            assertEqual(`${label} write[${index}] file`, entry.file, `block_${index}.spz`);
-            assertEqual(`${label} write[${index}] current`, entry.current, index + 1);
-            assertEqual(`${label} write[${index}] total`, entry.total, log.bundle.files);
+        const writtenFiles = assertBundleWritesConsistency(label, log);
+        for (let index = 0; index < log.bundle.files; index += 1) {
+            const expectedFile = `block_${index}.spz`;
+            if (!writtenFiles.has(expectedFile)) {
+                throw new Error(`${label} is missing expected block file: ${expectedFile}`);
+            }
         }
         return;
     }
@@ -451,11 +500,15 @@ export function assertNormalizedLogMatchesBaseline(label, current, baseline) {
     assertNormalizedLogConsistency(`${label} current`, current);
     assertNormalizedLogConsistency(`${label} baseline`, baseline);
 
-    assertDeepEqual(label, current, baseline, '$', (leafLabel, actual, expected, jsonPath) => {
-        const isAutoCount = current.kind === 'auto' && (jsonPath === '$.result.count' || jsonPath === '$.write.count');
-        const isAutoPercent = current.kind === 'auto' && jsonPath === '$.result.percent';
-        const isChunkCount = current.kind === 'auto-chunk' && /^\$\.levels\[\d+\]\.count$/.test(jsonPath);
-        const isChunkPercent = current.kind === 'auto-chunk' && /^\$\.levels\[\d+\]\.actual$/.test(jsonPath);
+    const normalizedCurrent = normalizeBundleWrites(current);
+    const normalizedBaseline = normalizeBundleWrites(baseline);
+
+    assertDeepEqual(label, normalizedCurrent, normalizedBaseline, '$', (leafLabel, actual, expected, jsonPath) => {
+        const isAutoCount =
+            normalizedCurrent.kind === 'auto' && (jsonPath === '$.result.count' || jsonPath === '$.write.count');
+        const isAutoPercent = normalizedCurrent.kind === 'auto' && jsonPath === '$.result.percent';
+        const isChunkCount = normalizedCurrent.kind === 'auto-chunk' && /^\$\.levels\[\d+\]\.count$/.test(jsonPath);
+        const isChunkPercent = normalizedCurrent.kind === 'auto-chunk' && /^\$\.levels\[\d+\]\.actual$/.test(jsonPath);
 
         if (isAutoCount || isChunkCount) {
             assertWithinTolerance(`${leafLabel} quantity at ${jsonPath}`, actual, expected);
