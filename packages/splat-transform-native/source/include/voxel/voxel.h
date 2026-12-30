@@ -1,4 +1,5 @@
 #pragma once
+#include <gpu/context.h>
 #include <splat/splat.h>
 #include <cstdint>
 #include <filesystem>
@@ -8,10 +9,7 @@
 #include <vector>
 
 namespace splat_transform::voxel {
-enum class BackendType {
-    Cpu,
-    Gpu,
-};
+using BackendType = ComputeBackend;
 enum class Compression {
     None,
     Gzip,
@@ -58,7 +56,7 @@ struct Options {
     // No value disables the corresponding optional processing phase.
     std::optional<DenseBoxOptions> auto_dense_box = DenseBoxOptions {};
     std::optional<FilterClusterOptions> filter_cluster = FilterClusterOptions {};
-    Navigation navigation;
+    Navigation navigation {};
 };
 
 struct GridSpec {
@@ -86,8 +84,10 @@ private:
     std::unique_ptr<Grid> grid_;
 };
 
-bool requires_gpu(BackendType backend);
-Occupancy generate_occupancy(const splat::Splat& data, GridSpec spec);
+using splat_transform::requires_gpu;
+Occupancy generate_occupancy(
+    const splat::Splat& data, GridSpec spec, BackendType backend = BackendType::Gpu
+);
 std::vector<uint32_t> filter_indices(
     const splat::Splat& data, const Occupancy& occupancy, float min_contribution, bool cluster
 );

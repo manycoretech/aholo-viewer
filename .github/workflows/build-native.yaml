@@ -383,7 +383,8 @@ jobs:
             --data-dir "${{ runner.temp }}/splat-transform-e2e-data" `
             --out-dir "${{ runner.temp }}/splat-transform-e2e-out" `
             --no-download `
-            --require-gpu
+            --require-gpu `
+            --backends gpu,cpu
 
       - name: Run E2E tests (macOS)
         if: startsWith(matrix.os, 'macos')
@@ -393,7 +394,8 @@ jobs:
             --data-dir "${{ runner.temp }}/splat-transform-e2e-data" \
             --out-dir "${{ runner.temp }}/splat-transform-e2e-out" \
             --no-download \
-            --require-gpu
+            --require-gpu \
+            --backends gpu,cpu
 
       - name: Run E2E tests (Linux)
         if: startsWith(matrix.os, 'ubuntu')
@@ -408,7 +410,8 @@ jobs:
               --data-dir /e2e-data \
               --out-dir /tmp/splat-transform-e2e-out \
               --no-download \
-              --require-gpu
+              --require-gpu \
+              --backends gpu,cpu
 
       - name: Upload native package (Windows)
         if: startsWith(matrix.os, 'windows')

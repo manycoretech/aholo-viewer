@@ -27,6 +27,15 @@ const splitNormalOption = {
     },
 };
 
+const backendOption = {
+    describe: 'compute backend (default: gpu)',
+    choices: ['cpu', 'gpu'],
+    type: 'string',
+    coerce(value) {
+        return typeof value === 'string' ? value.toLowerCase() : value;
+    },
+};
+
 const cli = yargs(hideBin(process.argv))
     .scriptName('splat-transform')
     .version(packageJson.version)
@@ -115,18 +124,25 @@ const cli = yargs(hideBin(process.argv))
         builder(argv) {
             argv.option('ratio', { describe: 'ratio', type: 'number' })
                 .option('split-normal', splitNormalOption)
+                .option('backend', backendOption)
                 .positional('input', { describe: 'input filepath', type: 'string' })
                 .positional('output', { describe: 'output filepath', type: 'string' });
         },
         async handler(argv) {
             await run({
                 version: 2,
+                ...(argv.backend !== undefined ? { backend: argv.backend } : {}),
                 tasks: [
                     { id: '0', type: 'Read', config: { inputs: [argv.input], output: 'cache0' } },
                     {
                         id: '1',
                         type: 'AutoLod',
-                        config: { input: 'cache0', output: 'cache0', ratio: argv.ratio, splitNormal: argv.splitNormal },
+                        config: {
+                            input: 'cache0',
+                            output: 'cache0',
+                            ratio: argv.ratio,
+                            splitNormal: argv.splitNormal,
+                        },
                     },
                     { id: '2', type: 'Write', config: { input: 'cache0', output: argv.output } },
                 ],
@@ -145,12 +161,14 @@ const cli = yargs(hideBin(process.argv))
                     type: 'string',
                 })
                 .option('split-normal', splitNormalOption)
+                .option('backend', backendOption)
                 .positional('input', { describe: 'input filepath', type: 'string' })
                 .positional('output', { describe: 'output directory', type: 'string' });
         },
         async handler(argv) {
             await run({
                 version: 2,
+                ...(argv.backend !== undefined ? { backend: argv.backend } : {}),
                 tasks: [
                     { id: '0', type: 'Read', config: { inputs: [argv.input], output: 'cache0' } },
                     {

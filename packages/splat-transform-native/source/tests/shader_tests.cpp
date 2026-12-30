@@ -13,6 +13,17 @@
 #include <shaders/emeans_update.h>
 #include <shaders/expand.h>
 #include <shaders/fill_buffer.h>
+#include <shaders/lod_edge_cost.h>
+#include <shaders/lod_emit_next.h>
+#include <shaders/lod_knn_query.h>
+#include <shaders/lod_lbvh_build.h>
+#include <shaders/lod_match.h>
+#include <shaders/lod_merge_geom.h>
+#include <shaders/lod_morton.h>
+#include <shaders/radix_hist.h>
+#include <shaders/radix_scatter.h>
+#include <shaders/scan_add.h>
+#include <shaders/scan_block.h>
 #include <shaders/voxelize.h>
 #include <algorithm>
 #include <cstring>
@@ -118,6 +129,7 @@ struct Module {
     }
 };
 
+#ifdef SPLAT_TRANSFORM_BACKEND_D3D12
 void check_dxil_container(std::span<const std::byte> bytes) {
     require(bytes.size() >= 32 && bytes.size() % 4 == 0, "Invalid DXIL container size");
     constexpr std::array<std::byte, 4> MAGIC { std::byte { 'D' }, std::byte { 'X' }, std::byte { 'B' },
@@ -129,6 +141,7 @@ void check_dxil_container(std::span<const std::byte> bytes) {
     const bool signed_hash = std::ranges::any_of(bytes.subspan(4, 16), [](std::byte b) { return b != std::byte { 0 }; });
     require(signed_hash, "DXIL container is unsigned (missing dxil.dll signature)");
 }
+#endif
 
 void pipeline_keys() {
     using namespace splat_transform;
@@ -192,7 +205,9 @@ void check_spirv(
         const auto opcode = static_cast<uint16_t>(instruction[0]);
         require(opcode != Extension, "Shader unexpectedly requires a SPIR-V extension");
         if (opcode == Capability) {
-            require(instruction[1] == 1, "Shader unexpectedly requires an optional Vulkan capability");
+            const uint32_t cap = instruction[1];
+            const bool allowed = cap == 1 || (cap >= 61 && cap <= 64);
+            require(allowed, "Shader unexpectedly requires an optional Vulkan capability");
         }
         if (opcode == EntryPoint) {
             require(instruction[1] == 5, "Expected a compute entry point");
@@ -300,6 +315,17 @@ int main() {
         check(expand, std::array { 4u, 4u }, 20, 128, 0);
         check(compact, std::array { 4u, 4u }, 20, 128, 0);
         check(dilate, std::array { 4u, 4u }, 28, 128, 0);
+        check(scan_block, std::array { 4u, 4u, 4u }, 16, 256, 64 * 4);
+        check(scan_add, std::array { 4u, 4u }, 16, 256, 0);
+        check(radix_hist, std::array { 4u, 4u }, 16, 256, 256 * 4);
+        check(radix_scatter, std::array { 4u, 4u, 4u, 4u, 4u }, 16, 256, 11280);
+        check(lod_morton, std::array { 16u, 4u, 4u, 4u, 16u }, 16, 256, 3 * 64 * 4 * 2);
+        check(lod_lbvh_build, std::array { 4u, 16u, 4u }, 16, 128, 0);
+        check(lod_knn_query, std::array { 16u, 4u, 4u, 4u }, 24, 64, 64 * 64 * 4);
+        check(lod_edge_cost, std::array { 16u, 4u, 4u, 4u, 4u, 4u }, 32, 128, 0);
+        check(lod_match, std::array { 4u, 4u, 4u, 4u, 4u, 4u, 4u, 4u, 4u, 4u, 4u }, 20, 128, 0);
+        check(lod_merge_geom, std::array { 16u, 4u, 4u, 16u, 4u }, 20, 128, 0);
+        check(lod_emit_next, std::array { 16u, 4u, 4u, 4u, 4u, 16u, 4u, 4u, 4u, 4u, 16u, 4u, 4u }, 28, 128, 0);
         std::cout << "Pipeline cache identities and embedded shader ABI contracts passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

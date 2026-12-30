@@ -1,9 +1,10 @@
 #pragma once
-#include <ankerl/unordered_dense.h>
+#include <gpu/context.h>
 #include <io/file.h>
 #include <io/json.h>
 #include <pipeline/path_resolver.h>
 #include <voxel/voxel.h>
+#include <ankerl/unordered_dense.h>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -31,9 +32,12 @@ struct TaskLivenessHint {
 
 class TaskContext {
 public:
-    explicit TaskContext(PathResolver paths = PathResolver());
+    explicit TaskContext(
+        PathResolver paths = PathResolver(), ComputeBackend default_backend = ComputeBackend::Gpu
+    );
     ~TaskContext();
     const PathResolver paths;
+    ComputeBackend default_backend = ComputeBackend::Gpu;
     const Resource& input(const io::Json& config) const;
     const SplatPtr& splat_ptr(const io::Json& config) const;
     splat::Splat take_splat(const io::Json& config);

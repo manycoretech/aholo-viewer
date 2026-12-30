@@ -39,7 +39,7 @@ public:
     explicit Device(uint32_t index);
     ~Device() override;
     ComputeLimits limits() const override;
-    size_t available_memory() const override;
+    MemoryInfo memory_info() const override;
     size_t allocation_bytes() const override;
     std::unique_ptr<detail::BackendBuffer> create_buffer(size_t size, BufferMemory memory, bool within_budget) override;
     std::unique_ptr<detail::BackendPipeline> create_pipeline(const ComputeShader& shader) override;
@@ -59,6 +59,7 @@ private:
     wil::com_ptr<D3D12MA::Allocator> allocator_;
     wil::com_ptr<ID3D12RootSignature> fill_root_signature_;
     wil::com_ptr<ID3D12PipelineState> fill_pso_;
+    DeviceInfo info_ {};
     DWORD callback_cookie_ = 0;
 };
 } // namespace splat_transform::gpu::d3d12

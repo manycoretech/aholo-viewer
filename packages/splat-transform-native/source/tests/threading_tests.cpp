@@ -297,7 +297,7 @@ int main(int argc, char** argv) {
             }
             bool broken_promise = false;
             try {
-                cancelled.get();
+                (void)cancelled.get();
             } catch (const std::future_error& error) {
                 broken_promise = error.code() == std::make_error_code(std::future_errc::broken_promise);
             }

@@ -20,29 +20,58 @@ ARG NODE_VERSION=24
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Clang uses compiler-rt builtins with GCC 12's standard library and unwinder;
+# Clang 23 uses LLVM libc++, libc++abi, libunwind, and compiler-rt builtins;
 # the executable links those runtimes statically. glibc and the user-installed
 # Vulkan loader remain external.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        autoconf automake build-essential ca-certificates curl g++-12 git gnupg libtool lsb-release \
+        autoconf automake build-essential ca-certificates curl git gnupg libtool lsb-release \
         nasm perl pkg-config python3 python-is-python3 software-properties-common \
         unzip wget xz-utils zip \
     && rm -rf /var/lib/apt/lists/*
 
-# clang-21 from the official apt.llvm.org script, same as the old runner setup.
+# clang-23 and LLVM C++ runtimes from the official apt.llvm.org script.
+# Configure clang++.cfg before vcpkg bootstrap so both vcpkg ports and the
+# CMake build compile C++ against LLVM libc++ (std::__1 ABI), while C
+# invocations (cc/clang) remain unaffected.
 RUN wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh \
     && chmod +x /tmp/llvm.sh \
-    && /tmp/llvm.sh 21 \
-    && apt-get install -y --no-install-recommends libclang-rt-21-dev \
-    && rm /tmp/llvm.sh \
-    && update-alternatives --install /usr/bin/clang clang /usr/bin/clang-21 20 \
-    && update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-21 20 \
-    && update-alternatives --install /usr/bin/cc cc /usr/bin/clang-21 20 \
-    && update-alternatives --install /usr/bin/c++ c++ /usr/bin/clang++-21 20 \
-    && update-alternatives --set clang /usr/bin/clang-21 \
-    && update-alternatives --set clang++ /usr/bin/clang++-21 \
-    && update-alternatives --set cc /usr/bin/clang-21 \
-    && update-alternatives --set c++ /usr/bin/clang++-21
+    && /tmp/llvm.sh 23 \
+    && apt-get install -y --no-install-recommends \
+        libclang-rt-23-dev libc++-23-dev libc++abi-23-dev libunwind-23-dev \
+    && rm -rf /tmp/llvm.sh /var/lib/apt/lists/* \
+    && printf '%s\n' '-stdlib=libc++' > /usr/lib/llvm-23/bin/clang++.cfg \
+    && update-alternatives --install /usr/bin/clang clang /usr/bin/clang-23 20 \
+    && update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-23 20 \
+    && update-alternatives --install /usr/bin/cc cc /usr/bin/clang-23 20 \
+    && update-alternatives --install /usr/bin/c++ c++ /usr/bin/clang++-23 20 \
+    && update-alternatives --set clang /usr/bin/clang-23 \
+    && update-alternatives --set clang++ /usr/bin/clang++-23 \
+    && update-alternatives --set cc /usr/bin/clang-23 \
+    && update-alternatives --set c++ /usr/bin/clang++-23 \
+    && printf '%s\n' \
+        '#include <sstream>' \
+        '#include <stdexcept>' \
+        '#include <string>' \
+        '#include <vector>' \
+        '#ifndef _LIBCPP_VERSION' \
+        '#error "Expected LLVM libc++ from clang++.cfg"' \
+        '#endif' \
+        'int main() {' \
+        '    std::vector<std::string> v = {"clang", "23", "libc++"};' \
+        '    std::ostringstream oss;' \
+        '    for (const auto& s : v) { oss << s; }' \
+        '    try { throw std::runtime_error(oss.str()); }' \
+        '    catch (const std::exception& e) { return std::string(e.what()) == "clang23libc++" ? 0 : 1; }' \
+        '}' > /tmp/check_libcxx.cpp \
+    && /usr/bin/c++ -std=c++20 \
+        --rtlib=compiler-rt --unwindlib=libunwind \
+        -Wl,--exclude-libs,ALL -static-libstdc++ -static-libgcc \
+        /tmp/check_libcxx.cpp -pthread -o /tmp/check_libcxx \
+    && /tmp/check_libcxx \
+    && ! readelf -d /tmp/check_libcxx | grep -E 'NEEDED.*(libc\+\+|libstdc\+\+|libunwind|libgcc_s)' \
+    && ! readelf --version-info /tmp/check_libcxx | grep -E 'GLIBCXX_|CXXABI_' \
+    && [ "$(readelf -Ws /tmp/check_libcxx | grep -c '__1')" -gt 0 ] \
+    && rm -f /tmp/check_libcxx.cpp /tmp/check_libcxx
 
 # CMake from the official Kitware release binaries.
 # Docker's TARGETARCH is amd64/arm64; Kitware's assets use x86_64/aarch64.

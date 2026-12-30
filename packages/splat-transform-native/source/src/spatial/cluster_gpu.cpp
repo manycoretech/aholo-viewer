@@ -2,65 +2,15 @@
 #include "cluster_schedule.h"
 #include <gpu/compute.h>
 #include <shaders/cluster.h>
-#include <storage/tiered_cache.h>
 #include <utility/logger.h>
 #include <utility/parallel.h>
-#include <utility/string.h>
+#include <storage/tiered_cache.h>
 #include <algorithm>
 #include <chrono>
 #include <deque>
 #include <limits>
 
 namespace splat_transform::spatial {
-bool is_unified_memory_gpu(const gpu::DeviceInfo& info) noexcept {
-#if defined(__APPLE__)
-    (void)info;
-    return true;
-#else
-    if (info.vendor_id == 0x106Bu || info.vendor_id == 0x1414u || info.vendor_id == 0x10005u ||
-        info.vendor_id == 0x4D4F4351u || info.vendor_id == 0x5143u) {
-        return true;
-    }
-    const auto lower_name = utility::lower(info.name);
-    if (lower_name.find("llvmpipe") != std::string::npos ||
-        lower_name.find("swiftshader") != std::string::npos ||
-        lower_name.find("basic render") != std::string::npos ||
-        lower_name.find("uhd graphics") != std::string::npos ||
-        lower_name.find("iris") != std::string::npos ||
-        lower_name.find("hd graphics") != std::string::npos ||
-        lower_name.find("arc(tm) graphics") != std::string::npos ||
-        lower_name.find("arc graphics") != std::string::npos ||
-        lower_name.find("arc(tm) 130v") != std::string::npos ||
-        lower_name.find("arc(tm) 140v") != std::string::npos ||
-        lower_name.find("arc(tm) 130t") != std::string::npos ||
-        lower_name.find("arc(tm) 140t") != std::string::npos ||
-        lower_name.find("radeon(tm) graphics") != std::string::npos ||
-        lower_name.find("radeon graphics") != std::string::npos ||
-        lower_name.find("radeon(tm) vega") != std::string::npos ||
-        lower_name.find("adreno") != std::string::npos ||
-        lower_name.find("qualcomm") != std::string::npos ||
-        lower_name.find("mali") != std::string::npos ||
-        lower_name.find("freedreno") != std::string::npos ||
-        lower_name.find("panfrost") != std::string::npos ||
-        lower_name.find("apple ") != std::string::npos) {
-        return true;
-    }
-    if (info.vendor_id == 0x1002u && lower_name.find("radeon") != std::string::npos &&
-        lower_name.find(" rx ") == std::string::npos) {
-        return lower_name.find("660m") != std::string::npos ||
-               lower_name.find("680m") != std::string::npos ||
-               lower_name.find("740m") != std::string::npos ||
-               lower_name.find("760m") != std::string::npos ||
-               lower_name.find("780m") != std::string::npos ||
-               lower_name.find("880m") != std::string::npos ||
-               lower_name.find("890m") != std::string::npos ||
-               lower_name.find("8050s") != std::string::npos ||
-               lower_name.find("8060s") != std::string::npos;
-    }
-    return false;
-#endif
-}
-
 size_t cluster_tile(const gpu::ComputeDevice& device, size_t stride) {
     size_t tile = 128;
     while (tile * (stride + 1) * sizeof(float) > device.limits().shared_memory_bytes && tile > 1) {
@@ -165,7 +115,7 @@ struct ClusterSession::Impl {
         }
         this->tile_ = cluster_tile(this->device_, this->stride_);
         this->pipeline_ = make_cluster_pipeline(this->device_, this->stride_, this->tile_);
-        this->uma_ = is_unified_memory_gpu(this->device_.info());
+        this->uma_ = this->device_.info().unified_memory;
         auto cache = storage::TieredCache::current();
         size_t budget = this->device_.available_memory();
         if (this->uma_ && !cache->budget().is_unlimited()) {
@@ -229,7 +179,7 @@ struct ClusterSession::Impl {
     }
     ~Impl() {
         // The task owns all in-flight resources, including on exception paths.
-        drain_quietly(this->queue_);
+        gpu::drain_quietly(this->queue_);
     }
     void assign(
         const Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>& centroids,
@@ -348,7 +298,7 @@ struct ClusterSession::Impl {
         }
     } catch (...) {
         // Finish borrowed resources before propagating a task failure or retry.
-        drain_quietly(this->queue_);
+        gpu::drain_quietly(this->queue_);
         throw;
     }
 
@@ -438,7 +388,7 @@ private:
                     this->queue_.wait_cpu(this->fence_, value);
                 } catch (...) {
                     // Retire borrowed commands/pipelines before local owners unwind.
-                    drain_quietly(this->queue_);
+                    gpu::drain_quietly(this->queue_);
                     throw;
                 }
                 const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -533,7 +483,7 @@ private:
         const bool allow_alt =
             this->cached_points_.size() > 1 && !this->uma_ &&
             (!cache || cache->budget().is_unlimited() ||
-             cache->budget().headroom_bytes() >= this->initial_upload_.size());
+                cache->budget().headroom_bytes() >= this->initial_upload_.size());
         if (allow_alt) {
             try {
                 if (cache) {
@@ -579,7 +529,7 @@ private:
             }
         } catch (...) {
             // Constructor failure must finish borrowed local recordings and staging buffers.
-            drain_quietly(this->queue_);
+            gpu::drain_quietly(this->queue_);
             throw;
         }
         this->initial_upload_ = {};

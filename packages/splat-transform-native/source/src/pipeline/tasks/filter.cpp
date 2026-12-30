@@ -18,6 +18,9 @@ enum class FilterMode {
 };
 constexpr std::array<std::string_view, 4> names { "box", "sphere", "cluster", "floaters" };
 
+ComputeBackend filter_backend(const Json& config, ComputeBackend default_backend) {
+    return parse_compute_backend(config, default_backend, "Filter");
+}
 FilterMode filter_mode(const Json& config) {
     return parse_enum<FilterMode>(
         config.at("mode"), names, "Filter mode must be box, sphere, cluster, floaters, or 0 through 3"
@@ -62,6 +65,7 @@ std::vector<uint32_t> select_hot_pages(const splat::Splat& source, Predicate&& k
 } // namespace
 
 void FilterTask::exec(const Json& config, TaskContext& context) const {
+    const auto backend = filter_backend(config, context.default_backend);
     const auto p = filter_mode(config);
     const auto& obj = options(config, p);
     const auto& source = *context.splat_ptr(config);
@@ -95,7 +99,7 @@ void FilterTask::exec(const Json& config, TaskContext& context) const {
             auto grid = context.find_grid(config, spec);
             const bool reused = grid != nullptr;
             if (!grid) {
-                grid = &context.store_grid(config, voxel::generate_occupancy(source, spec));
+                grid = &context.store_grid(config, voxel::generate_occupancy(source, spec, backend));
             }
             utility::logger().info(
                 "Filter ", reused ? "reusing" : "generating",

@@ -2,6 +2,7 @@
 #include <gpu/context.h>
 #include <shaders/compact.h>
 #include <shaders/expand.h>
+#include <utility/string.h>
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -502,6 +503,48 @@ void borrowed_device_views(const gpu::ComputeDevice& device) {
     }
     require(device.allocation_bytes() == initial, "Borrowed device view retained task resources");
 }
+void memory_contracts(const gpu::ComputeDevice& device) {
+    const auto before = device.memory_info();
+    const size_t avail = device.available_memory();
+    const auto after = device.memory_info();
+    require(before.budget_bytes > 0 && after.budget_bytes > 0, "Device memory budget must be positive");
+    require(
+        before.available_bytes <= before.budget_bytes && after.available_bytes <= after.budget_bytes,
+        "Available device memory cannot exceed total budget"
+    );
+    const size_t expected_before =
+        before.budget_bytes > before.used_bytes ? before.budget_bytes - before.used_bytes : 0;
+    const size_t expected_after = after.budget_bytes > after.used_bytes ? after.budget_bytes - after.used_bytes : 0;
+    require(
+        before.available_bytes == expected_before && after.available_bytes == expected_after,
+        "MemoryInfo::available_bytes disagreed with budget - used"
+    );
+    require(avail <= std::max(before.budget_bytes, after.budget_bytes), "available_memory() exceeded budget_bytes");
+    if (before.budget_bytes == after.budget_bytes && before.used_bytes == after.used_bytes) {
+        require(avail == before.available_bytes, "available_memory() disagreed with memory_info().available_bytes");
+    } else {
+        const size_t lo = std::min(before.available_bytes, after.available_bytes);
+        const size_t hi = std::max(before.available_bytes, after.available_bytes);
+        const size_t tolerance = std::max<size_t>(256ULL * 1024 * 1024, before.budget_bytes / 4);
+        require(
+            avail + tolerance >= lo && avail <= hi + tolerance,
+            "available_memory() was inconsistent with surrounding memory_info().available_bytes snapshots"
+        );
+    }
+    const auto& info = device.info();
+    require(
+        before.unified_memory == info.unified_memory && after.unified_memory == info.unified_memory,
+        "MemoryInfo::unified_memory disagreed with ComputeDevice::info().unified_memory"
+    );
+    const auto lower_name = utility::lower(info.name);
+    if (lower_name.find("warp") != std::string::npos || lower_name.find("basic render") != std::string::npos ||
+        lower_name.find("llvmpipe") != std::string::npos || lower_name.find("lavapipe") != std::string::npos) {
+        require(info.unified_memory, "Software rasterizer/compute adapter must report unified_memory == true");
+    }
+    if (lower_name.find("rtx") != std::string::npos || lower_name.find("radeon rx") != std::string::npos) {
+        require(!info.unified_memory, "Discrete GPU adapter must report unified_memory == false (even with ReBAR)");
+    }
+}
 void verify_device(const gpu::DeviceInfo& expected) {
     {
         gpu::DeviceGuard owner;
@@ -510,9 +553,10 @@ void verify_device(const gpu::DeviceInfo& expected) {
         const auto& info = device.info();
         require(
             info.index == expected.index && info.api == expected.api && info.name == expected.name &&
-                info.uuid == expected.uuid,
+                info.uuid == expected.uuid && info.unified_memory == expected.unified_memory,
             "ComputeDevice::info() disagreed with enumerate_devices()"
         );
+        memory_contracts(device);
         transfers_and_lifetimes(device);
         explicit_command_reset(device);
         pipeline_bindings(device);

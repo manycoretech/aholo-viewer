@@ -1,4 +1,5 @@
 #include "voxel/voxelize.h"
+#include <gpu/context.h>
 #include <io/json.h>
 #include <spatial/sh_rotation.h>
 #include <splat/splat_lod.h>
@@ -17,6 +18,9 @@
 
 using namespace splat_transform;
 namespace {
+static_assert(!splat::lod::requires_gpu(splat::lod::BackendType::Cpu));
+static_assert(splat::lod::requires_gpu(splat::lod::BackendType::Gpu));
+
 void require(bool condition, const char* message) {
     if (!condition) {
         throw std::runtime_error(message);
@@ -30,11 +34,18 @@ void center_bounds() {
         "Bounds JSON changed its array schema"
     );
     constexpr std::array levels { splat::lod::SplatLevelParameters { 1.0f, 1.0f } };
-    const auto lod = splat::lod::generate_blocked_lod({}, levels, 1, splat::block::SplitNormal::None);
-    require(
-        lod.blocks.size() == 1 && lod.blocks[0].bounds.min().isZero(0) && lod.blocks[0].bounds.max().isZero(0),
-        "Empty LOD metadata must keep zero bounds"
-    );
+    for (const auto backend : { splat::lod::BackendType::Cpu, splat::lod::BackendType::Gpu }) {
+        const auto lod =
+            splat::lod::generate_blocked_lod({}, levels, 1, splat::block::SplitNormal::None, true, backend);
+        require(
+            lod.blocks.size() == 1 && lod.blocks[0].bounds.min().isZero(0) && lod.blocks[0].bounds.max().isZero(0),
+            "Empty LOD metadata must keep zero bounds"
+        );
+        require(
+            splat::lod::generate_single_lod({}, 100, splat::block::SplitNormal::None, backend).empty(),
+            "Empty single LOD must remain empty"
+        );
+    }
     splat::Splat data(5, 0);
     data.set_mean(0, { -2, 3, 7 });
     data.set_mean(1, { 4, -1, 5 });
@@ -209,60 +220,66 @@ void compact_block_bounds() {
         );
     }
 
-    // Extreme-scale LOD reduction must not throw NaN decomposition errors.
-    for (const float extreme_scale : { 1e-20f, 1e15f }) {
-        splat::Splat extreme(2100, 0);
-        for (size_t i = 0; i < extreme.size(); ++i) {
-            extreme.set_mean(i, { static_cast<float>(i % 50) * 0.1f, static_cast<float>(i / 50) * 0.1f, 0.0f });
-            extreme.set_scale(i, { extreme_scale, extreme_scale, extreme_scale });
-            extreme.set_opacity(i, 0.8f);
-        }
-        const auto reduced = splat::lod::generate_single_lod(std::move(extreme), 1000);
-        for (size_t i = 0; i < reduced.size(); ++i) {
-            require(reduced.get(i).validate(0.005f), "Extreme-scale LOD emitted an invalid Gaussian");
+    // Extreme-scale LOD reduction must not throw NaN decomposition errors on either CPU or GPU backend.
+    for (const auto backend : { splat::lod::BackendType::Cpu, splat::lod::BackendType::Gpu }) {
+        for (const float extreme_scale : { 1e-20f, 1e15f }) {
+            splat::Splat extreme(2100, 0);
+            for (size_t i = 0; i < extreme.size(); ++i) {
+                extreme.set_mean(i, { static_cast<float>(i % 50) * 0.1f, static_cast<float>(i / 50) * 0.1f, 0.0f });
+                extreme.set_scale(i, { extreme_scale, extreme_scale, extreme_scale });
+                extreme.set_opacity(i, 0.8f);
+            }
+            const auto reduced = splat::lod::generate_single_lod(
+                std::move(extreme), 1000, splat::block::SplitNormal::None, backend
+            );
+            for (size_t i = 0; i < reduced.size(); ++i) {
+                require(reduced.get(i).validate(0.005f), "Extreme-scale LOD emitted an invalid Gaussian");
+            }
         }
     }
 
     // Split <= 2000 leaf with !retain_base_level prunes low-opacity splats; 0-survivor block emits no 0-row chunk.
-    {
-        splat::Splat mixed(2600, 0);
-        for (size_t i = 0; i < mixed.size(); ++i) {
-            const bool small_leaf = i >= 2200;
-            mixed.set_mean(i, { small_leaf ? 50.0f : -50.0f, static_cast<float>(i % 32) * 0.05f, 0.0f });
-            mixed.set_scale(i, { 0.05f, 0.05f, 0.05f });
-            mixed.set_opacity(i, (small_leaf && (i % 2 == 0)) ? 0.001f : 0.8f);
-        }
-        constexpr std::array levels {
-            splat::lod::SplatLevelParameters { 1.0f, 1.0f },
-            splat::lod::SplatLevelParameters { 0.5f, 1.0f }
-        };
-        const auto blocked = splat::lod::generate_blocked_lod(
-            std::move(mixed), levels, 0.85f, splat::block::SplitNormal::None, false
-        );
-        require(blocked.blocks.size() == 2, "Mixed leaf test did not produce two blocks");
-        for (const auto& block : blocked.blocks) {
-            const auto& level1 = blocked.splats[block.references[1]];
-            for (size_t i = 0; i < level1.size(); ++i) {
-                require(level1.opacity(i) >= 0.005f, "Split <= 2000 leaf leaked low-opacity splats");
+    for (const auto backend : { splat::lod::BackendType::Cpu, splat::lod::BackendType::Gpu }) {
+        {
+            splat::Splat mixed(2600, 0);
+            for (size_t i = 0; i < mixed.size(); ++i) {
+                const bool small_leaf = i >= 2200;
+                mixed.set_mean(i, { small_leaf ? 50.0f : -50.0f, static_cast<float>(i % 32) * 0.05f, 0.0f });
+                mixed.set_scale(i, { 0.05f, 0.05f, 0.05f });
+                mixed.set_opacity(i, (small_leaf && (i % 2 == 0)) ? 0.001f : 0.8f);
+            }
+            constexpr std::array levels {
+                splat::lod::SplatLevelParameters { 1.0f, 1.0f },
+                splat::lod::SplatLevelParameters { 0.5f, 1.0f }
+            };
+            const auto blocked = splat::lod::generate_blocked_lod(
+                std::move(mixed), levels, 0.85f, splat::block::SplitNormal::None, false, backend
+            );
+            require(blocked.blocks.size() == 2, "Mixed leaf test did not produce two blocks");
+            for (const auto& block : blocked.blocks) {
+                const auto& level1 = blocked.splats[block.references[1]];
+                for (size_t i = 0; i < level1.size(); ++i) {
+                    require(level1.opacity(i) >= 0.005f, "Split <= 2000 leaf leaked low-opacity splats");
+                }
             }
         }
-    }
-    {
-        splat::Splat invisible(2200, 0);
-        for (size_t i = 0; i < invisible.size(); ++i) {
-            invisible.set_mean(i, { static_cast<float>(i) * 0.01f, 0.0f, 0.0f });
-            invisible.set_scale(i, { 0.05f, 0.05f, 0.05f });
-            invisible.set_opacity(i, 0.001f);
-        }
-        constexpr std::array levels {
-            splat::lod::SplatLevelParameters { 1.0f, 1.0f },
-            splat::lod::SplatLevelParameters { 0.5f, 1.0f }
-        };
-        const auto blocked = splat::lod::generate_blocked_lod(
-            std::move(invisible), levels, 1.0f, splat::block::SplitNormal::None, true
-        );
-        for (const auto& s : blocked.splats) {
-            require(!s.empty(), "generate_blocked_lod pushed an empty 0-row chunk");
+        {
+            splat::Splat invisible(2200, 0);
+            for (size_t i = 0; i < invisible.size(); ++i) {
+                invisible.set_mean(i, { static_cast<float>(i) * 0.01f, 0.0f, 0.0f });
+                invisible.set_scale(i, { 0.05f, 0.05f, 0.05f });
+                invisible.set_opacity(i, 0.001f);
+            }
+            constexpr std::array levels {
+                splat::lod::SplatLevelParameters { 1.0f, 1.0f },
+                splat::lod::SplatLevelParameters { 0.5f, 1.0f }
+            };
+            const auto blocked = splat::lod::generate_blocked_lod(
+                std::move(invisible), levels, 1.0f, splat::block::SplitNormal::None, true, backend
+            );
+            for (const auto& s : blocked.splats) {
+                require(!s.empty(), "generate_blocked_lod pushed an empty 0-row chunk");
+            }
         }
     }
 }
@@ -472,7 +489,7 @@ void voxel_selection() {
         }
         source.set_opacity(10, voxel::ALPHA_THRESHOLD);
         const auto original = source;
-        for (const std::vector<uint32_t> indices :
+        for (const std::vector<uint32_t>& indices :
             { std::vector<uint32_t> {}, { 0, 3, 5, 7, 11 }, { 1, 2, 4, 6, 8, 9, 10 }, { 0, 2, 3, 4, 7, 10, 11 } }) {
             auto actual = voxel::prepare(source);
             const auto* allocation = actual.gaussians.data();
@@ -893,118 +910,163 @@ void lod_memory_limit_warning() {
         splat::lod::SplatLevelParameters { 0.5f, 1.0f }
     };
 
-    // Tiny budget (512 KiB < ~1.5 MiB working set per 2100-row block): warns once across 2 blocks and completes cleanly.
-    std::string blocked_tiny_err;
-    std::array<size_t, 2> blocked_tiny_sizes {};
-    {
-        storage::ScopedCacheScope scope(storage::TieredCacheConfig { .memory_limit_bytes = 512ULL * 1024ULL, .cache_dir = {} });
-        splat::lod::BlockedSplat lod;
-        {
-            ScopedCerrCapture cerr_capture;
-            lod = splat::lod::generate_blocked_lod(
-                make_two_cluster_cloud(), levels, 0.5f, splat::block::SplitNormal::None, /*retain_base_level=*/true
-            );
-            blocked_tiny_err = cerr_capture.str();
-        }
-        require(lod.blocks.size() == 2, "Two-cluster LOD under tiny budget must keep 2 blocks");
-        for (size_t b = 0; b < lod.blocks.size(); ++b) {
-            const auto& reduced = lod.splats[lod.blocks[b].references[1]];
-            blocked_tiny_sizes[b] = reduced.size();
-            require(reduced.size() > 0 && reduced.size() <= 1050, "Tiny-budget blocked LOD failed to reduce block");
-            for (size_t i = 0; i < reduced.size(); ++i) {
-                require(reduced.get(i).validate(0.005f), "Tiny-budget blocked LOD emitted invalid Gaussian");
+    struct TestMode {
+        splat::lod::BackendType backend;
+        uint32_t gpu_index = 0;
+    };
+    std::vector<TestMode> modes { { splat::lod::BackendType::Cpu, 0 } };
+    const auto devices = gpu::enumerate_devices();
+    modes.push_back({ splat::lod::BackendType::Gpu, 0 });
+    if (!devices.empty() && !devices[0].unified_memory) {
+        for (const auto& dev : devices) {
+            if (dev.unified_memory) {
+                modes.push_back({ splat::lod::BackendType::Gpu, dev.index });
+                break;
             }
         }
     }
-    const auto blocked_warn_pos = blocked_tiny_err.find("exceeds memoryLimit");
-    require(
-        blocked_warn_pos != std::string::npos &&
-            blocked_tiny_err.find("exceeds memoryLimit", blocked_warn_pos + 1) == std::string::npos &&
-            blocked_tiny_err.find("maxChunkCounts") != std::string::npos,
-        "Blocked LOD under tiny memoryLimit must emit exceeds memoryLimit + maxChunkCounts warning once"
-    );
+    struct RestoreDefaultDevice {
+        bool has_devices = false;
+        ~RestoreDefaultDevice() {
+            if (this->has_devices) {
+                gpu::select_device(0);
+            }
+        }
+    } restore_device { !devices.empty() };
 
-    // Unsplit generate_single_lod under tiny budget warns once (without maxChunkCounts) and completes cleanly.
-    std::string single_tiny_err;
-    size_t single_tiny_size = 0;
-    {
-        storage::ScopedCacheScope scope(storage::TieredCacheConfig { .memory_limit_bytes = 512ULL * 1024ULL, .cache_dir = {} });
-        splat::Splat reduced;
+    for (const auto [backend, gpu_index] : modes) {
+        if (backend == splat::lod::BackendType::Gpu && !devices.empty()) {
+            gpu::select_device(gpu_index);
+        }
+        // Tiny budget (512 KiB < ~1.5 MiB working set per 2100-row block): warns once across 2 blocks and completes cleanly.
+        std::string blocked_tiny_err;
+        std::array<size_t, 2> blocked_tiny_sizes {};
         {
-            ScopedCerrCapture cerr_capture;
-            reduced = splat::lod::generate_single_lod(make_single_cloud(), 1200);
-            single_tiny_err = cerr_capture.str();
+            storage::ScopedCacheScope scope(
+                storage::TieredCacheConfig { .memory_limit_bytes = 512ULL * 1024ULL, .cache_dir = {} }
+            );
+            splat::lod::BlockedSplat lod;
+            {
+                ScopedCerrCapture cerr_capture;
+                lod = splat::lod::generate_blocked_lod(
+                    make_two_cluster_cloud(), levels, 0.5f, splat::block::SplitNormal::None, /*retain_base_level=*/true,
+                    backend
+                );
+                blocked_tiny_err = cerr_capture.str();
+            }
+            require(lod.blocks.size() == 2, "Two-cluster LOD under tiny budget must keep 2 blocks");
+            for (size_t b = 0; b < lod.blocks.size(); ++b) {
+                const auto& reduced = lod.splats[lod.blocks[b].references[1]];
+                blocked_tiny_sizes[b] = reduced.size();
+                require(reduced.size() > 0 && reduced.size() <= 1050, "Tiny-budget blocked LOD failed to reduce block");
+                for (size_t i = 0; i < reduced.size(); ++i) {
+                    require(reduced.get(i).validate(0.005f), "Tiny-budget blocked LOD emitted invalid Gaussian");
+                }
+            }
         }
-        single_tiny_size = reduced.size();
-        require(single_tiny_size > 0 && single_tiny_size <= 1200, "Tiny-budget single LOD failed to reduce");
-        for (size_t i = 0; i < reduced.size(); ++i) {
-            require(reduced.get(i).validate(0.005f), "Tiny-budget single LOD emitted invalid Gaussian");
-        }
-    }
-    const auto single_warn_pos = single_tiny_err.find("exceeds memoryLimit");
-    require(
-        single_warn_pos != std::string::npos &&
-            single_tiny_err.find("exceeds memoryLimit", single_warn_pos + 1) == std::string::npos &&
-            single_tiny_err.find("maxChunkCounts") == std::string::npos,
-        "Single LOD under tiny memoryLimit must emit exceeds memoryLimit warning once without maxChunkCounts"
-    );
+        const auto blocked_warn_pos = blocked_tiny_err.find("exceeds memoryLimit");
+        require(
+            blocked_warn_pos != std::string::npos &&
+                blocked_tiny_err.find("exceeds memoryLimit", blocked_warn_pos + 1) == std::string::npos &&
+                blocked_tiny_err.find("maxChunkCounts") != std::string::npos,
+            "Blocked LOD under tiny memoryLimit must emit exceeds memoryLimit + maxChunkCounts warning once"
+        );
 
-    // Intermediate budget (1.25 MiB: above ~837 KiB mean warning estimate, below ~1,477 KiB admission estimate
-    // per 2100-row SH0 block): serializes blocks safely while emitting no user-facing warning.
-    std::string intermediate_err;
-    {
-        storage::ScopedCacheScope scope(storage::TieredCacheConfig { .memory_limit_bytes = 1280ULL * 1024ULL, .cache_dir = {} });
-        splat::lod::BlockedSplat blocked;
+        // Unsplit generate_single_lod under tiny budget warns once (without maxChunkCounts) and completes cleanly.
+        std::string single_tiny_err;
+        size_t single_tiny_size = 0;
         {
-            ScopedCerrCapture cerr_capture;
-            blocked = splat::lod::generate_blocked_lod(
-                make_two_cluster_cloud(), levels, 0.5f, splat::block::SplitNormal::None, /*retain_base_level=*/true
+            storage::ScopedCacheScope scope(
+                storage::TieredCacheConfig { .memory_limit_bytes = 512ULL * 1024ULL, .cache_dir = {} }
             );
-            intermediate_err = cerr_capture.str();
+            splat::Splat reduced;
+            {
+                ScopedCerrCapture cerr_capture;
+                reduced = splat::lod::generate_single_lod(
+                    make_single_cloud(), 1200, splat::block::SplitNormal::None, backend
+                );
+                single_tiny_err = cerr_capture.str();
+            }
+            single_tiny_size = reduced.size();
+            require(single_tiny_size > 0 && single_tiny_size <= 1200, "Tiny-budget single LOD failed to reduce");
+            for (size_t i = 0; i < reduced.size(); ++i) {
+                require(reduced.get(i).validate(0.005f), "Tiny-budget single LOD emitted invalid Gaussian");
+            }
         }
-        require(blocked.blocks.size() == 2, "Intermediate-budget blocked LOD block count mismatch");
-        for (size_t b = 0; b < blocked.blocks.size(); ++b) {
-            require(
-                blocked.splats[blocked.blocks[b].references[1]].size() == blocked_tiny_sizes[b],
-                "Intermediate-budget blocked LOD count diverged from tiny-budget run"
-            );
-        }
-    }
-    require(
-        intermediate_err.find("exceeds memoryLimit") == std::string::npos,
-        "Intermediate memoryLimit above mean working-set estimate must not emit exceeds memoryLimit warning"
-    );
+        const auto single_warn_pos = single_tiny_err.find("exceeds memoryLimit");
+        require(
+            single_warn_pos != std::string::npos &&
+                single_tiny_err.find("exceeds memoryLimit", single_warn_pos + 1) == std::string::npos &&
+                single_tiny_err.find("maxChunkCounts") == std::string::npos,
+            "Single LOD under tiny memoryLimit must emit exceeds memoryLimit warning once without maxChunkCounts"
+        );
 
-    // Sufficient budget (64 MiB) matches tiny-budget counts and emits no warning.
-    std::string sufficient_err;
-    {
-        storage::ScopedCacheScope scope(storage::TieredCacheConfig { .memory_limit_bytes = 64ULL * 1024ULL * 1024ULL, .cache_dir = {} });
-        splat::lod::BlockedSplat blocked;
-        splat::Splat single;
+        // Intermediate budget (1.25 MiB: above ~837 KiB mean warning estimate, below ~1,477 KiB admission estimate
+        // per 2100-row SH0 block): serializes blocks safely while emitting no user-facing warning.
+        std::string intermediate_err;
         {
-            ScopedCerrCapture cerr_capture;
-            blocked = splat::lod::generate_blocked_lod(
-                make_two_cluster_cloud(), levels, 0.5f, splat::block::SplitNormal::None, /*retain_base_level=*/true
+            storage::ScopedCacheScope scope(
+                storage::TieredCacheConfig { .memory_limit_bytes = 1280ULL * 1024ULL, .cache_dir = {} }
             );
-            single = splat::lod::generate_single_lod(make_single_cloud(), 1200);
-            sufficient_err = cerr_capture.str();
+            splat::lod::BlockedSplat blocked;
+            {
+                ScopedCerrCapture cerr_capture;
+                blocked = splat::lod::generate_blocked_lod(
+                    make_two_cluster_cloud(), levels, 0.5f, splat::block::SplitNormal::None, /*retain_base_level=*/true,
+                    backend
+                );
+                intermediate_err = cerr_capture.str();
+            }
+            require(blocked.blocks.size() == 2, "Intermediate-budget blocked LOD block count mismatch");
+            for (size_t b = 0; b < blocked.blocks.size(); ++b) {
+                require(
+                    blocked.splats[blocked.blocks[b].references[1]].size() == blocked_tiny_sizes[b],
+                    "Intermediate-budget blocked LOD count diverged from tiny-budget run"
+                );
+            }
         }
-        require(blocked.blocks.size() == 2, "Sufficient-budget blocked LOD block count mismatch");
-        for (size_t b = 0; b < blocked.blocks.size(); ++b) {
-            require(
-                blocked.splats[blocked.blocks[b].references[1]].size() == blocked_tiny_sizes[b],
-                "Tiny-budget blocked LOD count diverged from sufficient-budget run"
+        require(
+            intermediate_err.find("exceeds memoryLimit") == std::string::npos,
+            "Intermediate memoryLimit above mean working-set estimate must not emit exceeds memoryLimit warning"
+        );
+
+        // Sufficient budget (64 MiB) matches tiny-budget counts and emits no warning.
+        std::string sufficient_err;
+        {
+            storage::ScopedCacheScope scope(
+                storage::TieredCacheConfig { .memory_limit_bytes = 64ULL * 1024ULL * 1024ULL, .cache_dir = {} }
             );
+            splat::lod::BlockedSplat blocked;
+            splat::Splat single;
+            {
+                ScopedCerrCapture cerr_capture;
+                blocked = splat::lod::generate_blocked_lod(
+                    make_two_cluster_cloud(), levels, 0.5f, splat::block::SplitNormal::None, /*retain_base_level=*/true,
+                    backend
+                );
+                single = splat::lod::generate_single_lod(
+                    make_single_cloud(), 1200, splat::block::SplitNormal::None, backend
+                );
+                sufficient_err = cerr_capture.str();
+            }
+            require(blocked.blocks.size() == 2, "Sufficient-budget blocked LOD block count mismatch");
+            for (size_t b = 0; b < blocked.blocks.size(); ++b) {
+                require(
+                    blocked.splats[blocked.blocks[b].references[1]].size() == blocked_tiny_sizes[b],
+                    "Tiny-budget blocked LOD count diverged from sufficient-budget run"
+                );
+            }
+            require(single.size() == single_tiny_size, "Tiny-budget single LOD count diverged from sufficient-budget run");
         }
-        require(single.size() == single_tiny_size, "Tiny-budget single LOD count diverged from sufficient-budget run");
+        require(
+            sufficient_err.find("exceeds memoryLimit") == std::string::npos,
+            "Sufficient memoryLimit must not emit exceeds memoryLimit warning"
+        );
     }
-    require(
-        sufficient_err.find("exceeds memoryLimit") == std::string::npos,
-        "Sufficient memoryLimit must not emit exceeds memoryLimit warning"
-    );
 }
 } // namespace
 int main() {
+    gpu::DeviceGuard device_guard;
     try {
         center_bounds();
         gaussian_bounds();

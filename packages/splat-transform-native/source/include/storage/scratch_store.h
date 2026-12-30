@@ -18,7 +18,11 @@ struct DiskExtent {
 
 class ScratchStore {
 public:
-    explicit ScratchStore(std::filesystem::path directory = {}, bool enable_compression = true);
+    explicit ScratchStore(
+        std::filesystem::path directory = {},
+        bool enable_compression = true,
+        uint64_t memory_limit_bytes = 0
+    );
     ~ScratchStore() noexcept;
 
     ScratchStore(const ScratchStore&) = delete;

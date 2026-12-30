@@ -146,21 +146,45 @@ struct AdapterEntry {
     DeviceInfo info;
 };
 
-bool supports_enhanced_barriers(ID3D12Device* device) {
-    D3D12_FEATURE_DATA_D3D12_OPTIONS12 options12 {};
-    return SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, &options12, sizeof(options12))) &&
-           options12.EnhancedBarriersSupported == TRUE;
-}
+struct DeviceFeatures {
+    bool supported = false;
+    bool unified_memory = false;
+};
 
-bool supports_shader_model_6_0(ID3D12Device* device) {
+DeviceFeatures query_device_features(ID3D12Device* device, const DXGI_ADAPTER_DESC1& desc) {
     D3D12_FEATURE_DATA_SHADER_MODEL shader_model { D3D_SHADER_MODEL_6_0 };
-    return SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shader_model, sizeof(shader_model))) &&
-           shader_model.HighestShaderModel >= D3D_SHADER_MODEL_6_0;
+    if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shader_model, sizeof(shader_model))) ||
+        shader_model.HighestShaderModel < D3D_SHADER_MODEL_6_0) {
+        return {};
+    }
+    D3D12_FEATURE_DATA_D3D12_OPTIONS1 options1 {};
+    if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &options1, sizeof(options1))) ||
+        options1.WaveOps != TRUE || options1.WaveLaneCountMin < 4) {
+        return {};
+    }
+    D3D12_FEATURE_DATA_D3D12_OPTIONS12 options12 {};
+    if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, &options12, sizeof(options12))) ||
+        options12.EnhancedBarriersSupported != TRUE) {
+        return {};
+    }
+    D3D12_FEATURE_DATA_ARCHITECTURE1 arch1 {};
+    arch1.NodeIndex = 0;
+    const bool has_arch1 =
+        SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, &arch1, sizeof(arch1)));
+    const bool unified_memory = (has_arch1 && arch1.UMA == TRUE) || ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0);
+    return {
+        .supported = true,
+        .unified_memory = unified_memory,
+    };
 }
 
-std::pair<D3D_FEATURE_LEVEL, wil::com_ptr<ID3D12Device10>> probe_adapter(
-    const D3d12Runtime& runtime, IDXGIAdapter1* adapter
-) {
+struct ProbedAdapter {
+    D3D_FEATURE_LEVEL feature_level = static_cast<D3D_FEATURE_LEVEL>(0);
+    wil::com_ptr<ID3D12Device10> device;
+    bool unified_memory = false;
+};
+
+ProbedAdapter probe_adapter(const D3d12Runtime& runtime, IDXGIAdapter1* adapter, const DXGI_ADAPTER_DESC1& desc) {
     constexpr std::array<D3D_FEATURE_LEVEL, 3> LEVELS {
         D3D_FEATURE_LEVEL_12_2,
         D3D_FEATURE_LEVEL_12_1,
@@ -169,13 +193,18 @@ std::pair<D3D_FEATURE_LEVEL, wil::com_ptr<ID3D12Device10>> probe_adapter(
     for (const auto level : LEVELS) {
         wil::com_ptr<ID3D12Device10> device;
         if (SUCCEEDED(runtime.create_device(adapter, level, IID_PPV_ARGS(device.put())))) {
-            if (supports_shader_model_6_0(device.get()) && supports_enhanced_barriers(device.get())) {
-                return { level, std::move(device) };
+            const auto features = query_device_features(device.get(), desc);
+            if (features.supported) {
+                return {
+                    .feature_level = level,
+                    .device = std::move(device),
+                    .unified_memory = features.unified_memory,
+                };
             }
-            return { static_cast<D3D_FEATURE_LEVEL>(0), nullptr };
+            return {};
         }
     }
-    return { static_cast<D3D_FEATURE_LEVEL>(0), nullptr };
+    return {};
 }
 
 bool try_append_adapter(
@@ -186,20 +215,23 @@ bool try_append_adapter(
     std::optional<uint32_t> target_index,
     std::vector<AdapterEntry>& adapters
 ) {
-    auto [level, device] = probe_adapter(runtime, adapter.get());
-    if (level == static_cast<D3D_FEATURE_LEVEL>(0)) {
+    auto probed = probe_adapter(runtime, adapter.get(), desc);
+    if (probed.feature_level == static_cast<D3D_FEATURE_LEVEL>(0)) {
         return false;
     }
     DeviceInfo info {
         .name = wide_to_utf8(desc.Description),
         .api = ApiType::D3D12,
-        .api_version = static_cast<uint32_t>(level),
+        .api_version = static_cast<uint32_t>(probed.feature_level),
         .vendor_id = desc.VendorId,
         .device_id = desc.DeviceId,
         .uuid = std::move(uuid),
+        .unified_memory = probed.unified_memory,
     };
     const bool keep_device = target_index.has_value() && adapters.size() == *target_index;
-    adapters.push_back({ std::move(adapter), keep_device ? std::move(device) : nullptr, level, std::move(info) });
+    adapters.push_back(
+        { std::move(adapter), keep_device ? std::move(probed.device) : nullptr, probed.feature_level, std::move(info) }
+    );
     return keep_device;
 }
 
@@ -376,6 +408,7 @@ Device::Device(uint32_t index) {
     auto& selected = adapters[index];
     this->adapter_ = std::move(selected.adapter);
     this->device_ = std::move(selected.device);
+    this->info_ = selected.info;
 
     if (debug_enabled) {
         if (const auto info_queue = this->device_.try_query<ID3D12InfoQueue1>()) {
@@ -452,11 +485,17 @@ ComputeLimits Device::limits() const {
     };
 }
 
-size_t Device::available_memory() const {
+MemoryInfo Device::memory_info() const {
     D3D12MA::Budget local {};
-    D3D12MA::Budget nonlocal {};
-    this->allocator_->GetBudget(&local, &nonlocal);
-    return local.BudgetBytes > local.UsageBytes ? static_cast<size_t>(local.BudgetBytes - local.UsageBytes) : 0;
+    this->allocator_->GetBudget(&local, nullptr);
+    const size_t available_bytes =
+        local.BudgetBytes > local.UsageBytes ? static_cast<size_t>(local.BudgetBytes - local.UsageBytes) : 0;
+    return {
+        .budget_bytes = static_cast<size_t>(local.BudgetBytes),
+        .used_bytes = static_cast<size_t>(local.UsageBytes),
+        .available_bytes = available_bytes,
+        .unified_memory = this->info_.unified_memory,
+    };
 }
 
 size_t Device::allocation_bytes() const {

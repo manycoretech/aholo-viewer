@@ -97,7 +97,8 @@ bool same_voxel_paths(const io::Json& previous, const io::Json& current) {
     });
 }
 } // namespace
-TaskContext::TaskContext(PathResolver resolver) : paths(std::move(resolver)) {}
+TaskContext::TaskContext(PathResolver resolver, ComputeBackend default_backend)
+    : paths(std::move(resolver)), default_backend(default_backend) {}
 TaskContext::~TaskContext() = default;
 const Resource& TaskContext::input(const io::Json& config) const {
     const auto& resource = this->resources_.at(config.at("input").get<std::string>()).data;
@@ -165,7 +166,7 @@ void TaskContext::set(const io::Json& config, Resource resource, bool inherit_gr
         const bool skip_hash =
             this->liveness_.active &&
             (!this->liveness_.keep_voxel_cache ||
-             (!this->read_sources_.contains(key) && !this->liveness_.has_future_read));
+                (!this->read_sources_.contains(key) && !this->liveness_.has_future_read));
         const uint64_t signature = skip_hash ? 0 : geometry_hash(*std::get<SplatPtr>(resource));
         auto [entry, inserted] = this->read_sources_.try_emplace(
             key, ReadSource { this->next_source_, NO_LINEAGE, signature, !skip_hash }

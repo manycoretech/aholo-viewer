@@ -6,6 +6,8 @@
 #include <gpu/context.h>
 #include <io/file.h>
 #include <pipeline/runner.h>
+#include <splat/splat_lod.h>
+#include <storage/tiered_cache.h>
 #include <algorithm>
 #include <bit>
 #include <charconv>
@@ -63,7 +65,7 @@ void emeans_assignment_tiles(uint32_t degree, bool large = false) {
     decltype(spatial::Clustering::centroids) centers(entries, columns), points(rows, columns);
     centers.setZero();
     for (uint32_t entry = 0; entry < entries; ++entry) {
-        for (uint32_t bit = 0; bit < std::bit_width(entries - 1); ++bit) {
+        for (uint32_t bit = 0; bit < static_cast<uint32_t>(std::bit_width(entries - 1)); ++bit) {
             centers(entry, columns - 1 - bit) = entry & (1u << bit) ? 1.0f : -1.0f;
         }
     }
@@ -244,17 +246,578 @@ void voxel_session_lifetimes(const voxel::Gaussian& gaussian) {
     }
     std::cout << "Voxel task allocation reuse, isolation, and release passed\n";
 }
+
+struct CloudMoments {
+    Eigen::Vector3d centroid = Eigen::Vector3d::Zero();
+    double cov_trace = 0.0;
+    Eigen::Vector3d mean_dc = Eigen::Vector3d::Zero();
+    double sh_rest_rms = 0.0;
+};
+
+void validate_gpu_lod_splat(const splat::Splat& cloud, const char* label) {
+    for (size_t page = 0; page < cloud.page_count(); ++page) {
+        const auto chunk = cloud.pin_read_chunk(page, splat::ColAll, storage::PinHint::Streaming);
+        const auto xs = chunk.x(), ys = chunk.y(), zs = chunk.z(), alphas = chunk.alpha();
+        const auto sxs = chunk.scale_x(), sys = chunk.scale_y(), szs = chunk.scale_z();
+        const auto qxs = chunk.quat_x(), qys = chunk.quat_y(), qzs = chunk.quat_z(), qws = chunk.quat_w();
+        const auto rs = chunk.red(), gs = chunk.green(), bs = chunk.blue();
+        for (size_t i = 0; i < chunk.count(); ++i) {
+            const bool finite_geom =
+                std::isfinite(xs[i]) && std::isfinite(ys[i]) && std::isfinite(zs[i]) &&
+                std::isfinite(alphas[i]) && alphas[i] >= 0.005f && alphas[i] <= 1.0001f &&
+                std::isfinite(sxs[i]) && std::isfinite(sys[i]) && std::isfinite(szs[i]) &&
+                sxs[i] > 0.0f && sys[i] > 0.0f && szs[i] > 0.0f &&
+                std::isfinite(qxs[i]) && std::isfinite(qys[i]) && std::isfinite(qzs[i]) && std::isfinite(qws[i]) &&
+                std::isfinite(rs[i]) && std::isfinite(gs[i]) && std::isfinite(bs[i]);
+            if (!finite_geom) {
+                throw std::runtime_error(std::string(label) + ": non-finite or out-of-range Gaussian attribute");
+            }
+            const float qn = std::sqrt(qxs[i] * qxs[i] + qys[i] * qys[i] + qzs[i] * qzs[i] + qws[i] * qws[i]);
+            if (!std::isfinite(qn) || qn < 0.99f || qn > 1.01f) {
+                throw std::runtime_error(std::string(label) + ": merged quaternion is not unit-normalized");
+            }
+            for (const float coeff : chunk.sh_row(i)) {
+                if (!std::isfinite(coeff)) {
+                    throw std::runtime_error(std::string(label) + ": non-finite higher-order SH coefficient");
+                }
+            }
+        }
+    }
+}
+
+void assert_bitwise_equal_lod_splat(const splat::Splat& a, const splat::Splat& b, const char* label) {
+    if (a.size() != b.size() || a.sh_degree != b.sh_degree) {
+        throw std::runtime_error(std::string(label) + ": row count or SH degree mismatch");
+    }
+    for (size_t page = 0; page < a.page_count(); ++page) {
+        const auto ca = a.pin_read_chunk(page, splat::ColAll, storage::PinHint::Streaming);
+        const auto cb = b.pin_read_chunk(page, splat::ColAll, storage::PinHint::Streaming);
+        for (size_t r = 0; r < ca.count(); ++r) {
+            for (size_t attr = 0; attr < a.attribute_count(); ++attr) {
+                if (std::bit_cast<uint32_t>(ca.attribute(r, attr)) != std::bit_cast<uint32_t>(cb.attribute(r, attr))) {
+                    throw std::runtime_error(
+                        std::string(label) + ": non-deterministic float bit mismatch at row " +
+                        std::to_string(ca.start_row() + r) + " attr " + std::to_string(attr)
+                    );
+                }
+            }
+        }
+    }
+}
+
+CloudMoments compute_cloud_moments(const splat::Splat& cloud) {
+    CloudMoments m;
+    double total_w = 0.0;
+    double sh_sq_sum = 0.0;
+    size_t sh_terms = 0;
+    std::vector<Eigen::Vector3d> centers;
+    std::vector<double> weights;
+    std::vector<double> local_traces;
+    centers.reserve(cloud.size());
+    weights.reserve(cloud.size());
+    local_traces.reserve(cloud.size());
+
+    for (size_t i = 0; i < cloud.size(); ++i) {
+        const auto g = cloud.get(i);
+        const double w = std::max(1e-12, static_cast<double>(g.area()) * static_cast<double>(g.opacity));
+        const Eigen::Vector3d pos = g.mean.cast<double>();
+        total_w += w;
+        m.centroid += w * pos;
+        m.mean_dc += w * Eigen::Vector3d(g.sh[0], g.sh[1], g.sh[2]);
+        for (size_t k = 3; k < g.sh.size(); ++k) {
+            const double v = static_cast<double>(g.sh[k]);
+            sh_sq_sum += w * v * v;
+        }
+        sh_terms = g.sh.size() > 3 ? (g.sh.size() - 3) : 0;
+        centers.push_back(pos);
+        weights.push_back(w);
+        // Gaussian::covariance uses linear scale on diagonal; also track squared extent consistently.
+        local_traces.push_back(static_cast<double>(g.covariance().trace()));
+    }
+    if (total_w > 0.0) {
+        m.centroid /= total_w;
+        m.mean_dc /= total_w;
+        if (sh_terms > 0) {
+            m.sh_rest_rms = std::sqrt(sh_sq_sum / (total_w * static_cast<double>(sh_terms)));
+        }
+        for (size_t i = 0; i < centers.size(); ++i) {
+            const double nw = weights[i] / total_w;
+            m.cov_trace += nw * (local_traces[i] + (centers[i] - m.centroid).squaredNorm());
+        }
+    }
+    return m;
+}
+
+splat::Splat make_sh3_multi_cluster_fixture() {
+    constexpr size_t COUNT = 10000;
+    splat::Splat cloud(COUNT, 3);
+    uint32_t rng = 0xC0FFEE42u;
+    auto next_u01 = [&]() -> float {
+        rng = rng * 1664525u + 1013904223u;
+        return static_cast<float>(rng >> 8) * (1.0f / 16777216.0f);
+    };
+    for (size_t i = 0; i < COUNT; ++i) {
+        const bool right = i >= (COUNT / 2);
+        const size_t j = right ? (i - COUNT / 2) : i;
+        const float gx = static_cast<float>(j % 20) * 0.12f;
+        const float gy = static_cast<float>((j / 20) % 20) * 0.12f;
+        const float gz = static_cast<float>(j / 400) * 0.12f;
+        const Eigen::Vector3f jitter(
+            (next_u01() - 0.5f) * 0.04f, (next_u01() - 0.5f) * 0.04f, (next_u01() - 0.5f) * 0.04f
+        );
+        auto g = cloud.get(i);
+        g.mean = (right ? Eigen::Vector3f(25.0f, -4.0f, 2.0f) : Eigen::Vector3f(-25.0f, 3.0f, -1.5f)) +
+                 Eigen::Vector3f(gx, gy, gz) + jitter;
+        g.scale = { 0.045f + 0.02f * next_u01(), 0.030f + 0.015f * next_u01(), 0.020f + 0.015f * next_u01() };
+        g.rotation = Eigen::Quaternionf(
+            Eigen::AngleAxisf(next_u01() * 3.1415926f, Eigen::Vector3f(0.3f + next_u01(), -0.6f, 0.5f).normalized())
+        );
+        g.opacity = 0.55f + 0.40f * next_u01();
+        g.sh[0] = (right ? 0.65f : 0.20f) + 0.05f * gx;
+        g.sh[1] = (right ? 0.25f : 0.60f) + 0.04f * gy;
+        g.sh[2] = 0.35f + 0.03f * gz;
+        for (size_t k = 3; k < g.sh.size(); ++k) {
+            g.sh[k] = static_cast<float>(std::sin(static_cast<double>(i * 7 + k * 13) * 0.037)) * 0.08f;
+        }
+        cloud.set(i, g);
+    }
+    return cloud;
+}
+
+splat::Splat make_numerical_stress_fixture() {
+    constexpr size_t COUNT = 2560;
+    splat::Splat cloud(COUNT, 3);
+    uint32_t rng = 0x5150BEEFu;
+    auto next_u01 = [&]() -> float {
+        rng = rng * 1664525u + 1013904223u;
+        return static_cast<float>(rng >> 8) * (1.0f / 16777216.0f);
+    };
+    for (size_t i = 0; i < COUNT; ++i) {
+        auto g = cloud.get(i);
+        // Large UTM world coordinates (~5e5, 4e6) with local grid spacing.
+        const float lx = static_cast<float>(i % 32) * 0.12f + (next_u01() - 0.5f) * 0.02f;
+        const float ly = static_cast<float>((i / 32) % 16) * 0.12f + (next_u01() - 0.5f) * 0.02f;
+        const float lz = static_cast<float>(i / 512) * 0.12f + (next_u01() - 0.5f) * 0.02f;
+        g.mean = { 500000.0f + lx, 4000000.0f + ly, 125.0f + lz };
+
+        switch (i % 5) {
+        case 0: // Coplanar/micro-tilted oblique 1e-5 pancakes
+            g.scale = { 1.8f, 1.5f, 1e-5f };
+            break;
+        case 1: // Crossed oblique needles
+            g.scale = { 3.5f, 1e-5f, 1e-5f };
+            break;
+        case 2: // Sub-picometer tiny scales
+            g.scale = { 1e-20f, 1e-18f, 1e-20f };
+            break;
+        case 3: // Regular surfels
+            g.scale = { 0.08f, 0.06f, 1e-4f };
+            break;
+        default: // High aspect ratio anisotropic ellipsoids
+            g.scale = { 0.5f, 0.05f, 1e-5f };
+            break;
+        }
+        Eigen::Quaternionf q(
+            Eigen::AngleAxisf(0.35f + 0.002f * static_cast<float>(i % 17), Eigen::Vector3f(1.0f, -2.0f, 1.5f).normalized())
+        );
+        // Deliberately unnormalized quaternions (including 0.65x, 1.35x, and near-overflow).
+        const float q_mult = (i % 11 == 0) ? 0.65f : ((i % 13 == 0) ? 1.35f : ((i % 97 == 0) ? 1e16f : 1.0f));
+        g.rotation.coeffs() = q.coeffs() * q_mult;
+        g.opacity = 0.5f + 0.45f * next_u01();
+        for (size_t k = 0; k < g.sh.size(); ++k) {
+            g.sh[k] = static_cast<float>(std::cos(static_cast<double>(i + k) * 0.11)) * 0.2f;
+        }
+        cloud.set(i, g);
+    }
+    return cloud;
+}
+
+splat::Splat make_duplicate_clump_fixture(size_t count) {
+    // 50% bit-identical duplicates + 40% 1e-6 micro-jittered clump points + 10% external observers.
+    const size_t exact_end = count / 2;
+    const size_t jitter_end = (count * 9) / 10;
+    splat::Splat cloud(count, 0);
+    uint32_t rng = 0x778899AAu;
+    auto next_u01 = [&]() -> float {
+        rng = rng * 1664525u + 1013904223u;
+        return static_cast<float>(rng >> 8) * (1.0f / 16777216.0f);
+    };
+    for (size_t page = 0; page < cloud.page_count(); ++page) {
+        auto chunk = cloud.pin_write_chunk(page, splat::ColAll, true);
+        auto xs = chunk.x(), ys = chunk.y(), zs = chunk.z(), alphas = chunk.alpha();
+        auto sxs = chunk.scale_x(), sys = chunk.scale_y(), szs = chunk.scale_z();
+        auto qxs = chunk.quat_x(), qys = chunk.quat_y(), qzs = chunk.quat_z(), qws = chunk.quat_w();
+        auto rs = chunk.red(), gs = chunk.green(), bs = chunk.blue();
+        for (size_t local = 0; local < chunk.count(); ++local) {
+            const size_t i = chunk.start_row() + local;
+            if (i < exact_end) {
+                xs[local] = 1.25f;
+                ys[local] = -0.75f;
+                zs[local] = 0.50f;
+            } else if (i < jitter_end) {
+                xs[local] = 1.25f + (next_u01() - 0.5f) * 1e-6f;
+                ys[local] = -0.75f + (next_u01() - 0.5f) * 1e-6f;
+                zs[local] = 0.50f + (next_u01() - 0.5f) * 1e-6f;
+            } else {
+                const size_t e = i - jitter_end;
+                xs[local] = 2.25f + static_cast<float>(e % 25) * 0.04f;
+                ys[local] = -0.75f + static_cast<float>((e / 25) % 20) * 0.04f;
+                zs[local] = 0.50f + static_cast<float>(e / 500) * 0.04f;
+            }
+            sxs[local] = 0.03f;
+            sys[local] = 0.03f;
+            szs[local] = 0.03f;
+            qxs[local] = 0.0f;
+            qys[local] = 0.0f;
+            qzs[local] = 0.0f;
+            qws[local] = 1.0f;
+            alphas[local] = 0.8f;
+            rs[local] = 0.4f;
+            gs[local] = 0.5f;
+            bs[local] = 0.6f;
+        }
+    }
+    return cloud;
+}
+
+splat::Splat make_waveops_boundary_fixture(size_t count) {
+    // Non-multiple-of-1024 and non-multiple-of-4 count with mixed-sign X, strictly negative Y, and strictly positive Z
+    // to exercise WaveOps scan_block (including multi-wave spine1 > Wave4), 8-bit radix_scatter partial tiles, and
+    // lod_morton sortable_u32 AABB reduction across all sign regimes.
+    splat::Splat cloud(count, 0);
+    uint32_t rng = 0x9E3779B9u ^ static_cast<uint32_t>(count);
+    auto next_u01 = [&]() -> float {
+        rng = rng * 1664525u + 1013904223u;
+        return static_cast<float>(rng >> 8) * (1.0f / 16777216.0f);
+    };
+    for (size_t page = 0; page < cloud.page_count(); ++page) {
+        auto chunk = cloud.pin_write_chunk(page, splat::ColAll, true);
+        auto xs = chunk.x(), ys = chunk.y(), zs = chunk.z(), alphas = chunk.alpha();
+        auto sxs = chunk.scale_x(), sys = chunk.scale_y(), szs = chunk.scale_z();
+        auto qxs = chunk.quat_x(), qys = chunk.quat_y(), qzs = chunk.quat_z(), qws = chunk.quat_w();
+        auto rs = chunk.red(), gs = chunk.green(), bs = chunk.blue();
+        for (size_t local = 0; local < chunk.count(); ++local) {
+            // Scramble row emission order so radix sort must permute across all 18+ tiles and 256 digit buckets.
+            const size_t perm = ((chunk.start_row() + local) * 7919u + 104729u) % count;
+            const float gx = static_cast<float>(perm % 32) * 2.5f - 40.0f;
+            const float gy = -12.0f + static_cast<float>((perm / 32) % 32) * 0.35f;
+            const float gz = 100.0f + static_cast<float>(perm / 1024) * 1.1f;
+            xs[local] = gx + (next_u01() - 0.5f) * 0.08f;
+            ys[local] = gy - next_u01() * 0.05f;
+            zs[local] = gz + (next_u01() - 0.5f) * 0.08f;
+            sxs[local] = 0.06f + 0.02f * next_u01();
+            sys[local] = 0.05f + 0.02f * next_u01();
+            szs[local] = 0.04f + 0.02f * next_u01();
+            qxs[local] = 0.0f;
+            qys[local] = 0.0f;
+            qzs[local] = 0.0f;
+            qws[local] = 1.0f;
+            alphas[local] = 0.65f + 0.30f * next_u01();
+            rs[local] = 0.15f + 0.7f * (static_cast<float>(perm % 32) / 31.0f);
+            gs[local] = 0.20f + 0.6f * (static_cast<float>((perm / 32) % 32) / 31.0f);
+            bs[local] = 0.25f + 0.5f * next_u01();
+        }
+    }
+    return cloud;
+}
+
+void run_gpu_lod_contracts(const std::vector<gpu::DeviceInfo>& all_devices, uint32_t primary_selected, bool explicit_gpu) {
+    const auto base_fixture = make_sh3_multi_cluster_fixture();
+    const auto stress_fixture = make_numerical_stress_fixture();
+    const auto clump_fixture_50k = make_duplicate_clump_fixture(50000);
+    const auto clump_fixture_sw = make_duplicate_clump_fixture(12000);
+    const auto waveops_17413 = make_waveops_boundary_fixture(17413);
+    const auto waveops_2051 = make_waveops_boundary_fixture(2051);
+    const auto cpu_waveops_17413 = splat::lod::generate_single_lod(
+        waveops_17413, 13000, splat::block::SplitNormal::None, splat::lod::BackendType::Cpu
+    );
+    const auto cpu_waveops_2051 = splat::lod::generate_single_lod(
+        waveops_2051, 1500, splat::block::SplitNormal::None, splat::lod::BackendType::Cpu
+    );
+    const auto cpu_m17413 = compute_cloud_moments(cpu_waveops_17413);
+    const auto cpu_m2051 = compute_cloud_moments(cpu_waveops_2051);
+
+    // Levels 1 and 2 stay > MIN_REDUCE_SIZE (2,000) per 5,000-row block so 3 consecutive GPU reductions run in-place,
+    // while Level 4 (0.001) verifies MIN_REDUCE_SIZE chunk-sharing parity with CPU.
+    constexpr std::array<splat::lod::SplatLevelParameters, 5> hierarchy_levels {
+        splat::lod::SplatLevelParameters { 1.0f, 1.0f },
+        splat::lod::SplatLevelParameters { 0.6f, 1.02f },
+        splat::lod::SplatLevelParameters { 0.42f, 1.04f },
+        splat::lod::SplatLevelParameters { 0.01f, 1.06f },
+        splat::lod::SplatLevelParameters { 0.001f, 1.08f },
+    };
+
+    // CPU reference oracles (FP64), including 0.01 (100x -> 100) and 0.001 (1000x -> 10) reductions.
+    const auto cpu_single_2500 = splat::lod::generate_single_lod(
+        base_fixture, 2500, splat::block::SplitNormal::None, splat::lod::BackendType::Cpu
+    );
+    const auto cpu_single_100 = splat::lod::generate_single_lod(
+        base_fixture, 100, splat::block::SplitNormal::None, splat::lod::BackendType::Cpu
+    );
+    const auto cpu_single_10 = splat::lod::generate_single_lod(
+        base_fixture, 10, splat::block::SplitNormal::None, splat::lod::BackendType::Cpu
+    );
+    const auto cpu_blocked = splat::lod::generate_blocked_lod(
+        base_fixture, hierarchy_levels, 0.5f, splat::block::SplitNormal::None, true, splat::lod::BackendType::Cpu
+    );
+    const auto cpu_m2500 = compute_cloud_moments(cpu_single_2500);
+    const auto cpu_m100 = compute_cloud_moments(cpu_single_100);
+    const auto cpu_m10 = compute_cloud_moments(cpu_single_10);
+
+    struct CrossApiRecord {
+        uint32_t vendor_id;
+        uint32_t device_id;
+        gpu::ApiType api;
+        std::string name;
+        splat::Splat single_2500;
+        splat::lod::BlockedSplat blocked;
+    };
+    std::vector<CrossApiRecord> cross_api_records;
+
+    for (const auto& dev_info : all_devices) {
+        if (explicit_gpu && dev_info.index != primary_selected) {
+            continue;
+        }
+        gpu::select_device(dev_info.index);
+        const gpu::ComputeDevice dev;
+        const size_t alloc_before = dev.allocation_bytes();
+        const std::string tag = "[" + dev_info.name +
+                                (dev_info.api == gpu::ApiType::D3D12 ? " D3D12" : " Vulkan") + "]";
+
+        // 1. Multi-cluster SH3 AutoLod (4x, 100x, and 1000x) + run-to-run & 8MB-vs-unlimited bitwise determinism.
+        const auto gpu_2500_a = splat::lod::generate_single_lod(
+            base_fixture, 2500, splat::block::SplitNormal::None, splat::lod::BackendType::Gpu
+        );
+        splat::Splat gpu_2500_b;
+        {
+            storage::ScopedCacheScope tight_scope(
+                storage::TieredCacheConfig { .memory_limit_bytes = 8ULL * 1024ULL * 1024ULL, .cache_dir = {} }
+            );
+            gpu_2500_b = splat::lod::generate_single_lod(
+                base_fixture, 2500, splat::block::SplitNormal::None, splat::lod::BackendType::Gpu
+            );
+        }
+        const auto gpu_100 = splat::lod::generate_single_lod(
+            base_fixture, 100, splat::block::SplitNormal::None, splat::lod::BackendType::Gpu
+        );
+        const auto gpu_10 = splat::lod::generate_single_lod(
+            base_fixture, 10, splat::block::SplitNormal::None, splat::lod::BackendType::Gpu
+        );
+
+        if (gpu_2500_a.size() != 2500 || gpu_100.size() != 100 || gpu_10.size() != 10) {
+            throw std::runtime_error(
+                tag + ": GPU AutoLod did not land on exact target_count (got " + std::to_string(gpu_2500_a.size()) +
+                ", " + std::to_string(gpu_100.size()) + ", " + std::to_string(gpu_10.size()) + ")"
+            );
+        }
+        validate_gpu_lod_splat(gpu_2500_a, tag.c_str());
+        validate_gpu_lod_splat(gpu_100, tag.c_str());
+        validate_gpu_lod_splat(gpu_10, tag.c_str());
+        assert_bitwise_equal_lod_splat(
+            gpu_2500_a, gpu_2500_b, (tag + " AutoLod repeatability / 8MB vs unlimited").c_str()
+        );
+
+        const auto gpu_m2500 = compute_cloud_moments(gpu_2500_a);
+        const auto gpu_m100 = compute_cloud_moments(gpu_100);
+        const auto gpu_m10 = compute_cloud_moments(gpu_10);
+        if ((gpu_m2500.centroid - cpu_m2500.centroid).norm() > 0.15 ||
+            (gpu_m2500.mean_dc - cpu_m2500.mean_dc).norm() > 0.03 ||
+            std::abs(gpu_m2500.sh_rest_rms - cpu_m2500.sh_rest_rms) > 0.015 ||
+            std::abs(gpu_m2500.cov_trace - cpu_m2500.cov_trace) > 0.10 * (1.0 + cpu_m2500.cov_trace)) {
+            throw std::runtime_error(tag + ": GPU AutoLod (2500) moments diverged from CPU FP64 reference");
+        }
+        if ((gpu_m100.centroid - cpu_m100.centroid).norm() > 0.5 ||
+            (gpu_m100.mean_dc - cpu_m100.mean_dc).norm() > 0.06 ||
+            std::abs(gpu_m100.cov_trace - cpu_m100.cov_trace) > 0.20 * (1.0 + cpu_m100.cov_trace)) {
+            throw std::runtime_error(tag + ": GPU AutoLod (100, 100x) moments diverged from CPU FP64 reference");
+        }
+        if ((gpu_m10.centroid - cpu_m10.centroid).norm() > 2.5 ||
+            (gpu_m10.mean_dc - cpu_m10.mean_dc).norm() > 0.12) {
+            throw std::runtime_error(tag + ": GPU AutoLod (10, 1000x) moments diverged from CPU FP64 reference");
+        }
+
+        // 2. Multi-level AutoChunkLod (1.0 -> 0.6 -> 0.42 -> 0.01 -> 0.001) + run-to-run bitwise determinism.
+        const auto gpu_blocked_a = splat::lod::generate_blocked_lod(
+            base_fixture, hierarchy_levels, 0.5f, splat::block::SplitNormal::None, true, splat::lod::BackendType::Gpu
+        );
+        const auto gpu_blocked_b = splat::lod::generate_blocked_lod(
+            base_fixture, hierarchy_levels, 0.5f, splat::block::SplitNormal::None, true, splat::lod::BackendType::Gpu
+        );
+        if (gpu_blocked_a.blocks.size() != cpu_blocked.blocks.size() || gpu_blocked_a.blocks.size() != 2) {
+            throw std::runtime_error(tag + ": GPU AutoChunkLod block count mismatch");
+        }
+        for (size_t b = 0; b < gpu_blocked_a.blocks.size(); ++b) {
+            const size_t base_n = gpu_blocked_a.splats[gpu_blocked_a.blocks[b].references[0]].size();
+            size_t prev_expected = base_n;
+            for (size_t lv = 0; lv < hierarchy_levels.size(); ++lv) {
+                const auto& ga = gpu_blocked_a.splats[gpu_blocked_a.blocks[b].references[lv]];
+                const auto& gb = gpu_blocked_b.splats[gpu_blocked_b.blocks[b].references[lv]];
+                const auto& ca = cpu_blocked.splats[cpu_blocked.blocks[b].references[lv]];
+                validate_gpu_lod_splat(ga, tag.c_str());
+                assert_bitwise_equal_lod_splat(ga, gb, (tag + " AutoChunkLod repeatability").c_str());
+                const size_t raw_target = std::max<size_t>(
+                    static_cast<size_t>(std::floor(static_cast<double>(base_n) * hierarchy_levels[lv].precision)), 1
+                );
+                const size_t expected_target =
+                    (lv == 0) ? base_n : ((prev_expected > 2000 && raw_target < prev_expected) ? raw_target : prev_expected);
+                prev_expected = expected_target;
+                if (ga.size() != expected_target || ga.size() != ca.size()) {
+                    throw std::runtime_error(
+                        tag + ": GPU AutoChunkLod level " + std::to_string(lv) + " missed exact target_count (" +
+                        std::to_string(ga.size()) + " vs " + std::to_string(expected_target) + ")"
+                    );
+                }
+                const auto mg = compute_cloud_moments(ga);
+                const auto mc = compute_cloud_moments(ca);
+                if ((mg.centroid - mc.centroid).norm() > 0.45 || (mg.mean_dc - mc.mean_dc).norm() > 0.08) {
+                    throw std::runtime_error(
+                        tag + ": GPU AutoChunkLod block " + std::to_string(b) + " level " + std::to_string(lv) +
+                        " centroid/color diverged from CPU reference"
+                    );
+                }
+            }
+        }
+
+        // 3. Extreme numerical stress (UTM 4e6, 1e-5 coplanar pancakes, 1e-20 scales, unnormalized quaternions).
+        const auto stress_out = splat::lod::generate_single_lod(
+            stress_fixture, 640, splat::block::SplitNormal::None, splat::lod::BackendType::Gpu
+        );
+        if (stress_out.empty() || stress_out.size() > 640) {
+            throw std::runtime_error(tag + ": numerical stress LOD failed to reduce to target bound");
+        }
+        validate_gpu_lod_splat(stress_out, (tag + " numerical stress").c_str());
+
+        // Also test homogeneous 1e15f huge scales on GPU.
+        {
+            splat::Splat huge(2100, 0);
+            for (size_t i = 0; i < huge.size(); ++i) {
+                huge.set_mean(i, { static_cast<float>(i % 50) * 1e14f, static_cast<float>(i / 50) * 1e14f, 0.0f });
+                huge.set_scale(i, { 1e15f, 1e15f, 1e15f });
+                huge.set_opacity(i, 0.8f);
+            }
+            const auto huge_out = splat::lod::generate_single_lod(
+                std::move(huge), 900, splat::block::SplitNormal::None, splat::lod::BackendType::Gpu
+            );
+            validate_gpu_lod_splat(huge_out, (tag + " 1e15f scale stress").c_str());
+        }
+
+        // 3b. WaveOps multi-tile & non-multiple-of-1024/non-multiple-of-4 scan_block, radix_scatter, and lod_morton
+        // boundary checks (17413 = 17*1024 + 5 -> 18 tiles, 4608 hist items -> 5 spine1 items > Wave4;
+        // 2051 = 2*1024 + 3 -> partial sub-4-element tail thread).
+        const auto gpu_w17413_a = splat::lod::generate_single_lod(
+            waveops_17413, 13000, splat::block::SplitNormal::None, splat::lod::BackendType::Gpu
+        );
+        const auto gpu_w17413_b = splat::lod::generate_single_lod(
+            waveops_17413, 13000, splat::block::SplitNormal::None, splat::lod::BackendType::Gpu
+        );
+        const auto gpu_w2051 = splat::lod::generate_single_lod(
+            waveops_2051, 1500, splat::block::SplitNormal::None, splat::lod::BackendType::Gpu
+        );
+        if (gpu_w17413_a.size() != 13000 || gpu_w2051.size() != 1500) {
+            throw std::runtime_error(tag + ": WaveOps boundary LOD missed exact target_count");
+        }
+        validate_gpu_lod_splat(gpu_w17413_a, (tag + " WaveOps 17413").c_str());
+        validate_gpu_lod_splat(gpu_w2051, (tag + " WaveOps 2051").c_str());
+        assert_bitwise_equal_lod_splat(gpu_w17413_a, gpu_w17413_b, (tag + " WaveOps 17413 repeatability").c_str());
+        const auto gpu_m17413 = compute_cloud_moments(gpu_w17413_a);
+        const auto gpu_m2051 = compute_cloud_moments(gpu_w2051);
+        if ((gpu_m17413.centroid - cpu_m17413.centroid).norm() > 0.25 ||
+            (gpu_m17413.mean_dc - cpu_m17413.mean_dc).norm() > 0.03 ||
+            (gpu_m2051.centroid - cpu_m2051.centroid).norm() > 0.35 ||
+            (gpu_m2051.mean_dc - cpu_m2051.mean_dc).norm() > 0.03) {
+            throw std::runtime_error(tag + ": WaveOps boundary LOD moments diverged from CPU FP64 reference");
+        }
+
+        // 4. 50,000 duplicate + 1e-6 micro-jittered clump TDR-immunity benchmark (< 500 ms on hardware GPUs;
+        // scaled to 12,000 rows on CPU software emulators like WARP/lavapipe so 4-vCPU CI runners stay fast).
+        const bool is_software_adapter =
+            dev_info.vendor_id == 0x1414 || dev_info.name.find("Basic Render") != std::string::npos ||
+            dev_info.name.find("WARP") != std::string::npos || dev_info.name.find("llvmpipe") != std::string::npos ||
+            dev_info.name.find("lavapipe") != std::string::npos;
+        const auto& active_clump = is_software_adapter ? clump_fixture_sw : clump_fixture_50k;
+        const size_t clump_target = active_clump.size() / 5;
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto clump_out = splat::lod::generate_single_lod(
+            active_clump, clump_target, splat::block::SplitNormal::None, splat::lod::BackendType::Gpu
+        );
+        const double clump_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (clump_out.size() != clump_target) {
+            throw std::runtime_error(
+                tag + ": duplicate clump failed to collapse to exact target " + std::to_string(clump_target) +
+                " (got " + std::to_string(clump_out.size()) + ")"
+            );
+        }
+        validate_gpu_lod_splat(clump_out, (tag + " duplicate clump").c_str());
+        const double max_allowed_ms = is_software_adapter ? 15000.0 : 500.0;
+        if (clump_ms > max_allowed_ms) {
+            throw std::runtime_error(
+                tag + ": duplicate clump reduction took " + std::to_string(clump_ms) + " ms (exceeded " +
+                std::to_string(max_allowed_ms) + " ms budget)"
+            );
+        }
+
+        if (dev.allocation_bytes() != alloc_before) {
+            throw std::runtime_error(tag + ": GpuLodSession leaked device buffer allocations");
+        }
+
+        std::cout << "GPU LOD contracts passed on " << tag << " (" << active_clump.size() << " clump: " << clump_ms
+                  << " ms)\n";
+        cross_api_records.push_back(
+            CrossApiRecord {
+                .vendor_id = dev_info.vendor_id,
+                .device_id = dev_info.device_id,
+                .api = dev_info.api,
+                .name = dev_info.name,
+                .single_2500 = gpu_2500_a,
+                .blocked = gpu_blocked_a,
+            }
+        );
+    }
+
+    // Cross-API parity check across D3D12 vs Vulkan on matching physical hardware adapters.
+    for (size_t i = 0; i < cross_api_records.size(); ++i) {
+        for (size_t j = i + 1; j < cross_api_records.size(); ++j) {
+            const auto& a = cross_api_records[i];
+            const auto& b = cross_api_records[j];
+            if (a.vendor_id == b.vendor_id && a.device_id == b.device_id && a.api != b.api) {
+                if (a.single_2500.size() != b.single_2500.size()) {
+                    throw std::runtime_error("D3D12 vs Vulkan AutoLod output count mismatch on same GPU");
+                }
+                const auto ma = compute_cloud_moments(a.single_2500);
+                const auto mb = compute_cloud_moments(b.single_2500);
+                if ((ma.centroid - mb.centroid).norm() > 1e-3 || (ma.mean_dc - mb.mean_dc).norm() > 1e-3 ||
+                    std::abs(ma.cov_trace - mb.cov_trace) > 1e-3 * (1.0 + ma.cov_trace)) {
+                    throw std::runtime_error("D3D12 vs Vulkan AutoLod moments diverged on same GPU");
+                }
+                for (size_t blk = 0; blk < a.blocked.blocks.size(); ++blk) {
+                    for (size_t lv = 0; lv < a.blocked.blocks[blk].references.size(); ++lv) {
+                        const auto& sa = a.blocked.splats[a.blocked.blocks[blk].references[lv]];
+                        const auto& sb = b.blocked.splats[b.blocked.blocks[blk].references[lv]];
+                        if (sa.size() != sb.size()) {
+                            throw std::runtime_error("D3D12 vs Vulkan AutoChunkLod count mismatch on same GPU");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    gpu::select_device(primary_selected);
+}
 } // namespace
 int main(int argc, char** argv) {
     gpu::DeviceGuard device_guard;
     try {
         uint32_t selected = 0;
+        bool explicit_gpu = false;
         bool large_tests = false;
         for (int32_t i = 1; i < argc; ++i) {
             const std::string_view argument(argv[i]);
             if (argument == "--large") {
                 large_tests = true;
             } else if (argument == "--gpu" && i + 1 < argc) {
+                explicit_gpu = true;
                 const std::string_view value(argv[++i]);
                 const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), selected);
                 if (error != std::errc {} || end != value.data() + value.size()) {
@@ -792,9 +1355,9 @@ int main(int argc, char** argv) {
             auto fence = dev.create_fence();
             commands.begin();
             commands.fill(device_buf, 0xAAAAAAAAu);
-            commands.fill(device_buf, 0x11223344u, 7 * sizeof(uint32_t), 1 * sizeof(uint32_t));   // offset=4 (unaligned to 16B)
-            commands.fill(device_buf, 0x55667788u, 5 * sizeof(uint32_t), 16 * sizeof(uint32_t));  // offset=64 (16B aligned)
-            commands.fill(device_buf, 0x99AABBCCu, 3 * sizeof(uint32_t), 23 * sizeof(uint32_t));  // offset=92 (unaligned to 16B)
+            commands.fill(device_buf, 0x11223344u, 7 * sizeof(uint32_t), 1 * sizeof(uint32_t));  // offset=4 (unaligned to 16B)
+            commands.fill(device_buf, 0x55667788u, 5 * sizeof(uint32_t), 16 * sizeof(uint32_t)); // offset=64 (16B aligned)
+            commands.fill(device_buf, 0x99AABBCCu, 3 * sizeof(uint32_t), 23 * sizeof(uint32_t)); // offset=92 (unaligned to 16B)
             commands.copy(device_buf, readback_buf, BYTES);
             commands.end();
             const auto value = dev.default_queue().submit(commands, fence);
@@ -929,6 +1492,7 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        run_gpu_lod_contracts(devices, selected, explicit_gpu);
         std::cout << "GPU scalar-oracle, candidate, dilation, and allocation reuse tests passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

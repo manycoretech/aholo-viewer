@@ -1,11 +1,13 @@
 #include <storage/scratch_store.h>
 #include <utility/logger.h>
+#include <utility/thread_pool.h>
 #include <storage/schema.h>
 #include <zstd.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <limits>
 #include <map>
 #include <memory>
@@ -17,6 +19,8 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -38,7 +42,9 @@ namespace {
 
 constexpr size_t EXTENT_ALIGNMENT = PAGE_ALIGNMENT;
 constexpr size_t COMPRESSION_MIN_BYTES = 65536;
-constexpr size_t MAX_RETAINED_TLS_SCRATCH_BYTES = 20ULL << 20; // 20 MiB cap covers 65536-row SH4 ZSTD_compressBound
+constexpr size_t MAX_RETAINED_SLOT_SCRATCH_BYTES = 20ULL << 20; // 20 MiB cap covers 65536-row SH4 ZSTD_compressBound
+constexpr uint64_t SMALL_MEMORY_LIMIT_THRESHOLD = 256ULL << 20;
+constexpr uint64_t BYTES_PER_ZSTD_SLOT_BUDGET = 160ULL << 20;
 constexpr int32_t ZSTD_SCRATCH_LEVEL = -4;
 constexpr size_t MAX_IO_CHUNK_BYTES = 1ULL << 30; // 1 GiB per syscall
 constexpr uint64_t SPACE_RECHECK_INTERVAL = 16ULL * 1024ULL * 1024ULL;
@@ -158,20 +164,27 @@ HANDLE thread_local_io_event() {
 }
 #endif
 
-struct ThreadLocalZstd {
+size_t max_zstd_slots(uint64_t memory_limit_bytes) noexcept {
+    const size_t hw_slots = std::clamp<size_t>(utility::threading::effective_hardware_concurrency(), 2, 64);
+    if (memory_limit_bytes == 0) {
+        return hw_slots;
+    }
+    if (memory_limit_bytes < SMALL_MEMORY_LIMIT_THRESHOLD) {
+        return 1;
+    }
+    const uint64_t budget_slots = memory_limit_bytes / BYTES_PER_ZSTD_SLOT_BUDGET;
+    return static_cast<size_t>(std::clamp<uint64_t>(budget_slots, 2, static_cast<uint64_t>(hw_slots)));
+}
+
+struct ZstdSlot {
     ZSTD_CCtx* cctx = nullptr;
     ZSTD_DCtx* dctx = nullptr;
     std::unique_ptr<std::byte[]> scratch;
     size_t scratch_size = 0;
 
-    ThreadLocalZstd() : cctx(ZSTD_createCCtx()), dctx(ZSTD_createDCtx()) {
-        if (this->cctx != nullptr) {
-            ZSTD_CCtx_setParameter(this->cctx, ZSTD_c_compressionLevel, ZSTD_SCRATCH_LEVEL);
-            ZSTD_CCtx_setParameter(this->cctx, ZSTD_c_checksumFlag, 0);
-        }
-    }
+    ZstdSlot() = default;
 
-    ~ThreadLocalZstd() {
+    ~ZstdSlot() noexcept {
         if (this->cctx != nullptr) {
             ZSTD_freeCCtx(this->cctx);
         }
@@ -180,21 +193,132 @@ struct ThreadLocalZstd {
         }
     }
 
+    ZSTD_CCtx* ensure_cctx() noexcept {
+        if (this->cctx == nullptr) {
+            this->cctx = ZSTD_createCCtx();
+            if (this->cctx != nullptr) {
+                ZSTD_CCtx_setParameter(this->cctx, ZSTD_c_compressionLevel, ZSTD_SCRATCH_LEVEL);
+                ZSTD_CCtx_setParameter(this->cctx, ZSTD_c_checksumFlag, 0);
+            }
+        }
+        return this->cctx;
+    }
+
+    ZSTD_DCtx* ensure_dctx() noexcept {
+        if (this->dctx == nullptr) {
+            this->dctx = ZSTD_createDCtx();
+        }
+        return this->dctx;
+    }
+
     std::byte* acquire_retained_scratch(size_t needed) {
         if (this->scratch_size < needed) {
+            this->scratch.reset();
+            this->scratch_size = 0;
             this->scratch = std::make_unique_for_overwrite<std::byte[]>(needed);
             this->scratch_size = needed;
         }
         return this->scratch.get();
     }
 
-    ThreadLocalZstd(const ThreadLocalZstd&) = delete;
-    ThreadLocalZstd& operator=(const ThreadLocalZstd&) = delete;
+    ZstdSlot(const ZstdSlot&) = delete;
+    ZstdSlot& operator=(const ZstdSlot&) = delete;
 };
 
-ThreadLocalZstd& thread_local_zstd() {
-    thread_local ThreadLocalZstd state;
-    return state;
+class ZstdSlotPool;
+
+class ScopedZstdSlot {
+public:
+    ScopedZstdSlot() noexcept = default;
+    ScopedZstdSlot(ZstdSlotPool* pool, std::unique_ptr<ZstdSlot> slot) noexcept
+        : pool_(pool), slot_(std::move(slot)) {}
+
+    ~ScopedZstdSlot() noexcept { this->release(); }
+
+    ScopedZstdSlot(ScopedZstdSlot&& other) noexcept
+        : pool_(std::exchange(other.pool_, nullptr)), slot_(std::move(other.slot_)) {}
+
+    ScopedZstdSlot& operator=(ScopedZstdSlot&& other) noexcept {
+        if (this != &other) {
+            this->release();
+            this->pool_ = std::exchange(other.pool_, nullptr);
+            this->slot_ = std::move(other.slot_);
+        }
+        return *this;
+    }
+
+    ScopedZstdSlot(const ScopedZstdSlot&) = delete;
+    ScopedZstdSlot& operator=(const ScopedZstdSlot&) = delete;
+
+    ZstdSlot* operator->() const noexcept { return this->slot_.get(); }
+    ZstdSlot& operator*() const noexcept { return *this->slot_; }
+    explicit operator bool() const noexcept { return this->slot_ != nullptr; }
+
+    void release() noexcept;
+
+private:
+    ZstdSlotPool* pool_ = nullptr;
+    std::unique_ptr<ZstdSlot> slot_;
+};
+
+class ZstdSlotPool {
+public:
+    explicit ZstdSlotPool(size_t max_slots) : max_slots_(std::max<size_t>(max_slots, 1)) {
+        this->idle_slots_.reserve(this->max_slots_);
+    }
+
+    ScopedZstdSlot acquire() {
+        std::unique_lock lock(this->mutex_);
+        while (true) {
+            if (!this->idle_slots_.empty()) {
+                auto slot = std::move(this->idle_slots_.back());
+                this->idle_slots_.pop_back();
+                return ScopedZstdSlot(this, std::move(slot));
+            }
+            if (this->created_slots_ < this->max_slots_) {
+                ++this->created_slots_;
+                lock.unlock();
+                try {
+                    return ScopedZstdSlot(this, std::make_unique<ZstdSlot>());
+                } catch (...) {
+                    lock.lock();
+                    --this->created_slots_;
+                    lock.unlock();
+                    this->cv_.notify_one();
+                    throw;
+                }
+            }
+            this->cv_.wait(lock, [&] {
+                return !this->idle_slots_.empty() || this->created_slots_ < this->max_slots_;
+            });
+        }
+    }
+
+    void release(std::unique_ptr<ZstdSlot> slot) noexcept {
+        if (!slot) {
+            return;
+        }
+        {
+            std::lock_guard lock(this->mutex_);
+            this->idle_slots_.push_back(std::move(slot));
+        }
+        this->cv_.notify_one();
+    }
+
+private:
+    size_t max_slots_ = 1;
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::vector<std::unique_ptr<ZstdSlot>> idle_slots_;
+    size_t created_slots_ = 0;
+};
+
+void ScopedZstdSlot::release() noexcept {
+    if (this->slot_ && this->pool_ != nullptr) {
+        this->pool_->release(std::move(this->slot_));
+    }
+    this->pool_ = nullptr;
+    this->slot_.reset();
 }
 
 std::filesystem::path normalize_base_dir(std::filesystem::path dir) {
@@ -238,10 +362,13 @@ struct ScratchStore::Impl {
     std::atomic<uint64_t> total_bytes_written { 0 };
     std::atomic<uint64_t> total_bytes_read { 0 };
 
-    Impl(std::filesystem::path dir, bool compression)
+    ZstdSlotPool zstd_pool;
+
+    Impl(std::filesystem::path dir, bool compression, uint64_t memory_limit_bytes)
         : base_dir(normalize_base_dir(std::move(dir))),
           session_dir(this->base_dir / unique_session_dirname()),
-          enable_compression(compression) {
+          enable_compression(compression),
+          zstd_pool(compression ? max_zstd_slots(memory_limit_bytes) : 1) {
         std::error_code ec;
         this->base_existed_before = std::filesystem::exists(this->base_dir, ec);
     }
@@ -540,8 +667,8 @@ struct ScratchStore::Impl {
     }
 };
 
-ScratchStore::ScratchStore(std::filesystem::path directory, bool enable_compression)
-    : impl_(std::make_unique<Impl>(std::move(directory), enable_compression)) {}
+ScratchStore::ScratchStore(std::filesystem::path directory, bool enable_compression, uint64_t memory_limit_bytes)
+    : impl_(std::make_unique<Impl>(std::move(directory), enable_compression, memory_limit_bytes)) {}
 
 ScratchStore::~ScratchStore() noexcept = default;
 
@@ -561,28 +688,35 @@ DiskExtent ScratchStore::write_page(std::span<const std::byte> raw_page, DiskExt
     std::span<const std::byte> payload = raw_page;
     bool compressed = false;
     std::unique_ptr<std::byte[]> jumbo_scratch;
+    ScopedZstdSlot zstd_slot;
 
     if (this->impl_->enable_compression && raw_page.size() >= COMPRESSION_MIN_BYTES) {
-        auto& tls = thread_local_zstd();
-        if (tls.cctx != nullptr) {
+        zstd_slot = this->impl_->zstd_pool.acquire();
+        if (ZSTD_CCtx* cctx = zstd_slot->ensure_cctx(); cctx != nullptr) {
             const size_t bound = ZSTD_compressBound(raw_page.size());
             std::byte* dst_buf = nullptr;
             size_t dst_cap = 0;
-            if (bound <= MAX_RETAINED_TLS_SCRATCH_BYTES) {
-                dst_buf = tls.acquire_retained_scratch(bound);
-                dst_cap = tls.scratch_size;
+            if (bound <= MAX_RETAINED_SLOT_SCRATCH_BYTES) {
+                dst_buf = zstd_slot->acquire_retained_scratch(bound);
+                dst_cap = zstd_slot->scratch_size;
             } else {
                 jumbo_scratch = std::make_unique_for_overwrite<std::byte[]>(bound);
                 dst_buf = jumbo_scratch.get();
                 dst_cap = bound;
             }
-            const size_t csize = ZSTD_compress2(tls.cctx, dst_buf, dst_cap, raw_page.data(), raw_page.size());
+            const size_t csize = ZSTD_compress2(cctx, dst_buf, dst_cap, raw_page.data(), raw_page.size());
             if (!ZSTD_isError(csize) && csize > 0 && csize * 100 <= raw_page.size() * 85) {
                 payload = std::span<const std::byte>(dst_buf, csize);
                 compressed = true;
+                if (jumbo_scratch) {
+                    zstd_slot.release();
+                }
             } else {
                 jumbo_scratch.reset();
+                zstd_slot.release();
             }
+        } else {
+            zstd_slot.release();
         }
     }
 
@@ -643,14 +777,15 @@ void ScratchStore::read_page(const DiskExtent& extent, std::span<std::byte> targ
         return;
     }
 
-    auto& tls = thread_local_zstd();
-    if (tls.dctx == nullptr) {
+    ScopedZstdSlot zstd_slot = this->impl_->zstd_pool.acquire();
+    ZSTD_DCtx* dctx = zstd_slot->ensure_dctx();
+    if (dctx == nullptr) {
         throw std::bad_alloc();
     }
     std::unique_ptr<std::byte[]> jumbo_scratch;
     std::byte* comp_buf = nullptr;
-    if (extent.stored_bytes <= MAX_RETAINED_TLS_SCRATCH_BYTES) {
-        comp_buf = tls.acquire_retained_scratch(extent.stored_bytes);
+    if (extent.stored_bytes <= MAX_RETAINED_SLOT_SCRATCH_BYTES) {
+        comp_buf = zstd_slot->acquire_retained_scratch(extent.stored_bytes);
     } else {
         jumbo_scratch = std::make_unique_for_overwrite<std::byte[]>(extent.stored_bytes);
         comp_buf = jumbo_scratch.get();
@@ -659,7 +794,7 @@ void ScratchStore::read_page(const DiskExtent& extent, std::span<std::byte> targ
     this->impl_->total_bytes_read.fetch_add(extent.stored_bytes, std::memory_order_relaxed);
 
     const size_t dsize = ZSTD_decompressDCtx(
-        tls.dctx, target_raw_page.data(), target_raw_page.size(), comp_buf, extent.stored_bytes
+        dctx, target_raw_page.data(), target_raw_page.size(), comp_buf, extent.stored_bytes
     );
     if (ZSTD_isError(dsize) || dsize != target_raw_page.size()) {
         throw std::runtime_error(

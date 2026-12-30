@@ -83,6 +83,8 @@ set(SPLAT_TRANSFORM_SOURCE_FILES
     src/storage/tiered_table.cpp
     src/splat/splat.cpp
     src/splat/splat_lod.cpp
+    src/splat/splat_lod_cpu.cpp
+    src/splat/splat_lod_gpu.cpp
     src/splat/splat_block.cpp
     src/spatial/clustering.cpp
     src/spatial/emeans.cpp
@@ -198,6 +200,8 @@ set(SPLAT_TRANSFORM_HEADER_FILES
 set(SPLAT_TRANSFORM_PRIVATE_HEADER_FILES
     src/utility/platform_limits.h
     src/gpu/backend.h
+    src/splat/splat_lod_cpu.h
+    src/splat/splat_lod_gpu.h
     src/spatial/cluster_schedule.h
     src/spatial/cluster_gpu.h
     src/spatial/emeans_gpu.h
@@ -245,19 +249,17 @@ source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}"
 set_source_files_properties(src/voxel/brick_map.inl PROPERTIES
     SKIP_LINTING TRUE
 )
-# libc++ currently exposes <syncstream> through its experimental library flag.
-set_source_files_properties(src/utility/logger.cpp PROPERTIES
-    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:AppleClang>:-fexperimental-library>"
-)
 target_link_libraries(splat_transform_core
     PUBLIC Eigen3::Eigen nlohmann_json::nlohmann_json Threads::Threads unordered_dense::unordered_dense
     PRIVATE nanoflann::nanoflann WebP::webp avif xxHash::xxhash ${_SPLAT_ZLIB_NG_TARGET} zstd::libzstd
         libzip::zip ${CMAKE_DL_LIBS} CURL::libcurl
 )
-# Clang's AArch64 SME code needs builtins absent from GCC 12's runtime.
-# Keep the GCC unwinder used by libstdc++, including when linked statically.
-target_link_options(splat_transform_core INTERFACE
-    "$<$<AND:$<PLATFORM_ID:Linux>,$<CXX_COMPILER_ID:Clang>>:--rtlib=compiler-rt;--unwindlib=libgcc>"
+# Linux Clang builds use LLVM libc++, compiler-rt builtins, and LLVM libunwind.
+target_compile_options(splat_transform_core PUBLIC
+    "$<$<AND:$<PLATFORM_ID:Linux>,$<CXX_COMPILER_ID:Clang>>:$<$<COMPILE_LANGUAGE:CXX>:-stdlib=libc++>>"
+)
+target_link_options(splat_transform_core PUBLIC
+    "$<$<AND:$<PLATFORM_ID:Linux>,$<CXX_COMPILER_ID:Clang>>:-stdlib=libc++;--rtlib=compiler-rt;--unwindlib=libunwind>"
 )
 set_target_properties(splat_transform_core PROPERTIES
     INTERFACE_COMPILE_FEATURES cxx_std_20
@@ -339,7 +341,7 @@ if(SPLAT_TRANSFORM_BACKEND_D3D12 AND TARGET Microsoft::DirectX12-Core)
     install(FILES "$<TARGET_PROPERTY:Microsoft::DirectX12-Core,IMPORTED_LOCATION_RELEASE>" DESTINATION D3D12)
 endif()
 
-find_program(CLANG_FORMAT NAMES clang-format-21 clang-format)
+find_program(CLANG_FORMAT NAMES clang-format-23 clang-format-22 clang-format-21 clang-format)
 if(CLANG_FORMAT)
     file(GLOB_RECURSE PROJECT_CPP_FILES CONFIGURE_DEPENDS include/*.h src/*.cpp src/*.h src/*.inl tests/*.cpp shaders/*.hlsl shaders/*.hlsli)
     add_custom_target(format COMMAND "${CLANG_FORMAT}" --style=file -i ${PROJECT_CPP_FILES} VERBATIM)
@@ -442,6 +444,8 @@ if(BUILD_TESTING)
     target_include_directories(splat_transform_compute_tests PRIVATE "${SHADER_INCLUDE_DIR}")
     target_link_libraries(splat_transform_compute_tests PRIVATE splat_transform_core)
     splat_transform_stage_agility_sdk(splat_transform_compute_tests)
+    splat_transform_stage_agility_sdk(splat_transform_geometry_tests)
+    splat_transform_stage_agility_sdk(splat_transform_frozen_pipeline_tests)
     splat_transform_stage_agility_sdk(splat_transform_sog_tests)
     splat_transform_stage_agility_sdk(splat_transform_voxel_fallback_tests)
     splat_transform_stage_agility_sdk(splat_transform_pipeline_tests)

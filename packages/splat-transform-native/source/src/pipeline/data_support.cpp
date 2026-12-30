@@ -12,6 +12,26 @@ Eigen::Vector3f read_vector3(const io::Json& value) {
     }
     return Eigen::Map<const Eigen::Vector3f>(coordinates.data());
 }
+ComputeBackend parse_backend_value(const io::Json& value, std::string_view prefix) {
+    if (value.is_string()) {
+        const auto& name = value.get_ref<const std::string&>();
+        if (name == "cpu") {
+            return ComputeBackend::Cpu;
+        }
+        if (name == "gpu") {
+            return ComputeBackend::Gpu;
+        }
+    }
+    throw std::runtime_error(std::string(prefix) + " backend must be cpu or gpu");
+}
+ComputeBackend parse_compute_backend(
+    const io::Json& config, ComputeBackend default_backend, std::string_view prefix
+) {
+    if (!config.contains("backend")) {
+        return default_backend;
+    }
+    return parse_backend_value(config.at("backend"), prefix);
+}
 void single_block(splat::Splat& data) {
     data.block_offsets = { 0 };
     data.block_counts = { data.size() };
@@ -37,11 +57,7 @@ void copy_partition_range(
         const size_t s_off = s_row & splat::Splat::PAGE_MASK;
         const size_t d_page = d_row >> splat::Splat::PAGE_SHIFT;
         const size_t d_off = d_row & splat::Splat::PAGE_MASK;
-        const size_t step = std::min({
-            count - copied,
-            splat::Splat::PAGE_ROWS - s_off,
-            splat::Splat::PAGE_ROWS - d_off
-        });
+        const size_t step = std::min({ count - copied, splat::Splat::PAGE_ROWS - s_off, splat::Splat::PAGE_ROWS - d_off });
         const bool overwrite_all = (d_off == 0 && step == dst.page_row_count(d_page));
         auto s_view = src.pin_read_chunk(s_page, mask, storage::PinHint::Streaming);
         auto d_view = dst.pin_write_chunk(d_page, mask, overwrite_all, storage::PinHint::Streaming);

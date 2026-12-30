@@ -68,9 +68,9 @@ class BackendDevice {
 public:
     virtual ~BackendDevice() = default;
     virtual ComputeLimits limits() const = 0;
-    // Available device-local budget in bytes. create_buffer(..., within_budget=true)
+    // Device-local memory budget, usage, and UMA classification. create_buffer(..., within_budget=true)
     // must throw AllocationFailure instead of silently overcommitting past budget.
-    virtual size_t available_memory() const = 0;
+    virtual MemoryInfo memory_info() const = 0;
     // Live caller-owned buffer allocation bytes (must drop immediately on destruction).
     virtual size_t allocation_bytes() const = 0;
     virtual std::unique_ptr<BackendBuffer> create_buffer(size_t size, BufferMemory memory, bool within_budget) = 0;

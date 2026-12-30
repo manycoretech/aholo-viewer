@@ -74,6 +74,12 @@ struct ComputeLimits {
     std::array<uint32_t, 3> workgroup_size;
     uint32_t workgroup_invocations;
 };
+struct MemoryInfo {
+    size_t budget_bytes = 0;
+    size_t used_bytes = 0;
+    size_t available_bytes = 0;
+    bool unified_memory = false;
+};
 enum class BufferMemory {
     Device,
     Upload,
@@ -225,6 +231,12 @@ private:
     friend class ComputeDevice;
     std::unique_ptr<detail::BackendQueue> queue_;
 };
+inline void drain_quietly(Queue& queue) noexcept {
+    try {
+        queue.wait_cpu();
+    } catch (...) {
+    }
+}
 // Copyable borrowed view of the current device context. Copying or
 // destroying this view never extends or ends the context's lifetime.
 class ComputeDevice {
@@ -232,6 +244,7 @@ public:
     ComputeDevice();
     const DeviceInfo& info() const;
     const ComputeLimits& limits() const;
+    MemoryInfo memory_info() const;
     size_t available_memory() const;
     size_t allocation_bytes() const;
     size_t linear_item_limit(uint32_t group_size) const;

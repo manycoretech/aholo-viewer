@@ -3,7 +3,19 @@
 #include <string>
 #include <vector>
 
+namespace splat_transform {
+enum class ComputeBackend : uint8_t {
+    Cpu,
+    Gpu
+};
+
+constexpr bool requires_gpu(ComputeBackend backend) noexcept { return backend == ComputeBackend::Gpu; }
+} // namespace splat_transform
+
 namespace splat_transform::gpu {
+using splat_transform::ComputeBackend;
+using splat_transform::requires_gpu;
+
 // Serialized values must match ApiType in the JavaScript wrapper.
 enum class ApiType : uint32_t {
     Vulkan = 0,
@@ -21,6 +33,7 @@ struct DeviceInfo {
     uint32_t device_id;
     // Backend-reported device identifier; not used for device selection.
     std::string uuid;
+    bool unified_memory = false;
 };
 
 // Device selection and GPU resource/command access are single-threaded.

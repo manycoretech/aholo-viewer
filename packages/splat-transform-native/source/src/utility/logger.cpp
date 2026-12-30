@@ -4,7 +4,6 @@
 #include <exception>
 #include <iomanip>
 #include <iostream>
-#include <syncstream>
 
 namespace splat_transform::utility {
 namespace {
@@ -52,12 +51,12 @@ void Logger::write(Stream stream, const std::string& message, bool force) {
         }
         prefix = this->state_.prefix;
     }
-    std::osyncstream output(stream == Stream::Stdout ? std::cout : std::cerr);
-    output.rdbuf()->set_emit_on_sync(true);
-    if (!prefix.empty()) {
-        output << prefix << ' ';
-    }
-    output << message << std::endl;
+    const std::string line = !prefix.empty() ? prefix + ' ' + message + '\n' : message + '\n';
+    static std::mutex stream_mutex;
+    std::lock_guard lock(stream_mutex);
+    auto& output = stream == Stream::Stdout ? std::cout : std::cerr;
+    output.write(line.data(), static_cast<std::streamsize>(line.size()));
+    output.flush();
 }
 Logger::Scope::Scope(Logger& logger, State state) : logger_(logger), previous_(logger.exchange(std::move(state))) {}
 Logger::Scope::~Scope() { this->logger_.exchange(std::move(this->previous_)); }

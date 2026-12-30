@@ -36,7 +36,7 @@ public:
     explicit Device(uint32_t index);
     ~Device() override;
     ComputeLimits limits() const override;
-    size_t available_memory() const override;
+    MemoryInfo memory_info() const override;
     size_t allocation_bytes() const override;
     std::unique_ptr<detail::BackendBuffer> create_buffer(size_t size, BufferMemory memory, bool within_budget) override;
     std::unique_ptr<detail::BackendPipeline> create_pipeline(const ComputeShader& shader) override;
@@ -57,6 +57,7 @@ private:
     std::unique_ptr<VmaAllocator_T, decltype(&vmaDestroyAllocator)> allocator_ { nullptr, vmaDestroyAllocator };
     vk::raii::Queue queue_ { nullptr };
     vk::PhysicalDeviceLimits limits_;
+    DeviceInfo info_ {};
     uint32_t family_ = 0;
     size_t storage_limit_ = 0;
     bool memory_budget_ = false;

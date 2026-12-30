@@ -90,6 +90,44 @@ struct WriteAdmissionGate {
     std::exception_ptr first_error;
 };
 
+struct AdmittedWriteLease {
+    WriteAdmissionGate* gate = nullptr;
+    uint64_t bytes = 0;
+
+    AdmittedWriteLease() noexcept = default;
+    AdmittedWriteLease(WriteAdmissionGate& admission_gate, uint64_t reserved_bytes) noexcept
+        : gate(&admission_gate), bytes(reserved_bytes) {}
+    AdmittedWriteLease(const AdmittedWriteLease&) = delete;
+    AdmittedWriteLease& operator=(const AdmittedWriteLease&) = delete;
+    AdmittedWriteLease(AdmittedWriteLease&& other) noexcept
+        : gate(std::exchange(other.gate, nullptr)), bytes(std::exchange(other.bytes, 0)) {}
+    AdmittedWriteLease& operator=(AdmittedWriteLease&& other) noexcept {
+        if (this != &other) {
+            this->release();
+            this->gate = std::exchange(other.gate, nullptr);
+            this->bytes = std::exchange(other.bytes, 0);
+        }
+        return *this;
+    }
+    ~AdmittedWriteLease() noexcept { this->release(); }
+
+    void release() noexcept {
+        if (!this->gate) {
+            return;
+        }
+        auto* g = std::exchange(this->gate, nullptr);
+        const uint64_t b = std::exchange(this->bytes, 0);
+        {
+            std::lock_guard lock(g->mutex);
+            if (g->active > 0) {
+                --g->active;
+            }
+            g->active_bytes = g->active_bytes > b ? (g->active_bytes - b) : 0;
+        }
+        g->cv.notify_all();
+    }
+};
+
 struct SplatWrite {
     std::filesystem::path path;
     SplatPtr data;
@@ -174,87 +212,78 @@ void write_resource(
         });
 
         if (!cpu_files.empty()) {
-            const size_t worker_count = std::min(max_workers, cpu_files.size());
-            std::atomic<size_t> next_idx { 0 };
-            WriteAdmissionGate gate;
-            utility::threading::TaskGroup<void> workers(pool, worker_count);
-            for (size_t w = 0; w < worker_count; ++w) {
-                workers.submit([&] {
-                    while (!gate.failed.load(std::memory_order_acquire)) {
-                        const size_t file_idx = next_idx.fetch_add(1, std::memory_order_relaxed);
-                        if (file_idx >= cpu_files.size()) {
-                            return;
+            if (max_workers <= 1 || pool.owns_current_thread()) {
+                for (const auto& write : cpu_files) {
+                    progress(write.path);
+                    write();
+                }
+            } else {
+                // Coordinator-driven admission on the calling thread so pool workers never block
+                // on gate.cv.wait() (preventing LIFO work-helping self-deadlock and keeping idle
+                // pool threads free for intra-file Morton sort / permutation / compression).
+                WriteAdmissionGate gate;
+                utility::threading::TaskGroup<void> workers(pool, cpu_files.size());
+                const uint64_t usable_cap =
+                    unlimited ? 0 : ((cache->budget().limit_bytes() / 4) * 3 + ((cache->budget().limit_bytes() % 4) * 3) / 4);
+                for (size_t file_idx = 0; file_idx < cpu_files.size(); ++file_idx) {
+                    const uint64_t working_bytes = cpu_files[file_idx].working_bytes;
+                    uint64_t reserve_bytes = 0;
+                    {
+                        std::unique_lock lock(gate.mutex);
+                        gate.cv.wait(lock, [&] {
+                            if (gate.failed.load(std::memory_order_acquire)) {
+                                return true;
+                            }
+                            if (gate.active >= max_workers) {
+                                return false;
+                            }
+                            // 1-solo-worker progress guarantee so a single huge chunk always proceeds.
+                            if (unlimited || gate.active == 0) {
+                                return true;
+                            }
+                            const uint64_t usable = compute_usable_write_limit(cache, gate.active_bytes);
+                            return gate.active_bytes + working_bytes <= usable;
+                        });
+                        if (gate.failed.load(std::memory_order_acquire)) {
+                            break;
                         }
-                        const auto& write = cpu_files[file_idx];
-                        const uint64_t working_bytes = write.working_bytes;
-                        uint64_t reserve_bytes = 0;
-
                         if (!unlimited) {
-                            const uint64_t limit = cache->budget().limit_bytes();
-                            const uint64_t usable_cap = (limit / 4) * 3 + ((limit % 4) * 3) / 4;
-                            std::unique_lock lock(gate.mutex);
-                            gate.cv.wait(lock, [&] {
-                                if (gate.failed.load(std::memory_order_acquire)) {
-                                    return true;
-                                }
-                                // 1-solo-worker progress guarantee so a single huge chunk always proceeds.
-                                if (gate.active == 0) {
-                                    return true;
-                                }
-                                const uint64_t usable = compute_usable_write_limit(cache, gate.active_bytes);
-                                return gate.active_bytes + working_bytes <= usable;
-                            });
+                            reserve_bytes = gate.active == 0 ? std::min(working_bytes, usable_cap) : working_bytes;
+                        }
+                        ++gate.active;
+                        gate.active_bytes += reserve_bytes;
+                    }
+
+                    AdmittedWriteLease lease(gate, reserve_bytes);
+                    workers.submit(
+                        [&, file_idx](AdmittedWriteLease admitted) {
+                            (void)admitted;
                             if (gate.failed.load(std::memory_order_acquire)) {
                                 return;
                             }
-                            reserve_bytes = gate.active == 0 ? std::min(working_bytes, usable_cap) : working_bytes;
-                            ++gate.active;
-                            gate.active_bytes += reserve_bytes;
-                        }
-
-                        struct ReleaseGuard {
-                            WriteAdmissionGate& gate;
-                            uint64_t bytes;
-                            bool tracked;
-                            ~ReleaseGuard() noexcept {
-                                if (!this->tracked) {
-                                    return;
-                                }
+                            try {
+                                progress(cpu_files[file_idx].path);
+                                cpu_files[file_idx]();
+                            } catch (...) {
                                 {
-                                    std::lock_guard lock(this->gate.mutex);
-                                    if (this->gate.active > 0) {
-                                        --this->gate.active;
+                                    std::lock_guard lock(gate.mutex);
+                                    if (!gate.first_error) {
+                                        gate.first_error = std::current_exception();
                                     }
-                                    this->gate.active_bytes = this->gate.active_bytes > this->bytes
-                                                                  ? (this->gate.active_bytes - this->bytes)
-                                                                  : 0;
+                                    gate.failed.store(true, std::memory_order_release);
                                 }
-                                this->gate.cv.notify_all();
+                                gate.cv.notify_all();
                             }
-                        } release_guard { gate, reserve_bytes, !unlimited };
-
-                        try {
-                            progress(write.path);
-                            write();
-                        } catch (...) {
-                            {
-                                std::lock_guard lock(gate.mutex);
-                                if (!gate.first_error) {
-                                    gate.first_error = std::current_exception();
-                                }
-                                gate.failed.store(true, std::memory_order_release);
-                            }
-                            gate.cv.notify_all();
-                            return;
-                        }
-                    }
-                });
-            }
-            for (size_t w = 0; w < workers.size(); ++w) {
-                workers.get(w);
-            }
-            if (gate.first_error) {
-                std::rethrow_exception(gate.first_error);
+                        },
+                        std::move(lease)
+                    );
+                }
+                for (size_t w = 0; w < workers.size(); ++w) {
+                    workers.get(w);
+                }
+                if (gate.first_error) {
+                    std::rethrow_exception(gate.first_error);
+                }
             }
         }
 

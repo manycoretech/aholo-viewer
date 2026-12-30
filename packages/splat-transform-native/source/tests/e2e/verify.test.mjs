@@ -8,15 +8,20 @@ import {
     PLY_STREAMING_MIN_BYTES,
     assertAutoChunkLogMatchesMeta,
     assertLodMetaMatchesBaseline,
+    assertNoGpuDeviceInitialized,
+    assertNoUnexpectedGpuFallback,
     assertNormalizedLogConsistency,
     assertNormalizedLogMatchesBaseline,
     assertSplitLogMatchesMeta,
+    buildSceneBaseline,
     isExpectedMissingVulkanError,
     normalizeLog,
+    resolveE2eBackends,
     validateGpuListOutput,
     validateLodMeta,
     validateLodMetaRanges,
     verifyPlyRoundtrip,
+    verifySceneOutput,
 } from './verify.mjs';
 
 const E2E_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -715,4 +720,352 @@ test('verifyPlyRoundtrip checks streaming size threshold and read counts', t => 
     });
     assert.equal(result.count, 970948);
     assert.equal(result.sh, 3);
+});
+
+test('resolveE2eBackends selects defaults based on GPU availability and updateBaselines', () => {
+    assert.deepEqual(resolveE2eBackends({ hasGpuDevice: true }), ['gpu', 'cpu']);
+    assert.deepEqual(resolveE2eBackends({ hasGpuDevice: true, requireGpu: true }), ['gpu', 'cpu']);
+    assert.deepEqual(resolveE2eBackends({ hasGpuDevice: false }), ['cpu']);
+    assert.deepEqual(resolveE2eBackends({ hasGpuDevice: true, updateBaselines: true }), ['gpu']);
+    assert.deepEqual(resolveE2eBackends({ hasGpuDevice: false, updateBaselines: true }), ['cpu']);
+
+    assert.throws(
+        () => resolveE2eBackends({ hasGpuDevice: false, requireGpu: true }),
+        /GPU device is required when --require-gpu is enabled/,
+    );
+});
+
+test('resolveE2eBackends parses, deduplicates in order, and validates --backends tokens', () => {
+    assert.deepEqual(resolveE2eBackends({ rawBackends: 'gpu', hasGpuDevice: true }), ['gpu']);
+    assert.deepEqual(resolveE2eBackends({ rawBackends: 'cpu', hasGpuDevice: true }), ['cpu']);
+    assert.deepEqual(resolveE2eBackends({ rawBackends: 'cpu', hasGpuDevice: false }), ['cpu']);
+    assert.deepEqual(resolveE2eBackends({ rawBackends: 'gpu,cpu', hasGpuDevice: true }), ['gpu', 'cpu']);
+    assert.deepEqual(resolveE2eBackends({ rawBackends: 'cpu,gpu', hasGpuDevice: true }), ['cpu', 'gpu']);
+    assert.deepEqual(resolveE2eBackends({ rawBackends: 'gpu,gpu', hasGpuDevice: true }), ['gpu']);
+    assert.deepEqual(resolveE2eBackends({ rawBackends: 'cpu,gpu,cpu,gpu', hasGpuDevice: true }), ['cpu', 'gpu']);
+    assert.deepEqual(resolveE2eBackends({ rawBackends: ' gpu , cpu ', hasGpuDevice: true }), ['gpu', 'cpu']);
+    assert.deepEqual(resolveE2eBackends({ rawBackends: 'cpu', hasGpuDevice: true, updateBaselines: true }), ['cpu']);
+
+    for (const rawBackends of ['gpu', 'gpu,cpu', 'cpu,gpu']) {
+        assert.throws(
+            () => resolveE2eBackends({ rawBackends, hasGpuDevice: false }),
+            /Cannot select "gpu" backend when no compatible GPU device is available/,
+        );
+    }
+
+    for (const invalid of ['', '   ', ',', 'gpu,', ',cpu', 'gpu,,cpu', 'GPU', 'CPU', 'vulkan', 'auto', 'gpu cpu']) {
+        assert.throws(() => resolveE2eBackends({ rawBackends: invalid, hasGpuDevice: true }), /Invalid --backends/);
+    }
+
+    for (const nonString of [null, 123, ['gpu']]) {
+        assert.throws(
+            () => resolveE2eBackends({ rawBackends: nonString, hasGpuDevice: true }),
+            /comma-separated string/,
+        );
+    }
+
+    assert.throws(() => resolveE2eBackends({ hasGpuDevice: 'yes' }), /boolean hasGpuDevice/);
+});
+
+test('assertNoUnexpectedGpuFallback enforces GPU banner and zero fallbacks on non-Mesa devices', () => {
+    const nonMesaCases = [
+        {
+            name: 'D3D12 discrete GPU',
+            devices: [{ name: 'NVIDIA GeForce RTX 4090' }],
+            banner: '[Task:AutoLod#1] D3D12 device: NVIDIA GeForce RTX 4090 vendor=4318 device=9860 uuid=abcd',
+        },
+        {
+            name: 'D3D12 WARP',
+            devices: [{ name: 'Microsoft Basic Render Driver' }],
+            banner: '[Task:AutoLod#1] D3D12 device: Microsoft Basic Render Driver vendor=5140 device=140 uuid=ef01',
+        },
+        {
+            name: 'Hardware Vulkan',
+            devices: [{ name: 'AMD Radeon RX 7900 XTX' }],
+            banner: '[Task:AutoLod#1] Vulkan device: AMD Radeon RX 7900 XTX vendor=4098 device=29772 uuid=1234',
+        },
+        {
+            name: 'MoltenVK',
+            devices: [{ name: 'Apple M3 Max' }],
+            banner: '[Task:AutoLod#1] Vulkan device: Apple M3 Max vendor=4203 device=0 uuid=5678',
+        },
+    ];
+
+    const fallbackWarnings = [
+        '[Task:AutoLod#1] GPU LOD unavailable (Largest LOD GPU buffer (177.8 MB) exceeds single storage buffer limit (128.0 MB)); falling back to CPU.',
+        '[Task:AutoLod#1] GPU LOD unavailable (LOD UMA workspace (512.0 MB) exceeds 85% of available GPU budget (256.0 MB)); falling back to CPU.',
+        '[Task:AutoChunkLod#1] GPU LOD unavailable (unknown error); falling back to CPU.',
+        '[Task:Voxel#1] Voxel GPU initialization failed; using CPU for this task: out of memory',
+    ];
+
+    for (const { name, devices, banner } of nonMesaCases) {
+        for (const taskKind of ['auto', 'auto-chunk']) {
+            assert.doesNotThrow(() =>
+                assertNoUnexpectedGpuFallback({
+                    label: `${name} ${taskKind}`,
+                    taskKind,
+                    stdout: `[Task:GPU] Any task requires GPU detected, initialize GPU adapter: 0.\n${banner}\n`,
+                    stderr: '',
+                    devices,
+                }),
+            );
+
+            assert.throws(
+                () =>
+                    assertNoUnexpectedGpuFallback({
+                        label: `${name} ${taskKind} missing banner`,
+                        taskKind,
+                        stdout: '[Task:Read#0] counts: 10000, SH: 3\n',
+                        stderr: '',
+                        devices,
+                    }),
+                /did not log a GPU device initialization banner/,
+            );
+
+            for (const warning of fallbackWarnings) {
+                assert.throws(
+                    () =>
+                        assertNoUnexpectedGpuFallback({
+                            label: `${name} ${taskKind} stderr fallback`,
+                            taskKind,
+                            stdout: `${banner}\n`,
+                            stderr: `${warning}\n`,
+                            devices,
+                        }),
+                    /unexpectedly fell back from GPU to CPU/,
+                );
+                assert.throws(
+                    () =>
+                        assertNoUnexpectedGpuFallback({
+                            label: `${name} ${taskKind} stdout fallback`,
+                            taskKind,
+                            stdout: `${banner}\n${warning}\n`,
+                            stderr: '',
+                            devices,
+                        }),
+                    /unexpectedly fell back from GPU to CPU/,
+                );
+            }
+        }
+    }
+});
+
+test('assertNoUnexpectedGpuFallback handles Mesa llvmpipe/lavapipe auto vs auto-chunk rules', () => {
+    const mesaDevicesList = [
+        [{ name: 'llvmpipe (LLVM 15.0.7, 256 bits)' }],
+        [{ name: 'lavapipe (LLVM 17.0.6, 256 bits)' }],
+    ];
+    const vulkanBanner =
+        '[Task:GPU] Any task requires GPU detected, initialize GPU adapter: 0.\r\n' +
+        '[Task:AutoLod#1] Vulkan device: llvmpipe (LLVM 15.0.7, 256 bits) vendor=65541 device=0 uuid=0000\r\n';
+    const storageLimitFallback =
+        '[Task:AutoLod#1] GPU LOD unavailable (Largest LOD GPU buffer (177.8 MB) exceeds single storage buffer limit (128.0 MB)); falling back to CPU.\r\n';
+
+    for (const devices of mesaDevicesList) {
+        // Clean GPU run passes on both auto and auto-chunk.
+        for (const taskKind of ['auto', 'auto-chunk']) {
+            assert.doesNotThrow(() =>
+                assertNoUnexpectedGpuFallback({
+                    label: `mesa clean ${taskKind}`,
+                    taskKind,
+                    stdout: vulkanBanner,
+                    stderr: '',
+                    devices,
+                }),
+            );
+        }
+
+        // auto allows ONLY the single storage buffer limit fallback when GPU device banner was logged.
+        assert.doesNotThrow(() =>
+            assertNoUnexpectedGpuFallback({
+                label: 'mesa auto single-buffer-limit fallback',
+                taskKind: 'auto',
+                stdout: vulkanBanner,
+                stderr: storageLimitFallback,
+                devices,
+            }),
+        );
+
+        // auto still requires the Vulkan device initialization banner in stdout.
+        assert.throws(
+            () =>
+                assertNoUnexpectedGpuFallback({
+                    label: 'mesa auto missing banner',
+                    taskKind: 'auto',
+                    stdout: '[Task:Read#0] counts: 970948, SH: 3\n',
+                    stderr: storageLimitFallback,
+                    devices,
+                }),
+            /did not log a GPU device initialization banner/,
+        );
+
+        // auto-chunk ALWAYS rejects ANY fallback even on llvmpipe/lavapipe.
+        assert.throws(
+            () =>
+                assertNoUnexpectedGpuFallback({
+                    label: 'mesa auto-chunk storage-limit fallback',
+                    taskKind: 'auto-chunk',
+                    stdout: vulkanBanner,
+                    stderr: storageLimitFallback,
+                    devices,
+                }),
+            /unexpectedly fell back from GPU to CPU/,
+        );
+
+        // auto on llvmpipe/lavapipe STILL rejects any other fallback error reason.
+        for (const otherWarning of [
+            '[Task:AutoLod#1] GPU LOD unavailable (LOD UMA workspace (512.0 MB) exceeds 85% of available system RAM (256.0 MB)); falling back to CPU.',
+            '[Task:AutoLod#1] GPU LOD unavailable (Vulkan allocation failed: -2); falling back to CPU.',
+            '[Task:AutoLod#1] GPU LOD unavailable (GPU device compute limits are insufficient for LOD pipelines); falling back to CPU.',
+            '[Task:AutoLod#1] GPU LOD unavailable (unknown error); falling back to CPU.',
+            '[Task:Voxel#1] Voxel GPU initialization failed; using CPU for this task: error',
+            `${storageLimitFallback.trim()}\n[Task:AutoLod#1] GPU LOD unavailable (Vulkan allocation failed: -2); falling back to CPU.`,
+        ]) {
+            assert.throws(
+                () =>
+                    assertNoUnexpectedGpuFallback({
+                        label: 'mesa auto other fallback',
+                        taskKind: 'auto',
+                        stdout: vulkanBanner,
+                        stderr: `${otherWarning}\n`,
+                        devices,
+                    }),
+                /unexpectedly fell back from GPU to CPU/,
+            );
+        }
+    }
+
+    // Secondary Mesa adapter does NOT excuse fallback when primary device[0] is hardware GPU.
+    assert.throws(
+        () =>
+            assertNoUnexpectedGpuFallback({
+                label: 'secondary mesa device',
+                taskKind: 'auto',
+                stdout: '[Task:AutoLod#1] Vulkan device: NVIDIA GeForce RTX 4090 vendor=4318 device=9860 uuid=abcd\n',
+                stderr: storageLimitFallback,
+                devices: [{ name: 'NVIDIA GeForce RTX 4090' }, { name: 'llvmpipe (LLVM 15.0.7, 256 bits)' }],
+            }),
+        /unexpectedly fell back from GPU to CPU/,
+    );
+});
+
+test('CPU backend guard rejects any GPU device initialization or fallback log', () => {
+    const cpuStdout = [
+        '[Task:CPU] CPU workers: 16',
+        '[Task:Read#0] counts: 10000, SH: 3',
+        '[Task:AutoLod#1] result -> 3000(100.00%)',
+        '[Task:Write#2] writing splat -> file="bear.spz" count=3000 SH=3',
+    ].join('\n');
+
+    assert.doesNotThrow(() => assertNoGpuDeviceInitialized({ label: 'cpu clean', stdout: cpuStdout, stderr: '' }));
+    assert.doesNotThrow(() =>
+        assertNoUnexpectedGpuFallback({
+            label: 'cpu auto clean',
+            backend: 'cpu',
+            taskKind: 'auto',
+            stdout: cpuStdout,
+            stderr: '',
+        }),
+    );
+
+    for (const unexpectedGpuLine of [
+        '[Task:AutoLod#1] D3D12 device: Microsoft Basic Render Driver vendor=5140 device=140 uuid=ef01',
+        '[Task:AutoLod#1] Vulkan device: llvmpipe (LLVM 15.0.7, 256 bits) vendor=65541 device=0 uuid=0000',
+        '[Task:GPU] Any task requires GPU detected, initialize GPU adapter: 0.',
+    ]) {
+        assert.throws(
+            () =>
+                assertNoUnexpectedGpuFallback({
+                    label: 'cpu unexpected gpu init',
+                    backend: 'cpu',
+                    taskKind: 'auto-chunk',
+                    stdout: `${cpuStdout}\n${unexpectedGpuLine}\n`,
+                    stderr: '',
+                }),
+            /unexpectedly initialized a GPU device/,
+        );
+    }
+
+    assert.throws(
+        () =>
+            assertNoUnexpectedGpuFallback({
+                label: 'cpu unexpected fallback warning',
+                backend: 'cpu',
+                taskKind: 'auto',
+                stdout: cpuStdout,
+                stderr: '[Task:AutoLod#1] GPU LOD unavailable (unknown error); falling back to CPU.\n',
+            }),
+        /unexpectedly emitted a GPU fallback warning/,
+    );
+});
+
+test('buildSceneBaseline and verifySceneOutput support per-backend lodOutDir sharing split output', t => {
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'splat-dual-out-'));
+    t.after(() => {
+        fs.rmSync(outDir, { recursive: true, force: true });
+    });
+
+    const scene = 'sample';
+    const meta = makeMeta();
+    const splitDir = path.join(outDir, `${scene}-split`);
+    fs.mkdirSync(splitDir, { recursive: true });
+    for (const file of ['block_0.spz', 'block_1.spz']) {
+        fs.writeFileSync(path.join(splitDir, file), 'split-block');
+    }
+
+    const rawAutoLog = [
+        '[Task:Read#0] counts: 20000, SH: 3',
+        '[Task:AutoLod#1] expected -> 6000(30.00%) | ratio=0.3 counts=Infinity',
+        '[Task:AutoLod#1] result -> 6000(100.00%)',
+        `[Task:Write#2] writing splat -> file="${scene}.spz" count=6000 SH=3`,
+    ].join('\n');
+    const rawAutoChunkLog = [
+        '[Task:Read#0] counts: 20000, SH: 3',
+        '[Task:AutoChunkLod#1] Total blocks: 2, files: 2',
+        '[Task:AutoChunkLod#1] \tLevel 0(100.00%): 20000(100.00%)',
+        '[Task:AutoChunkLod#1] \tLevel 1(0.50%): 100(0.50%)',
+        '[Task:Write#2] writing bundle -> dir="out" files=3',
+        '[Task:Write#2] - out/lod-meta.json (1/3)',
+        '[Task:Write#2] - out/chunk_0.spz (2/3)',
+        '[Task:Write#2] - out/chunk_1.spz (3/3)',
+        '[Task:Write#2] writing bundle done -> dir="out" files=3',
+    ].join('\n');
+    const rawSplitLog = [
+        '[Task:Read#0] counts: 20000, SH: 3',
+        '[Task:Split#1] block precision -> 400000',
+        '[Task:Write#2] writing bundle -> dir="split" files=2',
+        '[Task:Write#2] - split/block_0.spz (1/2)',
+        '[Task:Write#2] - split/block_1.spz (2/2)',
+        '[Task:Write#2] writing bundle done -> dir="split" files=2',
+    ].join('\n');
+
+    for (const backend of ['gpu', 'cpu']) {
+        const lodOutDir = path.join(outDir, backend);
+        const chunkDir = path.join(lodOutDir, scene);
+        fs.mkdirSync(chunkDir, { recursive: true });
+        fs.writeFileSync(path.join(lodOutDir, `${scene}.spz`), `${backend}-auto`);
+        fs.writeFileSync(path.join(chunkDir, 'lod-meta.json'), JSON.stringify(meta));
+        for (const file of meta.files) {
+            fs.writeFileSync(path.join(chunkDir, file), `${backend}-${file}`);
+        }
+    }
+
+    const baseline = buildSceneBaseline({
+        scene,
+        outDir,
+        lodOutDir: path.join(outDir, 'gpu'),
+        autoLog: rawAutoLog,
+        autoChunkLog: rawAutoChunkLog,
+        splitLog: rawSplitLog,
+    });
+    const verifiedCpu = verifySceneOutput({
+        scene,
+        outDir,
+        lodOutDir: path.join(outDir, 'cpu'),
+        autoLog: rawAutoLog,
+        autoChunkLog: rawAutoChunkLog,
+        splitLog: rawSplitLog,
+        baseline,
+    });
+    assert.equal(verifiedCpu.auto.result.count, 6000);
 });

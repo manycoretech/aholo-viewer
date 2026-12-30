@@ -6,19 +6,12 @@
 namespace splat_transform::pipeline {
 using io::Json;
 namespace {
-voxel::BackendType backend_type(const Json& config) {
-    const auto name = config.value("backend", std::string("gpu"));
-    if (name == "cpu") {
-        return voxel::BackendType::Cpu;
-    }
-    if (name == "gpu") {
-        return voxel::BackendType::Gpu;
-    }
-    throw std::runtime_error("Voxel backend must be cpu or gpu");
+voxel::BackendType backend_type(const Json& config, ComputeBackend default_backend) {
+    return parse_compute_backend(config, default_backend, "Voxel");
 }
-voxel::Options voxel_options(const Json& config) {
+voxel::Options voxel_options(const Json& config, ComputeBackend default_backend) {
     voxel::Options options;
-    options.backend = backend_type(config);
+    options.backend = backend_type(config, default_backend);
     const auto compression = config.value("compression", std::string("none"));
     if (compression == "gzip") {
         options.compression = voxel::Compression::Gzip;
@@ -83,15 +76,16 @@ voxel::Options voxel_options(const Json& config) {
     return options;
 }
 } // namespace
-bool VoxelTask::requires_gpu(const Json& config, const TaskContext&) const {
-    return voxel::requires_gpu(backend_type(config));
+bool VoxelTask::requires_gpu(const Json& config, const TaskContext& context) const {
+    return voxel::requires_gpu(backend_type(config, context.default_backend));
 }
 void VoxelTask::exec(const Json& config, TaskContext& context) const {
+    const auto options = voxel_options(config, context.default_backend);
     const auto& data = *context.splat_ptr(config);
     const auto output = context.paths.resolve(config.at("output").get<std::string>());
     auto& logger = utility::logger();
     logger.info("writing voxel -> dir=\"", output.string(), "\" count=", data.size(), " SH=", data.sh_degree);
-    voxel::write(data, output, voxel_options(config), [&](voxel::Occupancy&& grid) {
+    voxel::write(data, output, options, [&](voxel::Occupancy&& grid) {
         context.store_grid(config, std::move(grid));
     });
     context.record_voxel(config);

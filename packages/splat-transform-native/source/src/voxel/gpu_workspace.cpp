@@ -1,5 +1,4 @@
 #include "gpu_workspace.h"
-#include "spatial/cluster_gpu.h"
 #include <storage/tiered_cache.h>
 #include <algorithm>
 #include <cstring>
@@ -21,7 +20,7 @@ struct DrainGuard {
             try {
                 this->queue.wait_cpu(this->fence, this->last_value);
             } catch (...) {
-                spatial::drain_quietly(this->queue);
+                gpu::drain_quietly(this->queue);
             }
         }
     }
@@ -29,7 +28,7 @@ struct DrainGuard {
 } // namespace
 
 GpuWorkspace::GpuWorkspace(gpu::ComputeDevice device)
-    : device_(device), uma_(spatial::is_unified_memory_gpu(device.info())) {}
+    : device_(device), uma_(device.info().unified_memory) {}
 
 uint64_t GpuWorkspace::ensure_pipeline(const gpu::ComputeShader& shader) {
     const auto key = gpu::pipeline_hash(shader);
@@ -122,7 +121,7 @@ void GpuWorkspace::submit_and_wait(gpu::CommandList& cmd) {
         queue.wait_cpu(fence, value);
     } catch (...) {
         // Keep local command list and fence alive during error cleanup.
-        spatial::drain_quietly(queue);
+        gpu::drain_quietly(queue);
         throw;
     }
 }

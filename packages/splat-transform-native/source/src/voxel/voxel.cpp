@@ -227,7 +227,7 @@ Occupancy voxelize_occupancy(
     return { backend.voxelize(data, bounds, spec.voxel_resolution, spec.opacity_cutoff), bounds, spec };
 }
 } // namespace
-Occupancy generate_occupancy(const splat::Splat& data, GridSpec spec) {
+Occupancy generate_occupancy(const splat::Splat& data, GridSpec spec, BackendType backend) {
     validate_grid_spec(spec, "Invalid voxel resolution or opacityCutoff");
     auto prepared = prepare(data);
     if (prepared.empty() || !prepared.scene.min().allFinite() || !prepared.scene.max().allFinite()) {
@@ -236,8 +236,8 @@ Occupancy generate_occupancy(const splat::Splat& data, GridSpec spec) {
     }
     float resolution = spec.voxel_resolution;
     const auto bounds = fit_grid_resolution(resolution, [&](float res) { return align_bounds(prepared.scene, res); });
-    auto backend = resolve_backend(BackendType::Gpu);
-    return voxelize_occupancy(prepared, *backend, bounds, { resolution, spec.opacity_cutoff });
+    auto resolved_backend = resolve_backend(backend);
+    return voxelize_occupancy(prepared, *resolved_backend, bounds, { resolution, spec.opacity_cutoff });
 }
 namespace {
 struct CollisionVolume {

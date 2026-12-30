@@ -314,7 +314,8 @@ ComputeDevice::ComputeDevice() : state_(&detail::context()) {}
 detail::DeviceState& ComputeDevice::state() const { return *this->state_; }
 const DeviceInfo& ComputeDevice::info() const { return this->state().info; }
 const ComputeLimits& ComputeDevice::limits() const { return this->state().limits; }
-size_t ComputeDevice::available_memory() const { return this->state().backend->available_memory(); }
+MemoryInfo ComputeDevice::memory_info() const { return this->state().backend->memory_info(); }
+size_t ComputeDevice::available_memory() const { return this->memory_info().available_bytes; }
 size_t ComputeDevice::allocation_bytes() const { return this->state().backend->allocation_bytes(); }
 size_t ComputeDevice::linear_item_limit(uint32_t group_size) const {
     require_positive_group_size(group_size);

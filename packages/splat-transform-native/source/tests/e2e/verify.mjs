@@ -545,9 +545,124 @@ export function assertSplitLogMatchesMeta(label, log, meta) {
 
 const MISSING_VULKAN_ERROR =
     /ErrorIncompatibleDriver|ErrorInitializationFailed|Vulkan 1\.2 or newer is required|vulkan-1\.dll|libvulkan|Cannot load/i;
+const GPU_DEVICE_BANNER_PATTERN = /(?:D3D12|Vulkan) device:/;
+const GPU_TASK_BANNER_PATTERN = /\[Task:GPU\]/;
+const GPU_FALLBACK_WARNING_PATTERN = /GPU LOD unavailable|falling back to CPU|GPU initialization failed/;
+const MESA_SOFTWARE_DEVICE_PATTERN = /\b(?:llvmpipe|lavapipe)\b/i;
+const MESA_SINGLE_BUFFER_LIMIT_FALLBACK_PATTERN =
+    /^(?:\[[^\]]+\]\s+)?GPU LOD unavailable \(Largest LOD GPU buffer [^\r\n;]+ exceeds single storage buffer limit [^\r\n;]+\); falling back to CPU\.$/;
 
 export function isExpectedMissingVulkanError(output) {
     return typeof output === 'string' && MISSING_VULKAN_ERROR.test(output);
+}
+
+export function resolveE2eBackends({ rawBackends, hasGpuDevice, requireGpu = false, updateBaselines = false } = {}) {
+    if (typeof hasGpuDevice !== 'boolean') {
+        throw new Error('resolveE2eBackends requires boolean hasGpuDevice.');
+    }
+    if (requireGpu && !hasGpuDevice) {
+        throw new Error('GPU device is required when --require-gpu is enabled.');
+    }
+
+    if (rawBackends === undefined) {
+        if (updateBaselines) {
+            return [hasGpuDevice ? 'gpu' : 'cpu'];
+        }
+        return hasGpuDevice ? ['gpu', 'cpu'] : ['cpu'];
+    }
+
+    if (typeof rawBackends !== 'string') {
+        throw new Error('--backends must be a comma-separated string of "gpu" and/or "cpu".');
+    }
+
+    const backends = [];
+    for (const rawToken of rawBackends.split(',')) {
+        const token = rawToken.trim();
+        if (token.length === 0) {
+            throw new Error(`Invalid --backends value "${rawBackends}": empty backend token.`);
+        }
+        if (token !== 'gpu' && token !== 'cpu') {
+            throw new Error(`Invalid --backends token "${token}" in "${rawBackends}". Expected "gpu" or "cpu".`);
+        }
+        if (!backends.includes(token)) {
+            backends.push(token);
+        }
+    }
+
+    if (backends.length === 0) {
+        throw new Error('At least one backend ("gpu" or "cpu") must be selected.');
+    }
+    if (backends.includes('gpu') && !hasGpuDevice) {
+        throw new Error('Cannot select "gpu" backend when no compatible GPU device is available.');
+    }
+
+    return backends;
+}
+
+function collectFallbackWarningLines(stdout, stderr) {
+    const lines = [...normalizeLineEndings(stdout).split('\n'), ...normalizeLineEndings(stderr).split('\n')];
+    return lines.map(line => line.trim()).filter(line => line.length > 0 && GPU_FALLBACK_WARNING_PATTERN.test(line));
+}
+
+export function assertNoGpuDeviceInitialized({ label, stdout = '', stderr = '' }) {
+    if (typeof stdout !== 'string' || typeof stderr !== 'string') {
+        throw new Error(`${label} requires string stdout and stderr.`);
+    }
+
+    if (
+        GPU_DEVICE_BANNER_PATTERN.test(stdout) ||
+        GPU_DEVICE_BANNER_PATTERN.test(stderr) ||
+        GPU_TASK_BANNER_PATTERN.test(stdout) ||
+        GPU_TASK_BANNER_PATTERN.test(stderr)
+    ) {
+        throw new Error(`${label} unexpectedly initialized a GPU device while running with backend="cpu".`);
+    }
+
+    const fallbackLines = collectFallbackWarningLines(stdout, stderr);
+    if (fallbackLines.length > 0) {
+        throw new Error(
+            `${label} unexpectedly emitted a GPU fallback warning while running with backend="cpu": ${fallbackLines[0]}`,
+        );
+    }
+}
+
+export function assertNoUnexpectedGpuFallback({
+    label,
+    backend = 'gpu',
+    taskKind,
+    stdout = '',
+    stderr = '',
+    devices = [],
+}) {
+    if (taskKind !== 'auto' && taskKind !== 'auto-chunk') {
+        throw new Error(`Unknown LOD task kind for ${label}: ${taskKind}`);
+    }
+    if (backend === 'cpu') {
+        assertNoGpuDeviceInitialized({ label, stdout, stderr });
+        return;
+    }
+    if (backend !== 'gpu') {
+        throw new Error(`Unknown LOD backend for ${label}: ${backend}`);
+    }
+    if (typeof stdout !== 'string' || typeof stderr !== 'string') {
+        throw new Error(`${label} requires string stdout and stderr.`);
+    }
+
+    const primaryDeviceName = Array.isArray(devices) && typeof devices[0]?.name === 'string' ? devices[0].name : '';
+    const allowMesaSingleBufferFallback = taskKind === 'auto' && MESA_SOFTWARE_DEVICE_PATTERN.test(primaryDeviceName);
+
+    for (const line of collectFallbackWarningLines(stdout, stderr)) {
+        if (allowMesaSingleBufferFallback && MESA_SINGLE_BUFFER_LIMIT_FALLBACK_PATTERN.test(line)) {
+            continue;
+        }
+        throw new Error(`${label} unexpectedly fell back from GPU to CPU: ${line}`);
+    }
+
+    if (!GPU_DEVICE_BANNER_PATTERN.test(stdout)) {
+        throw new Error(
+            `${label} did not log a GPU device initialization banner ("D3D12 device:" or "Vulkan device:") in stdout.`,
+        );
+    }
 }
 
 export function validateGpuListOutput(stdout, { requireDevice = false } = {}) {
@@ -586,8 +701,8 @@ export function validateGpuListOutput(stdout, { requireDevice = false } = {}) {
     return devices;
 }
 
-export function buildSceneBaseline({ scene, outDir, autoLog, autoChunkLog, splitLog }) {
-    const autoTarget = path.join(outDir, `${scene}.spz`);
+export function buildSceneBaseline({ scene, outDir, lodOutDir = outDir, autoLog, autoChunkLog, splitLog }) {
+    const autoTarget = path.join(lodOutDir, `${scene}.spz`);
     assertExpectedKind(`${scene} lod:auto`, autoTarget, 'file');
     const autoFiles = listFiles(autoTarget);
     assertNonEmptyFiles(`${scene} lod:auto`, autoFiles);
@@ -596,7 +711,7 @@ export function buildSceneBaseline({ scene, outDir, autoLog, autoChunkLog, split
     const normalizedAuto = normalizeAutoLog(autoLog);
     assertNormalizedLogConsistency(`${scene} lod:auto`, normalizedAuto);
 
-    const chunkTarget = path.join(outDir, scene);
+    const chunkTarget = path.join(lodOutDir, scene);
     assertExpectedKind(`${scene} lod:auto-chunk`, chunkTarget, 'directory');
     const chunkFiles = listFiles(chunkTarget);
     assertNonEmptyFiles(`${scene} lod:auto-chunk`, chunkFiles);
@@ -633,8 +748,8 @@ export function buildSceneBaseline({ scene, outDir, autoLog, autoChunkLog, split
     };
 }
 
-export function verifySceneOutput({ scene, outDir, autoLog, autoChunkLog, splitLog, baseline }) {
-    const current = buildSceneBaseline({ scene, outDir, autoLog, autoChunkLog, splitLog });
+export function verifySceneOutput({ scene, outDir, lodOutDir = outDir, autoLog, autoChunkLog, splitLog, baseline }) {
+    const current = buildSceneBaseline({ scene, outDir, lodOutDir, autoLog, autoChunkLog, splitLog });
 
     assertNormalizedLogMatchesBaseline(`${scene} lod:auto normalized log`, current.auto, baseline.auto);
     assertLodMetaMatchesBaseline(`${scene} lod:auto-chunk lod-meta.json`, current.lodMeta, baseline.lodMeta);
@@ -642,7 +757,7 @@ export function verifySceneOutput({ scene, outDir, autoLog, autoChunkLog, splitL
     assertNormalizedLogMatchesBaseline(`${scene} split normalized log`, current.split, baseline.split);
 
     const expectedChunkFiles = baseline.lodMeta.files.length + 1;
-    const actualChunkFiles = listFiles(path.join(outDir, scene)).length;
+    const actualChunkFiles = listFiles(path.join(lodOutDir, scene)).length;
     assertEqual(`${scene} lod:auto-chunk baseline output file count`, actualChunkFiles, expectedChunkFiles);
 
     const actualSplitFiles = listFiles(path.join(outDir, `${scene}-split`)).length;

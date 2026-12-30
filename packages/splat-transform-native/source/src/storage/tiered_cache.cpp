@@ -1,4 +1,5 @@
 #include <storage/tiered_cache.h>
+#include <utility/parallel.h>
 #include <ankerl/unordered_dense.h>
 #include <algorithm>
 #include <array>
@@ -6,6 +7,7 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <mutex>
 #include <new>
 #include <shared_mutex>
@@ -23,6 +25,7 @@ namespace {
 constexpr size_t FRAME_ALIGNMENT = 64;
 constexpr size_t NUM_SHARDS = 64;
 constexpr size_t EVICT_BATCH_LIMIT = 4;
+constexpr size_t PARALLEL_EVICT_BATCH_LIMIT = 64;
 
 constexpr uint64_t STATE_MASK = 0x7ULL;
 constexpr uint64_t DIRTY_BIT = 1ULL << 3;
@@ -148,7 +151,12 @@ ActiveCacheRegistry& active_cache_registry() {
 void remove_from_shard_locked(EvictionShard& shard, uint32_t slot);
 void register_in_shard(CacheState& state, PageControlBlock& page);
 void remove_from_shard(CacheState& state, PageControlBlock& page) noexcept;
-uint64_t evict_bytes_impl(CacheState& state, uint64_t target_bytes_to_free, bool stop_when_within_budget = false);
+uint64_t evict_bytes_impl(
+    CacheState& state,
+    uint64_t target_bytes_to_free,
+    bool stop_when_within_budget = false,
+    bool parallel_writeback = false
+);
 
 } // namespace
 
@@ -175,10 +183,10 @@ struct CacheState {
               limit_bytes == 0
                   ? MemoryBudget::EvictCallback {}
                   : MemoryBudget::EvictCallback([this](uint64_t bytes_needed) -> uint64_t {
-                        return evict_bytes_impl(*this, bytes_needed, true);
+                        return evict_bytes_impl(*this, bytes_needed, true, true);
                     })
           ),
-          scratch(std::move(cache_dir), true),
+          scratch(std::move(cache_dir), true, limit_bytes),
           pure_in_memory(limit_bytes == 0) {
         for (auto& count : this->tier_resident_counts) {
             count.store(0, std::memory_order_relaxed);
@@ -360,13 +368,21 @@ struct ClaimedVictim {
     uint64_t claimed_word = 0;
 };
 
-uint64_t evict_bytes_impl(CacheState& state, uint64_t target_bytes_to_free, bool stop_when_within_budget) {
+uint64_t evict_bytes_impl(
+    CacheState& state,
+    uint64_t target_bytes_to_free,
+    bool stop_when_within_budget,
+    bool parallel_writeback
+) {
     if (target_bytes_to_free == 0 || state.budget.is_unlimited()) {
         return 0;
     }
 
     uint64_t total_freed = 0;
     const uint32_t start_shard = state.next_evict_shard.fetch_add(1, std::memory_order_relaxed) & (NUM_SHARDS - 1);
+    const bool use_parallel =
+        parallel_writeback && !utility::threading::default_pool().owns_current_thread();
+    const size_t batch_limit = use_parallel ? PARALLEL_EVICT_BATCH_LIMIT : EVICT_BATCH_LIMIT;
 
     auto needs_more_eviction = [&]() noexcept -> bool {
         if (!stop_when_within_budget) {
@@ -388,6 +404,88 @@ uint64_t evict_bytes_impl(CacheState& state, uint64_t target_bytes_to_free, bool
         return total_freed < target_bytes_to_free;
     };
 
+    auto flush_victims = [&](std::vector<ClaimedVictim>& victims, uint64_t& round_freed) {
+        if (victims.empty()) {
+            return;
+        }
+        if (!use_parallel || victims.size() < 2) {
+            for (size_t v = 0; v < victims.size(); ++v) {
+                try {
+                    const uint64_t evicted = evict_claimed_page(state, *victims[v].page, victims[v].claimed_word);
+                    round_freed += evicted;
+                    total_freed += evicted;
+                } catch (...) {
+                    for (size_t rem = v + 1; rem < victims.size(); ++rem) {
+                        restore_claimed_page(state, *victims[rem].page, victims[rem].claimed_word);
+                    }
+                    victims.clear();
+                    throw;
+                }
+            }
+            victims.clear();
+            return;
+        }
+
+        std::vector<uint8_t> handled;
+        try {
+            handled.assign(victims.size(), 0);
+        } catch (...) {
+            for (auto& victim : victims) {
+                restore_claimed_page(state, *victim.page, victim.claimed_word);
+            }
+            victims.clear();
+            throw;
+        }
+
+        std::atomic<uint64_t> batch_freed { 0 };
+        std::atomic<bool> first_failed { false };
+        std::mutex error_mutex;
+        std::exception_ptr first_error;
+
+        try {
+            utility::threading::parallel_chunks(
+                victims.size(),
+                1,
+                [&](size_t begin, size_t end) {
+                    for (size_t v = begin; v < end; ++v) {
+                        handled[v] = 1;
+                        if (first_failed.load(std::memory_order_acquire)) {
+                            restore_claimed_page(state, *victims[v].page, victims[v].claimed_word);
+                            continue;
+                        }
+                        try {
+                            const uint64_t evicted =
+                                evict_claimed_page(state, *victims[v].page, victims[v].claimed_word);
+                            batch_freed.fetch_add(evicted, std::memory_order_relaxed);
+                        } catch (...) {
+                            first_failed.store(true, std::memory_order_release);
+                            std::lock_guard lock(error_mutex);
+                            if (!first_error) {
+                                first_error = std::current_exception();
+                            }
+                        }
+                    }
+                }
+            );
+        } catch (...) {
+            for (size_t v = 0; v < victims.size(); ++v) {
+                if (handled[v] == 0) {
+                    restore_claimed_page(state, *victims[v].page, victims[v].claimed_word);
+                }
+            }
+            victims.clear();
+            throw;
+        }
+
+        const uint64_t freed_now = batch_freed.load(std::memory_order_relaxed);
+        round_freed += freed_now;
+        total_freed += freed_now;
+        victims.clear();
+        if (first_error) {
+            std::rethrow_exception(first_error);
+        }
+    };
+
     for (uint8_t max_tier = 0; max_tier <= 3 && needs_more_eviction(); ++max_tier) {
         int64_t eligible_count = 0;
         for (uint8_t t = 0; t <= max_tier; ++t) {
@@ -402,11 +500,36 @@ uint64_t evict_bytes_impl(CacheState& state, uint64_t target_bytes_to_free, bool
             uint64_t round_freed = 0;
             bool round_cleared_ref = false;
 
+            // Declared outside shard.mutex so PageControlBlock destructors and restore_claimed_page
+            // never run under shard.mutex.
+            std::vector<ClaimedVictim> victims;
+            victims.reserve(batch_limit);
+            struct UnflushedVictimsGuard {
+                CacheState& state;
+                std::vector<ClaimedVictim>& victims;
+                bool active = true;
+                ~UnflushedVictimsGuard() noexcept {
+                    if (!this->active) {
+                        return;
+                    }
+                    for (auto& victim : this->victims) {
+                        restore_claimed_page(this->state, *victim.page, victim.claimed_word);
+                    }
+                    this->victims.clear();
+                }
+            } unflushed_guard { state, victims, true };
+
+            uint64_t planned_bytes = 0;
+            uint64_t remaining_need = target_bytes_to_free > total_freed ? (target_bytes_to_free - total_freed) : 0;
+
             for (size_t offset = 0; offset < NUM_SHARDS && needs_more_eviction(); ++offset) {
+                if (victims.empty()) {
+                    planned_bytes = 0;
+                    remaining_need = target_bytes_to_free > total_freed ? (target_bytes_to_free - total_freed) : 0;
+                }
                 auto& shard = state.shards[(start_shard + offset) & (NUM_SHARDS - 1)];
 
                 // Declared outside shard.mutex so PageControlBlock destructors never run under shard.mutex.
-                std::vector<ClaimedVictim> victims;
                 std::vector<std::shared_ptr<PageControlBlock>> deferred_release;
 
                 {
@@ -415,11 +538,9 @@ uint64_t evict_bytes_impl(CacheState& state, uint64_t target_bytes_to_free, bool
                         continue;
                     }
                     const size_t scan_budget = shard.ring.size();
-                    uint64_t planned_bytes = 0;
-                    const uint64_t remaining_need = target_bytes_to_free - total_freed;
 
                     for (size_t scanned = 0;
-                        scanned < scan_budget && !shard.ring.empty() && victims.size() < EVICT_BATCH_LIMIT &&
+                        scanned < scan_budget && !shard.ring.empty() && victims.size() < batch_limit &&
                         planned_bytes < remaining_need;
                         ++scanned) {
                         if (shard.hand >= shard.ring.size()) {
@@ -472,18 +593,19 @@ uint64_t evict_bytes_impl(CacheState& state, uint64_t target_bytes_to_free, bool
                 deferred_release.clear();
 
                 // Evict claimed victims completely outside all shard locks.
-                for (size_t v = 0; v < victims.size(); ++v) {
-                    try {
-                        const uint64_t evicted = evict_claimed_page(state, *victims[v].page, victims[v].claimed_word);
-                        round_freed += evicted;
-                        total_freed += evicted;
-                    } catch (...) {
-                        for (size_t rem = v + 1; rem < victims.size(); ++rem) {
-                            restore_claimed_page(state, *victims[rem].page, victims[rem].claimed_word);
-                        }
-                        throw;
-                    }
+                if (!victims.empty() &&
+                    (!use_parallel || victims.size() >= batch_limit || planned_bytes >= remaining_need)) {
+                    unflushed_guard.active = false;
+                    flush_victims(victims, round_freed);
+                    unflushed_guard.active = true;
+                    planned_bytes = 0;
                 }
+            }
+
+            if (!victims.empty()) {
+                unflushed_guard.active = false;
+                flush_victims(victims, round_freed);
+                unflushed_guard.active = true;
             }
 
             if (round_freed > 0) {
@@ -841,7 +963,7 @@ ScopedPrepinClaim TieredCache::try_claim_prepin(uint64_t pin_bytes, uint64_t ext
 }
 
 uint64_t TieredCache::evict_bytes(uint64_t target_bytes_to_free) {
-    return evict_bytes_impl(*this->state_, target_bytes_to_free);
+    return evict_bytes_impl(*this->state_, target_bytes_to_free, false, true);
 }
 
 void TieredCache::evict_if_over_budget() {
@@ -852,7 +974,7 @@ void TieredCache::evict_if_over_budget() {
     const uint64_t limit = cs.budget.limit_bytes();
     const uint64_t used = cs.budget.used_bytes();
     if (used > limit) {
-        evict_bytes_impl(cs, used - limit, true);
+        evict_bytes_impl(cs, used - limit, true, true);
     }
 }
 

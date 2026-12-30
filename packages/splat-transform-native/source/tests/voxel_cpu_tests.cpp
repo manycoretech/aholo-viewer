@@ -1,5 +1,7 @@
 #include "voxel/voxelize.h"
 #include <pipeline/runner.h>
+#include <pipeline/tasks/auto_chunk_lod.h>
+#include <pipeline/tasks/auto_lod.h>
 #include <pipeline/tasks/voxel.h>
 #include <utility/thread_pool.h>
 #include <voxel/voxel.h>
@@ -324,6 +326,379 @@ void pipeline_contracts(const std::filesystem::path& directory) {
     }
     require(rejected, "Invalid voxel backend was not rejected");
 }
+
+class CaptureStream {
+public:
+    std::ostringstream output;
+    explicit CaptureStream(std::ostream& stream) : stream_(stream), previous_(stream.rdbuf(this->output.rdbuf())) {}
+    ~CaptureStream() { this->stream_.rdbuf(this->previous_); }
+
+private:
+    std::ostream& stream_;
+    std::streambuf* previous_;
+};
+
+splat::Splat make_lod_cloud(size_t count) {
+    splat::Splat cloud(count, 3);
+    const Eigen::Quaternionf rot =
+        Eigen::Quaternionf(Eigen::AngleAxisf(0.35f, Eigen::Vector3f(1, -2, 3).normalized())).normalized();
+    for (size_t page = 0; page < cloud.page_count(); ++page) {
+        auto chunk = cloud.pin_write_chunk(page, splat::ColAll, true);
+        const auto x = chunk.x(), y = chunk.y(), z = chunk.z(), alpha = chunk.alpha();
+        const auto sx = chunk.scale_x(), sy = chunk.scale_y(), sz = chunk.scale_z();
+        const auto qx = chunk.quat_x(), qy = chunk.quat_y(), qz = chunk.quat_z(), qw = chunk.quat_w();
+        const auto r = chunk.red(), g = chunk.green(), b = chunk.blue();
+        for (size_t local = 0; local < chunk.count(); ++local) {
+            const size_t i = chunk.start_row() + local;
+            x[local] = static_cast<float>(static_cast<int32_t>(i % 25) - 12) * 0.11f;
+            y[local] = static_cast<float>(static_cast<int32_t>((i / 25) % 10) - 5) * 0.11f;
+            z[local] = static_cast<float>(static_cast<int32_t>(i / 250) - 5) * 0.11f;
+            sx[local] = 0.045f;
+            sy[local] = 0.035f;
+            sz[local] = 0.050f;
+            qx[local] = rot.x();
+            qy[local] = rot.y();
+            qz[local] = rot.z();
+            qw[local] = rot.w();
+            alpha[local] = 0.75f + 0.04f * static_cast<float>(i % 5);
+            r[local] = 0.2f + static_cast<float>(i % 6) * 0.09f;
+            g[local] = 0.25f + static_cast<float>((i + 2) % 6) * 0.08f;
+            b[local] = 0.3f + static_cast<float>((i + 4) % 6) * 0.07f;
+            const auto sh = chunk.sh_row(local);
+            for (size_t c = 0; c < sh.size(); ++c) {
+                sh[c] = static_cast<float>(static_cast<int32_t>((i * 5 + c * 3) % 17) - 8) * 0.006f;
+            }
+        }
+    }
+    return cloud;
+}
+
+void lod_cpu_contracts(const std::filesystem::path& directory) {
+    pipeline::TaskContext context;
+    pipeline::AutoLodTask auto_lod;
+    pipeline::AutoChunkLodTask auto_chunk_lod;
+    require(auto_lod.requires_gpu(io::Json::object(), context), "AutoLod default backend must remain GPU");
+    require(auto_lod.requires_gpu({ { "backend", "gpu" } }, context), "AutoLod explicit GPU backend must require GPU");
+    require(!auto_lod.requires_gpu({ { "backend", "cpu" } }, context), "AutoLod CPU backend must not require GPU");
+    require(
+        auto_chunk_lod.requires_gpu(io::Json::object(), context), "AutoChunkLod default backend must remain GPU"
+    );
+    require(
+        auto_chunk_lod.requires_gpu({ { "backend", "gpu" } }, context),
+        "AutoChunkLod explicit GPU backend must require GPU"
+    );
+    require(
+        !auto_chunk_lod.requires_gpu({ { "backend", "cpu" } }, context),
+        "AutoChunkLod CPU backend must not require GPU"
+    );
+    for (const pipeline::BaseTask* lod_task :
+        { static_cast<const pipeline::BaseTask*>(&auto_lod), static_cast<const pipeline::BaseTask*>(&auto_chunk_lod) }) {
+        bool rejected = false;
+        try {
+            lod_task->requires_gpu({ { "backend", "other" } }, context);
+        } catch (const std::runtime_error& error) {
+            rejected = std::string_view(error.what()) == "LOD backend must be cpu or gpu";
+        }
+        require(rejected, "Invalid LOD backend was not rejected");
+    }
+
+    constexpr size_t SOURCE_COUNT = 2500; // > MIN_REDUCE_SIZE (2,000)
+    const auto lod_dir = directory / "lod-cpu";
+    std::filesystem::create_directories(lod_dir);
+    const auto source_path = lod_dir / "source.ply";
+    const auto auto_out = lod_dir / "auto-reduced.ply";
+    const auto chunk_out = lod_dir / "chunk-reduced";
+    io::write_splat(source_path, make_lod_cloud(SOURCE_COUNT), { .enable_morton_sort = false });
+
+    const io::Json levels = io::Json::array(
+        { { { "precision", 1.0 }, { "scaleBoost", 1.0 } },
+            { { "precision", 0.4 }, { "scaleBoost", 1.01 }, { "merged", true }, { "permanent", true } } }
+    );
+
+    std::string stdout_text;
+    std::string stderr_text;
+    {
+        CaptureStream captured_out(std::cout);
+        CaptureStream captured_err(std::cerr);
+        pipeline::run(
+            { { "version", 1 },
+                { "gpu", std::numeric_limits<uint32_t>::max() },
+                { "tasks",
+                    io::Json::array(
+                        { { { "id", "read" }, { "type", "Read" },
+                              { "config",
+                                  { { "inputs", io::Json::array({ source_path }) }, { "output", "source" } } } },
+                            { { "id", "auto-lod" }, { "type", "AutoLod" },
+                                { "config",
+                                    { { "input", "source" }, { "output", "single" }, { "backend", "cpu" },
+                                        { "ratio", 0.4 } } } },
+                            { { "id", "write-auto" }, { "type", "Write" },
+                                { "config",
+                                    { { "input", "single" }, { "output", auto_out },
+                                        { "enableMortonSort", false } } },
+                                { "release", io::Json::array({ "single" }) } },
+                            { { "id", "chunk-lod" }, { "type", "AutoChunkLod" },
+                                { "config",
+                                    { { "input", "source" }, { "output", "bundle" }, { "backend", "cpu" },
+                                        { "type", "ply" }, { "levels", levels } } },
+                                { "release", io::Json::array({ "source" }) } },
+                            { { "id", "write-chunk" }, { "type", "Write" },
+                                { "config",
+                                    { { "input", "bundle" }, { "output", chunk_out },
+                                        { "enableMortonSort", false } } },
+                                { "release", io::Json::array({ "bundle" }) } } }
+                    ) } }
+        );
+        stdout_text = captured_out.output.str();
+        stderr_text = captured_err.output.str();
+    }
+    std::cout << stdout_text;
+    require(stderr_text.empty(), "Explicit CPU LOD pipeline emitted stderr warnings");
+    require(
+        stdout_text.find("[Task:GPU]") == std::string::npos &&
+            stdout_text.find("initialize GPU adapter") == std::string::npos,
+        "Explicit CPU LOD pipeline logged [Task:GPU] adapter initialization"
+    );
+
+    const auto auto_decoded = io::read_splat(auto_out);
+    require(
+        auto_decoded.size() > 0 && auto_decoded.size() <= 1000 && auto_decoded.sh_degree == 3,
+        "Explicit CPU AutoLod did not reduce >2,200-point cloud to target"
+    );
+
+    const auto meta = io::read_json(chunk_out / "lod-meta.json");
+    require(
+        meta.at("counts").get<size_t>() == SOURCE_COUNT && meta.at("levels").get<size_t>() == 2 &&
+            meta.at("shDegree").get<uint32_t>() == 3,
+        "Explicit CPU AutoChunkLod wrote unexpected lod-meta.json header"
+    );
+    size_t level0_total = 0;
+    size_t level1_total = 0;
+    for (const auto& node : meta.at("tree")) {
+        const auto& lods = node.at("lods");
+        require(lods.size() == 2, "AutoChunkLod tree node lost a level entry");
+        level0_total += lods[0].at("count").get<size_t>();
+        level1_total += lods[1].at("count").get<size_t>();
+    }
+    require(level0_total == SOURCE_COUNT, "AutoChunkLod base level count differed from source");
+    require(
+        level1_total > 0 && level1_total <= 1000,
+        "Explicit CPU AutoChunkLod did not reduce >2,200-point cloud on Level 1"
+    );
+    for (const auto& file : meta.at("files")) {
+        const auto chunk_file = chunk_out / file.get<std::filesystem::path>();
+        const auto chunk_splat = io::read_splat(chunk_file);
+        require(!chunk_splat.empty() && chunk_splat.sh_degree == 3, "AutoChunkLod emitted empty or non-SH3 chunk");
+    }
+}
+
+void global_backend_cpu_contracts(const std::filesystem::path& directory) {
+    pipeline::TaskContext cpu_context(pipeline::PathResolver(), ComputeBackend::Cpu);
+    pipeline::VoxelTask voxel_task;
+    pipeline::AutoLodTask auto_lod;
+    pipeline::AutoChunkLodTask auto_chunk_lod;
+    require(
+        !voxel_task.requires_gpu(io::Json::object(), cpu_context),
+        "Voxel did not inherit TaskContext::default_backend=Cpu"
+    );
+    require(
+        voxel_task.requires_gpu({ { "backend", "gpu" } }, cpu_context),
+        "Voxel local backend=gpu did not override TaskContext::default_backend=Cpu"
+    );
+    require(
+        !auto_lod.requires_gpu(io::Json::object(), cpu_context),
+        "AutoLod did not inherit TaskContext::default_backend=Cpu"
+    );
+    require(
+        auto_lod.requires_gpu({ { "backend", "gpu" } }, cpu_context),
+        "AutoLod local backend=gpu did not override TaskContext::default_backend=Cpu"
+    );
+    require(
+        !auto_chunk_lod.requires_gpu(io::Json::object(), cpu_context),
+        "AutoChunkLod did not inherit TaskContext::default_backend=Cpu"
+    );
+    require(
+        auto_chunk_lod.requires_gpu({ { "backend", "gpu" } }, cpu_context),
+        "AutoChunkLod local backend=gpu did not override TaskContext::default_backend=Cpu"
+    );
+
+    constexpr size_t CLUSTER_COUNT = 2600;
+    constexpr size_t OUTLIER_COUNT = 20;
+    auto cloud = make_lod_cloud(CLUSTER_COUNT + OUTLIER_COUNT);
+    for (size_t i = CLUSTER_COUNT; i < cloud.size(); ++i) {
+        cloud.set_mean(i, Eigen::Vector3f::Constant(25.0f));
+        cloud.set_scale(i, Eigen::Vector3f::Constant(0.04f));
+        cloud.set_opacity(i, 0.85f);
+    }
+
+    const auto global_dir = directory / "global-cpu";
+    std::filesystem::create_directories(global_dir);
+    const auto source_path = global_dir / "source.ply";
+    io::write_splat(source_path, cloud, { .enable_morton_sort = false });
+
+    const io::Json levels = io::Json::array(
+        { { { "precision", 1.0 }, { "scaleBoost", 1.0 } },
+            { { "precision", 0.4 }, { "scaleBoost", 1.01 }, { "merged", true }, { "permanent", true } } }
+    );
+
+    const auto make_pipeline = [&](const std::string& tag, const std::string& pipeline_backend, bool local_cpu_override) {
+        const auto with_override = [&](io::Json cfg) {
+            if (local_cpu_override) {
+                cfg["backend"] = "cpu";
+            }
+            return cfg;
+        };
+        return io::Json {
+            { "version", 2 },
+            { "backend", pipeline_backend },
+            { "gpu", std::numeric_limits<uint32_t>::max() },
+            { "tasks",
+                io::Json::array(
+                    { { { "id", "read" },
+                          { "type", "Read" },
+                          { "config", { { "inputs", io::Json::array({ source_path }) }, { "output", "raw" } } } },
+                        { { "id", "filter" },
+                            { "type", "Filter" },
+                            { "config",
+                                with_override(
+                                    { { "input", "raw" },
+                                        { "output", "filtered" },
+                                        { "mode", "cluster" },
+                                        { "cluster",
+                                            { { "voxelResolution", 0.5 },
+                                                { "opacityCutoff", 0.2 },
+                                                { "minContribution", 0.1 } } } }
+                                ) },
+                            { "release", io::Json::array({ "raw" }) } },
+                        { { "id", "auto-lod" },
+                            { "type", "AutoLod" },
+                            { "config",
+                                with_override({ { "input", "filtered" }, { "output", "single" }, { "ratio", 0.4 } }) } },
+                        { { "id", "write-auto" },
+                            { "type", "Write" },
+                            { "config",
+                                { { "input", "single" },
+                                    { "output", global_dir / (tag + "-auto.ply") },
+                                    { "enableMortonSort", false } } },
+                            { "release", io::Json::array({ "single" }) } },
+                        { { "id", "chunk-lod" },
+                            { "type", "AutoChunkLod" },
+                            { "config",
+                                with_override(
+                                    { { "input", "filtered" },
+                                        { "output", "bundle" },
+                                        { "type", "ply" },
+                                        { "levels", levels } }
+                                ) } },
+                        { { "id", "write-chunk" },
+                            { "type", "Write" },
+                            { "config",
+                                { { "input", "bundle" },
+                                    { "output", global_dir / (tag + "-chunk") },
+                                    { "enableMortonSort", false } } },
+                            { "release", io::Json::array({ "bundle" }) } },
+                        { { "id", "voxel" },
+                            { "type", "Voxel" },
+                            { "config",
+                                with_override(
+                                    { { "input", "filtered" },
+                                        { "output", global_dir / (tag + "-voxel") },
+                                        { "voxelResolution", 0.25 },
+                                        { "filterCluster", false } }
+                                ) },
+                            { "release", io::Json::array({ "filtered" }) } } }
+                ) }
+        };
+    };
+
+    // 1. Top-level "backend": "cpu" with NO per-task "backend" fields across Filter (cluster), AutoLod, AutoChunkLod, Voxel.
+    {
+        std::string stdout_text;
+        std::string stderr_text;
+        {
+            CaptureStream captured_out(std::cout);
+            CaptureStream captured_err(std::cerr);
+            pipeline::run(make_pipeline("inherited", "cpu", false));
+            stdout_text = captured_out.output.str();
+            stderr_text = captured_err.output.str();
+        }
+        std::cout << stdout_text;
+        require(stderr_text.empty(), "Top-level CPU pipeline emitted stderr warnings");
+        require(
+            stdout_text.find("[Task:GPU]") == std::string::npos &&
+                stdout_text.find("initialize GPU adapter") == std::string::npos,
+            "Top-level CPU pipeline logged [Task:GPU] adapter initialization"
+        );
+        require(
+            stdout_text.find("Filter generating occupancy") != std::string::npos,
+            "Top-level CPU Filter (cluster) did not generate occupancy"
+        );
+        require(
+            stdout_text.find("Voxelizing (CPU) done") != std::string::npos &&
+                stdout_text.find("Voxelizing (GPU) done") == std::string::npos,
+            "Top-level CPU pipeline did not execute voxelization on CPU"
+        );
+    }
+
+    // 2. Per-task "backend": "cpu" overriding top-level "backend": "gpu" across all 4 tasks.
+    {
+        std::string stdout_text;
+        std::string stderr_text;
+        {
+            CaptureStream captured_out(std::cout);
+            CaptureStream captured_err(std::cerr);
+            pipeline::run(make_pipeline("override", "gpu", true));
+            stdout_text = captured_out.output.str();
+            stderr_text = captured_err.output.str();
+        }
+        std::cout << stdout_text;
+        require(stderr_text.empty(), "Per-task CPU override pipeline emitted stderr warnings");
+        require(
+            stdout_text.find("[Task:GPU]") == std::string::npos &&
+                stdout_text.find("initialize GPU adapter") == std::string::npos,
+            "Per-task CPU override pipeline logged [Task:GPU] adapter initialization"
+        );
+    }
+
+    const auto auto_inherited = io::read_splat(global_dir / "inherited-auto.ply");
+    require(
+        auto_inherited.size() > 0 && auto_inherited.size() <= 1040 && auto_inherited.sh_degree == 3,
+        "Top-level CPU Filter + AutoLod did not filter outliers and reduce cloud"
+    );
+    require(
+        io::read_bytes(global_dir / "inherited-auto.ply") == io::read_bytes(global_dir / "override-auto.ply"),
+        "Per-task CPU override AutoLod output differed from top-level CPU output"
+    );
+
+    const auto chunk_meta_inherited = io::read_json(global_dir / "inherited-chunk" / "lod-meta.json");
+    const auto chunk_meta_override = io::read_json(global_dir / "override-chunk" / "lod-meta.json");
+    require(
+        chunk_meta_inherited.at("counts").get<size_t>() == CLUSTER_COUNT &&
+            chunk_meta_override.at("counts").get<size_t>() == CLUSTER_COUNT,
+        "Filter (cluster) did not drop the 20 outlier Gaussians before AutoChunkLod"
+    );
+    for (const auto& file : chunk_meta_inherited.at("files")) {
+        const auto filename = file.get<std::filesystem::path>();
+        require(
+            io::read_bytes(global_dir / "inherited-chunk" / filename) ==
+                io::read_bytes(global_dir / "override-chunk" / filename),
+            "Per-task CPU override AutoChunkLod chunk differed from top-level CPU output"
+        );
+    }
+
+    const auto voxel_meta_inherited = io::read_json(global_dir / "inherited-voxel" / "voxel-meta.json");
+    const auto voxel_meta_override = io::read_json(global_dir / "override-voxel" / "voxel-meta.json");
+    require(
+        voxel_meta_inherited == voxel_meta_override && voxel_meta_inherited.at("nodeCount").get<size_t>() > 0,
+        "Per-task CPU override Voxel metadata differed from top-level CPU output"
+    );
+    const auto voxel_bin = voxel_meta_inherited.at("files")[0].get<std::filesystem::path>();
+    require(
+        io::read_bytes(global_dir / "inherited-voxel" / voxel_bin) ==
+            io::read_bytes(global_dir / "override-voxel" / voxel_bin),
+        "Per-task CPU override Voxel binary differed from top-level CPU output"
+    );
+}
 } // namespace
 
 int main() {
@@ -335,8 +710,10 @@ int main() {
         numerical_contracts();
         scheduling_contracts();
         pipeline_contracts(directory);
+        lod_cpu_contracts(directory);
+        global_backend_cpu_contracts(directory);
         std::filesystem::remove_all(directory);
-        std::cout << "CPU voxel numerical, nested scheduling, and pipeline contracts passed\n";
+        std::cout << "CPU voxel and LOD numerical, nested scheduling, and pipeline contracts passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << "\nArtifacts: " << directory << '\n';

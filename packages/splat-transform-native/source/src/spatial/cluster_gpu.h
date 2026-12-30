@@ -10,7 +10,6 @@
 #include <vector>
 
 namespace splat_transform::spatial {
-bool is_unified_memory_gpu(const gpu::DeviceInfo& info) noexcept;
 size_t cluster_tile(const gpu::ComputeDevice& device, size_t stride);
 gpu::ComputePipeline make_cluster_pipeline(const gpu::ComputeDevice& device, size_t stride, size_t tile);
 void dispatch_cluster(
@@ -25,12 +24,6 @@ void copy_points_sorted(
     FeatureView points, std::span<std::pair<size_t, size_t>> row_to_entry,
     Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>& centers
 );
-inline void drain_quietly(gpu::Queue& queue) noexcept {
-    try {
-        queue.wait_cpu();
-    } catch (...) {
-    }
-}
 
 class ClusterSession {
 public:

@@ -12,6 +12,11 @@ export type {
     SelectConfig,
     ReplaceAppendConfig,
     ExtractLodLevelConfig,
+    ComputeBackend,
+    SplitNormal,
+    AutoLodConfig,
+    AutoChunkLodLevel,
+    AutoChunkLodConfig,
     VoxelConfig,
 } from './pipeline.js';
 export { ApiType, FilterMode } from './pipeline.js';

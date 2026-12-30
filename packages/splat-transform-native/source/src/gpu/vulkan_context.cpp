@@ -8,6 +8,7 @@
 #include <iomanip>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <sstream>
 #include <string_view>
 #include <utility>
@@ -42,44 +43,93 @@ vk::raii::Instance create_instance(vk::raii::Context& context) {
     info.setFlags(flags).setPApplicationInfo(&application).setPEnabledExtensionNames(extensions);
     return context.createInstance(info);
 }
-DeviceInfo describe(const vk::raii::PhysicalDevice& physical) {
-    const auto properties = physical.getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceIDProperties>();
+struct AdapterEntry {
+    vk::raii::PhysicalDevice physical { nullptr };
+    DeviceInfo info {};
+    vk::PhysicalDeviceLimits limits {};
+    size_t storage_limit = 0;
+    uint32_t compute_family = 0;
+};
+
+std::optional<AdapterEntry> probe_physical_device(vk::raii::PhysicalDevice physical) {
+    if (physical.getProperties().apiVersion < VK_API_VERSION_1_2) {
+        return std::nullopt;
+    }
+    const auto families = physical.getQueueFamilyProperties();
+    const auto found = std::ranges::find_if(families, [](const auto& family) {
+        return family.queueCount && static_cast<bool>(family.queueFlags & vk::QueueFlagBits::eCompute);
+    });
+    if (found == families.end()) {
+        return std::nullopt;
+    }
+    const uint32_t compute_family = static_cast<uint32_t>(found - families.begin());
+
+    constexpr vk::SubgroupFeatureFlags REQUIRED_SUBGROUP_OPS =
+        vk::SubgroupFeatureFlagBits::eBasic | vk::SubgroupFeatureFlagBits::eVote |
+        vk::SubgroupFeatureFlagBits::eArithmetic | vk::SubgroupFeatureFlagBits::eBallot;
+    const auto properties = physical.getProperties2<
+        vk::PhysicalDeviceProperties2,
+        vk::PhysicalDeviceIDProperties,
+        vk::PhysicalDeviceSubgroupProperties,
+        vk::PhysicalDeviceMaintenance3Properties>();
+    const auto& subgroup = properties.get<vk::PhysicalDeviceSubgroupProperties>();
+    if (subgroup.subgroupSize < 4 ||
+        !static_cast<bool>(subgroup.supportedStages & vk::ShaderStageFlagBits::eCompute) ||
+        (subgroup.supportedOperations & REQUIRED_SUBGROUP_OPS) != REQUIRED_SUBGROUP_OPS) {
+        return std::nullopt;
+    }
+
+    const auto features =
+        physical.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceTimelineSemaphoreFeatures>();
+    if (!features.get<vk::PhysicalDeviceTimelineSemaphoreFeatures>().timelineSemaphore) {
+        return std::nullopt;
+    }
+
     const auto& base = properties.get<vk::PhysicalDeviceProperties2>().properties;
+    const size_t storage_limit = static_cast<size_t>(std::min<uint64_t>(
+        base.limits.maxStorageBufferRange,
+        properties.get<vk::PhysicalDeviceMaintenance3Properties>().maxMemoryAllocationSize
+    ));
+    const auto memory_properties = physical.getMemoryProperties();
+    bool has_non_device_local_heap = false;
+    for (uint32_t i = 0; i < memory_properties.memoryHeapCount; ++i) {
+        const auto& heap = memory_properties.memoryHeaps[i];
+        if (heap.size > 0 && !(heap.flags & vk::MemoryHeapFlagBits::eDeviceLocal)) {
+            has_non_device_local_heap = true;
+            break;
+        }
+    }
+    const auto device_type = base.deviceType;
+    const bool unified_memory =
+        (device_type != vk::PhysicalDeviceType::eDiscreteGpu) &&
+        (device_type == vk::PhysicalDeviceType::eIntegratedGpu || device_type == vk::PhysicalDeviceType::eCpu ||
+            device_type == vk::PhysicalDeviceType::eVirtualGpu || !has_non_device_local_heap);
     std::ostringstream uuid;
     for (auto byte : properties.get<vk::PhysicalDeviceIDProperties>().deviceUUID) {
         uuid << std::hex << std::setw(2) << std::setfill('0') << static_cast<uint32_t>(byte);
     }
-    return {
-        .name = base.deviceName.data(),
-        .api = ApiType::Vulkan,
-        .api_version = base.apiVersion,
-        .vendor_id = base.vendorID,
-        .device_id = base.deviceID,
-        .uuid = uuid.str()
+    return AdapterEntry {
+        .physical = std::move(physical),
+        .info = {
+            .name = base.deviceName.data(),
+            .api = ApiType::Vulkan,
+            .api_version = base.apiVersion,
+            .vendor_id = base.vendorID,
+            .device_id = base.deviceID,
+            .uuid = uuid.str(),
+            .unified_memory = unified_memory,
+        },
+        .limits = base.limits,
+        .storage_limit = storage_limit,
+        .compute_family = compute_family,
     };
 }
 
-bool is_supported(const vk::raii::PhysicalDevice& physical) {
-    if (physical.getProperties().apiVersion < VK_API_VERSION_1_2) {
-        return false;
-    }
-    const auto families = physical.getQueueFamilyProperties();
-    const bool has_compute = std::ranges::any_of(families, [](const auto& family) {
-        return family.queueCount && static_cast<bool>(family.queueFlags & vk::QueueFlagBits::eCompute);
-    });
-    if (!has_compute) {
-        return false;
-    }
-    const auto features =
-        physical.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceTimelineSemaphoreFeatures>();
-    return static_cast<bool>(features.get<vk::PhysicalDeviceTimelineSemaphoreFeatures>().timelineSemaphore);
-}
-
-std::vector<vk::raii::PhysicalDevice> supported_devices(const vk::raii::Instance& instance) {
-    std::vector<vk::raii::PhysicalDevice> result;
+std::vector<AdapterEntry> enumerate_adapters(const vk::raii::Instance& instance) {
+    std::vector<AdapterEntry> result;
     for (auto& device : instance.enumeratePhysicalDevices()) {
-        if (is_supported(device)) {
-            result.push_back(std::move(device));
+        if (auto entry = probe_physical_device(std::move(device))) {
+            result.push_back(std::move(*entry));
         }
     }
     return result;
@@ -88,31 +138,20 @@ std::vector<vk::raii::PhysicalDevice> supported_devices(const vk::raii::Instance
 } // namespace
 
 Device::Device(uint32_t index) : instance_(create_instance(this->context_)) {
-    auto devices = supported_devices(this->instance_);
-    if (index >= devices.size()) {
+    auto adapters = enumerate_adapters(this->instance_);
+    if (index >= adapters.size()) {
         throw std::runtime_error("Vulkan device index is unavailable; run list:gpu to select a Vulkan device");
     }
-    this->physical_ = std::move(devices[index]);
-    const auto description = describe(this->physical_);
+    auto& selected = adapters[index];
+    this->physical_ = std::move(selected.physical);
+    this->info_ = std::move(selected.info);
+    this->limits_ = selected.limits;
+    this->storage_limit_ = selected.storage_limit;
+    this->family_ = selected.compute_family;
     utility::logger().info(
-        "Vulkan device: ", description.name, " vendor=", description.vendor_id, " device=", description.device_id,
-        " uuid=", description.uuid
+        "Vulkan device: ", this->info_.name, " vendor=", this->info_.vendor_id, " device=", this->info_.device_id,
+        " uuid=", this->info_.uuid
     );
-    const auto properties =
-        this->physical_.getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceMaintenance3Properties>();
-    this->limits_ = properties.get<vk::PhysicalDeviceProperties2>().properties.limits;
-    this->storage_limit_ = std::min<uint64_t>(
-        this->limits_.maxStorageBufferRange,
-        properties.get<vk::PhysicalDeviceMaintenance3Properties>().maxMemoryAllocationSize
-    );
-    const auto families = this->physical_.getQueueFamilyProperties();
-    auto found = std::find_if(families.begin(), families.end(), [](const auto& family) {
-        return family.queueCount && static_cast<bool>(family.queueFlags & vk::QueueFlagBits::eCompute);
-    });
-    if (found == families.end()) {
-        throw std::runtime_error("Selected Vulkan device has no compute queue");
-    }
-    this->family_ = static_cast<uint32_t>(found - families.begin());
     const float priority = 1;
     vk::DeviceQueueCreateInfo queue_info({}, this->family_, 1, &priority);
     std::vector<const char*> extensions;
@@ -125,12 +164,7 @@ Device::Device(uint32_t index) : instance_(create_instance(this->context_)) {
             this->memory_budget_ = true;
         }
     }
-    auto features =
-        this->physical_.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceTimelineSemaphoreFeatures>();
-    auto& timeline = features.get<vk::PhysicalDeviceTimelineSemaphoreFeatures>();
-    if (!timeline.timelineSemaphore) {
-        throw std::runtime_error("Selected Vulkan device does not support the timelineSemaphore feature");
-    }
+    vk::PhysicalDeviceTimelineSemaphoreFeatures timeline { vk::True };
     vk::DeviceCreateInfo info;
     info.setQueueCreateInfos(queue_info).setPEnabledExtensionNames(extensions).setPNext(&timeline);
     this->device_ = this->physical_.createDevice(info);
@@ -166,20 +200,34 @@ ComputeLimits Device::limits() const {
             this->limits_.maxComputeWorkGroupSize[2] },
         this->limits_.maxComputeWorkGroupInvocations };
 }
-size_t Device::available_memory() const {
-    std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> budgets;
+MemoryInfo Device::memory_info() const {
+    std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> budgets {};
     vmaGetHeapBudgets(this->allocator_.get(), budgets.data());
     const auto properties = this->physical_.getMemoryProperties();
-    uint64_t available = 0;
+    uint64_t best_budget = 0;
+    uint64_t best_usage = 0;
+    uint64_t best_available = 0;
+    bool found_device_local = false;
     for (uint32_t i = 0; i < properties.memoryHeapCount; ++i) {
         if (properties.memoryHeaps[i].flags & vk::MemoryHeapFlagBits::eDeviceLocal) {
-            available = std::max(
-                available,
-                budgets[i].budget > budgets[i].usage ? budgets[i].budget - budgets[i].usage : static_cast<uint64_t>(0)
-            );
+            const uint64_t budget = budgets[i].budget;
+            const uint64_t usage = budgets[i].usage;
+            const uint64_t available = budget > usage ? budget - usage : 0;
+            if (!found_device_local || available > best_available ||
+                (available == best_available && budget > best_budget)) {
+                found_device_local = true;
+                best_budget = budget;
+                best_usage = usage;
+                best_available = available;
+            }
         }
     }
-    return static_cast<size_t>(available);
+    return {
+        .budget_bytes = static_cast<size_t>(best_budget),
+        .used_bytes = static_cast<size_t>(best_usage),
+        .available_bytes = static_cast<size_t>(best_available),
+        .unified_memory = this->info_.unified_memory,
+    };
 }
 size_t Device::allocation_bytes() const {
     VmaTotalStatistics statistics {};
@@ -187,7 +235,8 @@ size_t Device::allocation_bytes() const {
     return statistics.total.statistics.allocationBytes;
 }
 Buffer::Buffer(VmaAllocator allocator, size_t size, BufferMemory memory, bool within_budget) : allocator_(allocator) {
-    VkBufferCreateInfo info { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+    VkBufferCreateInfo info {};
+    info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     info.size = size;
     info.usage =
         memory == BufferMemory::Device
@@ -447,10 +496,11 @@ std::unique_ptr<BackendDevice> create_vulkan_device(uint32_t index) { return std
 std::vector<DeviceInfo> enumerate_vulkan_devices() {
     vk::raii::Context context;
     auto instance = vulkan::create_instance(context);
-    auto physical = vulkan::supported_devices(instance);
+    auto adapters = vulkan::enumerate_adapters(instance);
     std::vector<DeviceInfo> result;
-    for (const auto& device : physical) {
-        result.push_back(vulkan::describe(device));
+    result.reserve(adapters.size());
+    for (auto& entry : adapters) {
+        result.push_back(std::move(entry.info));
     }
     return result;
 }

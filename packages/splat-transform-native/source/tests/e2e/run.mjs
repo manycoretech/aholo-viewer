@@ -7,8 +7,10 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
+    assertNoUnexpectedGpuFallback,
     buildSceneBaseline,
     isExpectedMissingVulkanError,
+    resolveE2eBackends,
     validateGpuListOutput,
     verifyPlyRoundtrip,
     verifySceneOutput,
@@ -183,15 +185,22 @@ async function runPipeline(binary, pipelineConfig, { logFile } = {}) {
     if (logFile) {
         fs.mkdirSync(path.dirname(logFile), { recursive: true });
         fs.writeFileSync(logFile, result.stdout, 'utf8');
+        const stderrLogFile = logFile.endsWith('.log') ? `${logFile.slice(0, -4)}.stderr.log` : `${logFile}.stderr.log`;
+        if (result.stderr.length > 0) {
+            fs.writeFileSync(stderrLogFile, result.stderr, 'utf8');
+        } else {
+            fs.rmSync(stderrLogFile, { force: true });
+        }
     }
 
-    return result.stdout;
+    return { stdout: result.stdout, stderr: result.stderr };
 }
 
-function createAutoLodPipeline(inputPath, outputPath) {
+function createAutoLodPipeline(inputPath, outputPath, { backend } = {}) {
     return {
         version: 2,
         base: 'workDir',
+        ...(backend !== undefined ? { backend } : {}),
         tasks: [
             { id: '0', type: 'Read', config: { inputs: [inputPath], output: 'cache0' } },
             { id: '1', type: 'AutoLod', config: { input: 'cache0', output: 'cache0', ratio: 0.3 } },
@@ -200,7 +209,7 @@ function createAutoLodPipeline(inputPath, outputPath) {
     };
 }
 
-function createAutoChunkLodPipeline(inputPath, outputDir, { splitNormal } = {}) {
+function createAutoChunkLodPipeline(inputPath, outputDir, { splitNormal, backend } = {}) {
     const config = { input: 'cache0', output: 'cache0', type: 'spz' };
     if (splitNormal !== undefined) {
         config.splitNormal = splitNormal;
@@ -208,6 +217,7 @@ function createAutoChunkLodPipeline(inputPath, outputDir, { splitNormal } = {}) 
     return {
         version: 2,
         base: 'workDir',
+        ...(backend !== undefined ? { backend } : {}),
         tasks: [
             { id: '0', type: 'Read', config: { inputs: [inputPath], output: 'cache0' } },
             { id: '1', type: 'AutoChunkLod', config },
@@ -256,7 +266,7 @@ async function runPlyRoundtrip(binary, inputPath, outDir, expectedCount, expecte
     console.log('[e2e] running bear PLY streaming roundtrip');
     try {
         await runPipeline(binary, createConvertPipeline(inputPath, plyPath));
-        const readLog = await runPipeline(binary, createReadOnlyPipeline(plyPath));
+        const { stdout: readLog } = await runPipeline(binary, createReadOnlyPipeline(plyPath));
         const info = verifyPlyRoundtrip({ plyPath, readLog, expectedCount, expectedSh });
         const sizeMb = (info.size / (1024 * 1024)).toFixed(2);
         console.log(`[e2e] pass bear PLY roundtrip: ${sizeMb} MiB, counts=${info.count}, SH=${info.sh}`);
@@ -269,6 +279,7 @@ async function main() {
     const { values } = parseArgs({
         options: {
             binary: { type: 'string' },
+            backends: { type: 'string' },
             'data-dir': { type: 'string' },
             'out-dir': { type: 'string' },
             scene: { type: 'string', multiple: true },
@@ -280,6 +291,11 @@ async function main() {
         },
         strict: true,
     });
+
+    if (values.backends !== undefined) {
+        // Validate CLI syntax before potentially downloading large datasets.
+        resolveE2eBackends({ rawBackends: values.backends, hasGpuDevice: true });
+    }
 
     const allScenes = loadDatasets();
     const selectedScenes = resolveSelectedScenes(allScenes, values.scene);
@@ -310,12 +326,13 @@ async function main() {
     const version = await runBinary(binary, ['--version'], { streamOutput: false });
     console.log(`[e2e] binary: ${binary} (version ${version.stdout.trim()})`);
 
+    let devices = [];
     const gpuList = await runBinary(binary, ['--list-gpu'], {
         streamOutput: false,
         allowNonZeroExit: !values['require-gpu'],
     });
     if (gpuList.code === 0) {
-        const devices = validateGpuListOutput(gpuList.stdout, { requireDevice: values['require-gpu'] });
+        devices = validateGpuListOutput(gpuList.stdout, { requireDevice: values['require-gpu'] });
         console.log(`[e2e] --list-gpu: ${devices.length} device(s)${devices.length ? ` (${devices[0].name})` : ''}`);
     } else {
         const detail = gpuList.stderr.trim() || gpuList.stdout.trim();
@@ -327,46 +344,102 @@ async function main() {
         console.log(`[e2e] --list-gpu: no compatible Vulkan driver (${detail})`);
     }
 
+    const selectedBackends = resolveE2eBackends({
+        rawBackends: values.backends,
+        hasGpuDevice: devices.length > 0,
+        requireGpu: values['require-gpu'],
+        updateBaselines: values['update-baselines'],
+    });
+    console.log(`[e2e] backends: ${selectedBackends.join(', ')}`);
+
     fs.mkdirSync(path.join(outDir, 'logs'), { recursive: true });
 
     for (const scene of selectedScenes) {
         const sceneConfig = allScenes[scene];
         const inputPath = datasetPaths.get(scene);
-        const autoOut = path.join(outDir, `${scene}.spz`);
-        const chunkOut = path.join(outDir, scene);
         const splitOut = path.join(outDir, `${scene}-split`);
-        const autoLogFile = path.join(outDir, 'logs', `${scene}-auto.log`);
-        const chunkLogFile = path.join(outDir, 'logs', `${scene}-auto-chunk.log`);
         const splitLogFile = path.join(outDir, 'logs', `${scene}-split.log`);
         const splitOptions = sceneConfig.splitNormal ? { splitNormal: sceneConfig.splitNormal } : {};
         const splitLabel = sceneConfig.splitNormal ? ` (splitNormal=${sceneConfig.splitNormal})` : '';
-
-        console.log(`[e2e] running ${scene} lod:auto`);
-        const autoLog = await runPipeline(binary, createAutoLodPipeline(inputPath, autoOut), { logFile: autoLogFile });
-
-        console.log(`[e2e] running ${scene} lod:auto-chunk${splitLabel}`);
-        const autoChunkLog = await runPipeline(binary, createAutoChunkLodPipeline(inputPath, chunkOut, splitOptions), {
-            logFile: chunkLogFile,
-        });
+        const baselineFile = path.join(BASELINES_DIR, `${scene}.json`);
 
         console.log(`[e2e] running ${scene} split${splitLabel}`);
-        const splitLog = await runPipeline(binary, createSplitPipeline(inputPath, splitOut, splitOptions), {
+        const { stdout: splitLog } = await runPipeline(binary, createSplitPipeline(inputPath, splitOut, splitOptions), {
             logFile: splitLogFile,
         });
 
-        const baselineFile = path.join(BASELINES_DIR, `${scene}.json`);
-        if (values['update-baselines']) {
-            const baseline = buildSceneBaseline({ scene, outDir, autoLog, autoChunkLog, splitLog });
-            fs.mkdirSync(BASELINES_DIR, { recursive: true });
-            fs.writeFileSync(baselineFile, `${JSON.stringify(baseline, null, 2)}\n`, 'utf8');
-            console.log(`[e2e] updated baseline: ${baselineFile}`);
-            verifySceneOutput({ scene, outDir, autoLog, autoChunkLog, splitLog, baseline });
-        } else {
-            const baseline = readJson(baselineFile);
-            const verified = verifySceneOutput({ scene, outDir, autoLog, autoChunkLog, splitLog, baseline });
-            console.log(
-                `[e2e] pass ${scene}: auto=${verified.auto.result.count} pts, chunk=${verified.lodMeta.tree.length} blocks / ${verified.lodMeta.files.length} files, split=${verified.split.bundle.files} blocks`,
+        for (const [backendIndex, backend] of selectedBackends.entries()) {
+            const lodOutDir = path.join(outDir, backend);
+            fs.mkdirSync(lodOutDir, { recursive: true });
+            const autoOut = path.join(lodOutDir, `${scene}.spz`);
+            const chunkOut = path.join(lodOutDir, scene);
+            const autoLogFile = path.join(outDir, 'logs', `${scene}-${backend}-auto.log`);
+            const chunkLogFile = path.join(outDir, 'logs', `${scene}-${backend}-auto-chunk.log`);
+
+            console.log(`[e2e] running ${scene} lod:auto (${backend})`);
+            const autoRun = await runPipeline(binary, createAutoLodPipeline(inputPath, autoOut, { backend }), {
+                logFile: autoLogFile,
+            });
+            assertNoUnexpectedGpuFallback({
+                label: `${scene} lod:auto (${backend})`,
+                backend,
+                taskKind: 'auto',
+                stdout: autoRun.stdout,
+                stderr: autoRun.stderr,
+                devices,
+            });
+
+            console.log(`[e2e] running ${scene} lod:auto-chunk (${backend})${splitLabel}`);
+            const autoChunkRun = await runPipeline(
+                binary,
+                createAutoChunkLodPipeline(inputPath, chunkOut, { ...splitOptions, backend }),
+                { logFile: chunkLogFile },
             );
+            assertNoUnexpectedGpuFallback({
+                label: `${scene} lod:auto-chunk (${backend})`,
+                backend,
+                taskKind: 'auto-chunk',
+                stdout: autoChunkRun.stdout,
+                stderr: autoChunkRun.stderr,
+                devices,
+            });
+
+            if (values['update-baselines'] && backendIndex === 0) {
+                const baseline = buildSceneBaseline({
+                    scene,
+                    outDir,
+                    lodOutDir,
+                    autoLog: autoRun.stdout,
+                    autoChunkLog: autoChunkRun.stdout,
+                    splitLog,
+                });
+                fs.mkdirSync(BASELINES_DIR, { recursive: true });
+                fs.writeFileSync(baselineFile, `${JSON.stringify(baseline, null, 2)}\n`, 'utf8');
+                console.log(`[e2e] updated baseline (${backend}): ${baselineFile}`);
+                verifySceneOutput({
+                    scene,
+                    outDir,
+                    lodOutDir,
+                    autoLog: autoRun.stdout,
+                    autoChunkLog: autoChunkRun.stdout,
+                    splitLog,
+                    baseline,
+                });
+            } else {
+                const baseline = readJson(baselineFile);
+                const verified = verifySceneOutput({
+                    scene,
+                    outDir,
+                    lodOutDir,
+                    autoLog: autoRun.stdout,
+                    autoChunkLog: autoChunkRun.stdout,
+                    splitLog,
+                    baseline,
+                });
+                console.log(
+                    `[e2e] pass ${scene} (${backend}): auto=${verified.auto.result.count} pts, chunk=${verified.lodMeta.tree.length} blocks / ${verified.lodMeta.files.length} files, split=${verified.split.bundle.files} blocks`,
+                );
+            }
         }
 
         if (scene === 'bear' && !values['skip-ply-roundtrip']) {

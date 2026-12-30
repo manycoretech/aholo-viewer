@@ -6,8 +6,8 @@
 #include <shaders/emeans_reduce.h>
 #include <shaders/emeans_split.h>
 #include <shaders/emeans_update.h>
-#include <storage/tiered_cache.h>
 #include <utility/logger.h>
+#include <storage/tiered_cache.h>
 #include <algorithm>
 #include <bit>
 #include <limits>
@@ -83,7 +83,7 @@ EmeansWorkspace EmeansWorkspace::plan(size_t rows, size_t columns, size_t capaci
 EmeansWorkspace EmeansWorkspace::for_device(FeatureView points, size_t capacity, size_t max_chunk_rows) {
     const gpu::ComputeDevice device;
     const auto limits = device.limits();
-    const bool uma = is_unified_memory_gpu(device.info());
+    const bool uma = device.info().unified_memory;
     const auto& mem_budget = storage::TieredCache::current()->budget();
     size_t budget = device.available_memory();
     if (uma && !mem_budget.is_unlimited()) {
@@ -123,9 +123,7 @@ EmeansWorkspace EmeansWorkspace::for_device(FeatureView points, size_t capacity,
                 "e-means host working set exceeds memory budget (" +
                 utility::format_size(static_cast<size_t>(std::min<uint64_t>(needed, std::numeric_limits<size_t>::max()))) +
                 " > " +
-                utility::format_size(static_cast<size_t>(
-                    std::min<uint64_t>(mem_budget.limit_bytes(), std::numeric_limits<size_t>::max())
-                )) +
+                utility::format_size(static_cast<size_t>(std::min<uint64_t>(mem_budget.limit_bytes(), std::numeric_limits<size_t>::max()))) +
                 ")"
             );
         }
@@ -283,7 +281,7 @@ struct EmeansGpu::Impl {
         const size_t min_readback = std::max(work.center_bytes, work.member_bytes);
         const size_t preferred_readback =
             std::max(min_readback, std::min(this->order.size_bytes(), size_t { 16 } * 1024 * 1024));
-        const bool uma = is_unified_memory_gpu(this->device.info());
+        const bool uma = this->device.info().unified_memory;
         auto cache = storage::TieredCache::current();
         uint64_t persistent_bytes =
             static_cast<uint64_t>(work.center_bytes) + preferred_readback + (uma ? work.device_bytes : 0);
@@ -370,7 +368,7 @@ struct EmeansGpu::Impl {
             this->wait(this->pending);
             this->pending = {};
         } catch (...) {
-            drain_quietly(this->queue);
+            gpu::drain_quietly(this->queue);
             this->pending = {};
             throw;
         }
@@ -412,7 +410,7 @@ struct EmeansGpu::Impl {
                 );
             }
             // Drain borrowed resources if possible, preserving the original fence error after device loss.
-            drain_quietly(this->queue);
+            gpu::drain_quietly(this->queue);
             throw;
         }
     }

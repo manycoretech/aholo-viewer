@@ -16,6 +16,9 @@
 #include <limits>
 #include <numeric>
 #include <random>
+#include <sstream>
+#include <string>
+#include <string_view>
 
 using namespace splat_transform;
 namespace {
@@ -518,7 +521,8 @@ void out_of_core_low_memory_pipeline(const std::filesystem::path& directory) {
                                         { "highPrecision", true }, { "enableMortonSort", false } } } },
                             { { "id", "auto-lod" }, { "type", "AutoLod" },
                                 { "config",
-                                    { { "input", "filtered" }, { "output", "auto_lod" }, { "ratio", 0.5 } } } },
+                                    { { "input", "filtered" }, { "output", "auto_lod" }, { "ratio", 0.5 },
+                                        { "backend", "gpu" } } } },
                             { { "id", "write-auto-lod" }, { "type", "Write" },
                                 { "config",
                                     { { "input", "auto_lod" }, { "output", out("auto_lod.ply") },
@@ -527,7 +531,7 @@ void out_of_core_low_memory_pipeline(const std::filesystem::path& directory) {
                             { { "id", "chunk-lod" }, { "type", "AutoChunkLod" },
                                 { "config",
                                     { { "input", "filtered" }, { "output", "chunk_lod" }, { "type", "esz" },
-                                        { "maxChunkCounts", 50000 }, { "levels", levels } } },
+                                        { "backend", "gpu" }, { "maxChunkCounts", 50000 }, { "levels", levels } } },
                                 { "release", io::Json::array({ "filtered" }) } },
                             { { "id", "write-chunk-lod" }, { "type", "Write" },
                                 { "config",
@@ -799,79 +803,99 @@ void auto_lod_adaptive_paths(const std::filesystem::path& directory) {
     std::filesystem::create_directories(lod_dir);
 
     // 1. Direct Unsplit Fast Path (5,000 SH1 points -> reduced cleanly without block splitting),
-    // including scale sanitization and opacity pruning parity with Splat::prepare_lod().
+    // including scale sanitization and opacity pruning parity with Splat::prepare_lod(), on both CPU and GPU backends.
     {
         constexpr size_t SMALL_COUNT = 5000;
-        auto cloud = std::make_shared<splat::Splat>(SMALL_COUNT, 1);
-        for (size_t page = 0; page < cloud->page_count(); ++page) {
-            auto chunk = cloud->pin_write_chunk(page, splat::ColAll, true);
-            const auto x = chunk.x(), y = chunk.y(), z = chunk.z(), alpha = chunk.alpha();
-            const auto sx = chunk.scale_x(), sy = chunk.scale_y(), sz = chunk.scale_z();
-            const auto qx = chunk.quat_x(), qy = chunk.quat_y(), qz = chunk.quat_z(), qw = chunk.quat_w();
-            const auto r = chunk.red(), g = chunk.green(), b = chunk.blue();
-            for (size_t local = 0; local < chunk.count(); ++local) {
-                const size_t i = chunk.start_row() + local;
-                x[local] = static_cast<float>(i % 20) * 0.1f;
-                y[local] = static_cast<float>((i / 20) % 25) * 0.1f;
-                z[local] = static_cast<float>(i / 500) * 0.1f;
-                sx[local] = 0.04f;
-                sy[local] = 0.03f;
-                sz[local] = 0.05f;
-                qx[local] = 0.0f;
-                qy[local] = 0.0f;
-                qz[local] = 0.0f;
-                qw[local] = 1.0f;
-                alpha[local] = 0.75f;
-                r[local] = 0.2f + static_cast<float>(i % 5) * 0.1f;
-                g[local] = 0.3f + static_cast<float>((i + 1) % 5) * 0.1f;
-                b[local] = 0.4f + static_cast<float>((i + 2) % 5) * 0.1f;
-                const auto sh = chunk.sh_row(local);
-                for (size_t c = 0; c < sh.size(); ++c) {
-                    sh[c] = static_cast<float>(static_cast<int32_t>((i + c) % 9) - 4) * 0.01f;
+        const auto build_small_cloud = [&]() {
+            auto cloud = std::make_shared<splat::Splat>(SMALL_COUNT, 1);
+            for (size_t page = 0; page < cloud->page_count(); ++page) {
+                auto chunk = cloud->pin_write_chunk(page, splat::ColAll, true);
+                const auto x = chunk.x(), y = chunk.y(), z = chunk.z(), alpha = chunk.alpha();
+                const auto sx = chunk.scale_x(), sy = chunk.scale_y(), sz = chunk.scale_z();
+                const auto qx = chunk.quat_x(), qy = chunk.quat_y(), qz = chunk.quat_z(), qw = chunk.quat_w();
+                const auto r = chunk.red(), g = chunk.green(), b = chunk.blue();
+                for (size_t local = 0; local < chunk.count(); ++local) {
+                    const size_t i = chunk.start_row() + local;
+                    x[local] = static_cast<float>(i % 20) * 0.1f;
+                    y[local] = static_cast<float>((i / 20) % 25) * 0.1f;
+                    z[local] = static_cast<float>(i / 500) * 0.1f;
+                    sx[local] = 0.04f;
+                    sy[local] = 0.03f;
+                    sz[local] = 0.05f;
+                    qx[local] = 0.0f;
+                    qy[local] = 0.0f;
+                    qz[local] = 0.0f;
+                    qw[local] = 1.0f;
+                    alpha[local] = 0.75f;
+                    r[local] = 0.2f + static_cast<float>(i % 5) * 0.1f;
+                    g[local] = 0.3f + static_cast<float>((i + 1) % 5) * 0.1f;
+                    b[local] = 0.4f + static_cast<float>((i + 2) % 5) * 0.1f;
+                    const auto sh = chunk.sh_row(local);
+                    for (size_t c = 0; c < sh.size(); ++c) {
+                        sh[c] = static_cast<float>(static_cast<int32_t>((i + c) % 9) - 4) * 0.01f;
+                    }
                 }
             }
-        }
-        // Inject invalid scales (must sanitize to 1e-6f) and invalid/low opacities (must prune).
-        cloud->set_scale(0, { -1.0f, 0.0f, 0.05f });
-        cloud->set_scale(1, { std::numeric_limits<float>::quiet_NaN(), 0.03f, 0.05f });
-        cloud->set_opacity(2, std::numeric_limits<float>::quiet_NaN());
-        cloud->set_opacity(3, 0.001f);
+            // Inject invalid scales (must sanitize to 1e-6f) and invalid/low opacities (must prune).
+            cloud->set_scale(0, { -1.0f, 0.0f, 0.05f });
+            cloud->set_scale(1, { std::numeric_limits<float>::quiet_NaN(), 0.03f, 0.05f });
+            cloud->set_opacity(2, std::numeric_limits<float>::quiet_NaN());
+            cloud->set_opacity(3, 0.001f);
+            return cloud;
+        };
 
-        pipeline::TaskContext context;
-        context.set({ { "output", "src" } }, std::move(cloud));
-        auto task = pipeline::create_task("AutoLod");
+        for (const char* backend : { "cpu", "gpu" }) {
+            pipeline::TaskContext context;
+            context.set({ { "output", "src" } }, build_small_cloud());
+            auto task = pipeline::create_task("AutoLod");
 
-        // Invalid splitNormal must still be validated and rejected on the unsplit fast path.
-        bool rejected_bad_normal = false;
-        try {
-            task->exec(
-                { { "input", "src" }, { "output", "src" }, { "ratio", 0.4 }, { "splitNormal", "invalid" } }, context
+            const io::Json run_cfg {
+                { "input", "src" }, { "output", "out" }, { "ratio", 0.4 }, { "backend", backend }
+            };
+            require(
+                task->requires_gpu(run_cfg, context) == (std::string_view(backend) == "gpu"),
+                "AutoLod requires_gpu mismatched explicit backend"
             );
-        } catch (const std::exception&) {
-            rejected_bad_normal = true;
+
+            // Invalid splitNormal must still be validated and rejected on the unsplit fast path.
+            bool rejected_bad_normal = false;
+            try {
+                task->exec(
+                    { { "input", "src" },
+                        { "output", "src" },
+                        { "ratio", 0.4 },
+                        { "backend", backend },
+                        { "splitNormal", "invalid" } },
+                    context
+                );
+            } catch (const std::exception&) {
+                rejected_bad_normal = true;
+            }
+            require(rejected_bad_normal, "AutoLod failed to validate splitNormal on the unsplit fast path");
+            require(
+                context.splat_ptr({ { "input", "src" } })->size() == SMALL_COUNT,
+                "Invalid splitNormal consumed input resource"
+            );
+
+            context.begin_task(io::Json::array({ "src" }));
+            task->exec(run_cfg, context);
+            context.finish_task();
+
+            const auto& out = *context.splat_ptr({ { "input", "out" } });
+            require(out.sh_degree == 1, "AutoLod unsplit fast path changed SH degree");
+            require(out.block_counts.empty(), "AutoLod unexpectedly split a 5,000-point cloud");
+            require(
+                out.size() >= 1500 && out.size() <= 2000,
+                "AutoLod unsplit fast path did not reduce 5,000 points to target"
+            );
+            validate_reduced_splat(
+                out, 0.005f, "AutoLod unsplit fast path emitted invalid scale, opacity, or attributes"
+            );
         }
-        require(rejected_bad_normal, "AutoLod failed to validate splitNormal on the unsplit fast path");
-        require(
-            context.splat_ptr({ { "input", "src" } })->size() == SMALL_COUNT,
-            "Invalid splitNormal consumed input resource"
-        );
-
-        context.begin_task(io::Json::array({ "src" }));
-        task->exec({ { "input", "src" }, { "output", "out" }, { "ratio", 0.4 } }, context);
-        context.finish_task();
-
-        const auto& out = *context.splat_ptr({ { "input", "out" } });
-        require(out.sh_degree == 1, "AutoLod unsplit fast path changed SH degree");
-        require(out.block_counts.empty(), "AutoLod unexpectedly split a 5,000-point cloud");
-        require(
-            out.size() >= 1500 && out.size() <= 2000,
-            "AutoLod unsplit fast path did not reduce 5,000 points to target"
-        );
-        validate_reduced_splat(out, 0.005f, "AutoLod unsplit fast path emitted invalid scale, opacity, or attributes");
     }
 
-    // 2. Tiny cloud (<= 2,000 points) preserves count while sanitizing scales/opacities and bounding box.
-    {
+    // 2. Tiny cloud (<= 2,000 points) preserves count while sanitizing scales/opacities and bounding box on CPU & GPU.
+    for (const char* backend : { "cpu", "gpu" }) {
         auto tiny = std::make_shared<splat::Splat>(128, 0);
         for (size_t i = 0; i < tiny->size(); ++i) {
             tiny->set_mean(i, { static_cast<float>(i) * 0.1f, 0.0f, 0.0f });
@@ -885,7 +909,7 @@ void auto_lod_adaptive_paths(const std::filesystem::path& directory) {
         context.set({ { "output", "tiny" } }, tiny);
         context.begin_task(io::Json::array({ "tiny" }));
         pipeline::create_task("AutoLod")->exec(
-            { { "input", "tiny" }, { "output", "tiny_out" }, { "ratio", 0.5 } }, context
+            { { "input", "tiny" }, { "output", "tiny_out" }, { "ratio", 0.5 }, { "backend", backend } }, context
         );
         context.finish_task();
 
@@ -901,15 +925,11 @@ void auto_lod_adaptive_paths(const std::filesystem::path& directory) {
         require(std::isfinite(tiny_out.opacity(1)), "AutoLod did not sanitize NaN opacity on tiny cloud");
     }
 
-    // 3. Memory/Locality-Bounded Split Fallback Path (> 250,000 points under "64MB" budget with splitNormal="y").
+    // 3. Memory/Locality-Bounded Split Fallback Path (> 250,000 points under "64MB" budget with splitNormal="y")
+    // across both CPU and GPU backends.
     {
         constexpr size_t LARGE_COUNT = 260000; // > AUTO_LOD_MIN_BLOCK_ROWS (250,000)
         const auto large_path = lod_dir / "large.ply";
-        const auto cache_task = lod_dir / "cache-64mb-task";
-        const auto cache_pipe = lod_dir / "cache-64mb-pipe";
-        const auto out_pipe = lod_dir / "large_reduced.ply";
-        std::filesystem::create_directories(cache_task);
-        std::filesystem::create_directories(cache_pipe);
 
         auto build_large_cloud = [&]() {
             auto cloud = std::make_shared<splat::Splat>(LARGE_COUNT, 0);
@@ -946,72 +966,86 @@ void auto_lod_adaptive_paths(const std::filesystem::path& directory) {
             io::write_splat(large_path, *source, { .enable_morton_sort = false });
         }
 
-        // Direct AutoLodTask execution under a 64MB ScopedCacheScope verifies block splitting explicitly.
-        {
-            const uint64_t limit_64mb = storage::parse_memory_limit_spec("64MB");
-            storage::ScopedCacheScope scope(storage::TieredCacheConfig { limit_64mb, cache_task });
-            pipeline::TaskContext context;
-            context.set({ { "output", "large" } }, build_large_cloud());
-            context.begin_task(io::Json::array({ "large" }));
-            pipeline::create_task("AutoLod")->exec(
-                { { "input", "large" }, { "output", "reduced" }, { "ratio", 0.5 }, { "splitNormal", "y" } }, context
-            );
-            context.finish_task();
+        const uint64_t limit_64mb = storage::parse_memory_limit_spec("64MB");
+        for (const char* backend : { "cpu", "gpu" }) {
+            const auto cache_task = lod_dir / (std::string("cache-64mb-task-") + backend);
+            const auto cache_pipe = lod_dir / (std::string("cache-64mb-pipe-") + backend);
+            const auto out_pipe = lod_dir / (std::string("large_reduced_") + backend + ".ply");
+            std::filesystem::create_directories(cache_task);
+            std::filesystem::create_directories(cache_pipe);
 
-            const auto& reduced = *context.splat_ptr({ { "input", "reduced" } });
+            // Direct AutoLodTask execution under a 64MB ScopedCacheScope verifies block splitting explicitly.
+            {
+                storage::ScopedCacheScope scope(storage::TieredCacheConfig { limit_64mb, cache_task });
+                pipeline::TaskContext context;
+                context.set({ { "output", "large" } }, build_large_cloud());
+                context.begin_task(io::Json::array({ "large" }));
+                pipeline::create_task("AutoLod")->exec(
+                    { { "input", "large" },
+                        { "output", "reduced" },
+                        { "ratio", 0.5 },
+                        { "splitNormal", "y" },
+                        { "backend", backend } },
+                    context
+                );
+                context.finish_task();
+
+                const auto& reduced = *context.splat_ptr({ { "input", "reduced" } });
+                require(
+                    reduced.block_counts.size() > 1,
+                    "AutoLod did not enter the split fallback path for > 250,000 points under 64MB budget"
+                );
+                const size_t block_sum =
+                    std::accumulate(reduced.block_counts.begin(), reduced.block_counts.end(), size_t { 0 });
+                require(block_sum == reduced.size(), "AutoLod split fallback block_counts did not sum to result size");
+                require(
+                    reduced.size() >= 120000 && reduced.size() <= 130000,
+                    "AutoLod split fallback did not reduce > 250,000 points to 50% target"
+                );
+                validate_reduced_splat(
+                    reduced, 0.005f, "AutoLod split fallback emitted invalid scale, opacity, or attributes"
+                );
+            }
             require(
-                reduced.block_counts.size() > 1,
-                "AutoLod did not enter the split fallback path for > 250,000 points under 64MB budget"
+                std::filesystem::exists(cache_task) && std::filesystem::is_empty(cache_task),
+                "64MB AutoLod task run left temporary files in cacheDir"
             );
-            const size_t block_sum =
-                std::accumulate(reduced.block_counts.begin(), reduced.block_counts.end(), size_t { 0 });
-            require(block_sum == reduced.size(), "AutoLod split fallback block_counts did not sum to result size");
+
+            // End-to-end pipeline::run with "memoryLimit": "64MB", "backend": backend, and "splitNormal": "y".
+            pipeline::run(
+                { { "version", 1 },
+                    { "backend", backend },
+                    { "memoryLimit", "64MB" },
+                    { "cacheDir", cache_pipe.generic_string() },
+                    { "tasks",
+                        io::Json::array(
+                            { { { "id", "read" }, { "type", "Read" },
+                                  { "config",
+                                      { { "inputs", io::Json::array({ large_path.generic_string() }) },
+                                          { "output", "large" } } } },
+                                { { "id", "auto-lod" }, { "type", "AutoLod" },
+                                    { "config",
+                                        { { "input", "large" }, { "output", "reduced" }, { "ratio", 0.5 },
+                                            { "splitNormal", "y" } } },
+                                    { "release", io::Json::array({ "large" }) } },
+                                { { "id", "write" }, { "type", "Write" },
+                                    { "config",
+                                        { { "input", "reduced" }, { "output", out_pipe.generic_string() },
+                                            { "enableMortonSort", false } } },
+                                    { "release", io::Json::array({ "reduced" }) } } }
+                        ) } }
+            );
             require(
-                reduced.size() >= 120000 && reduced.size() <= 130000,
-                "AutoLod split fallback did not reduce > 250,000 points to 50% target"
+                std::filesystem::exists(cache_pipe) && std::filesystem::is_empty(cache_pipe),
+                "64MB AutoLod pipeline::run left temporary files in cacheDir"
             );
-            validate_reduced_splat(
-                reduced, 0.005f, "AutoLod split fallback emitted invalid scale, opacity, or attributes"
+            const auto decoded = io::read_splat(out_pipe);
+            require(
+                decoded.size() >= 120000 && decoded.size() <= 130000 && decoded.sh_degree == 0,
+                "64MB AutoLod pipeline::run produced unexpected count or SH degree"
             );
+            validate_reduced_splat(decoded, 0.0049f, "64MB AutoLod pipeline::run wrote invalid Gaussian attributes");
         }
-        require(
-            std::filesystem::exists(cache_task) && std::filesystem::is_empty(cache_task),
-            "64MB AutoLod task run left temporary files in cacheDir"
-        );
-
-        // End-to-end pipeline::run with "memoryLimit": "64MB" and "splitNormal": "y".
-        pipeline::run(
-            { { "version", 1 },
-                { "memoryLimit", "64MB" },
-                { "cacheDir", cache_pipe.generic_string() },
-                { "tasks",
-                    io::Json::array(
-                        { { { "id", "read" }, { "type", "Read" },
-                              { "config",
-                                  { { "inputs", io::Json::array({ large_path.generic_string() }) },
-                                      { "output", "large" } } } },
-                            { { "id", "auto-lod" }, { "type", "AutoLod" },
-                                { "config",
-                                    { { "input", "large" }, { "output", "reduced" }, { "ratio", 0.5 },
-                                        { "splitNormal", "y" } } },
-                                { "release", io::Json::array({ "large" }) } },
-                            { { "id", "write" }, { "type", "Write" },
-                                { "config",
-                                    { { "input", "reduced" }, { "output", out_pipe.generic_string() },
-                                        { "enableMortonSort", false } } },
-                                { "release", io::Json::array({ "reduced" }) } } }
-                    ) } }
-        );
-        require(
-            std::filesystem::exists(cache_pipe) && std::filesystem::is_empty(cache_pipe),
-            "64MB AutoLod pipeline::run left temporary files in cacheDir"
-        );
-        const auto decoded = io::read_splat(out_pipe);
-        require(
-            decoded.size() >= 120000 && decoded.size() <= 130000 && decoded.sh_degree == 0,
-            "64MB AutoLod pipeline::run produced unexpected count or SH degree"
-        );
-        validate_reduced_splat(decoded, 0.0049f, "64MB AutoLod pipeline::run wrote invalid Gaussian attributes");
     }
 }
 
@@ -1132,53 +1166,61 @@ void chunk_bundle_write_l1_prepin(const std::filesystem::path& directory) {
         return total;
     };
 
-    // 2. Dual Write (#low ESZ highPrecision=false -> #high ESZ highPrecision=true) under tight "8MB" budget.
-    const auto out_dual_low = prepin_dir / "esz-8mb-low";
-    const auto out_dual_high = prepin_dir / "esz-8mb-high";
-    const auto cache_dual = prepin_dir / "cache-8mb-dual";
-    std::filesystem::create_directories(cache_dual);
-    pipeline::run(
-        { { "version", 1 },
-            { "memoryLimit", "8MB" },
-            { "cacheDir", cache_dual.generic_string() },
-            { "tasks",
-                io::Json::array(
-                    { { { "id", "read" }, { "type", "Read" },
-                          { "config",
-                              { { "inputs", io::Json::array({ input_path.generic_string() }) },
-                                  { "output", "source" } } } },
-                        { { "id", "chunk-lod" }, { "type", "AutoChunkLod" },
-                            { "config",
-                                { { "input", "source" }, { "output", "lod" }, { "type", "esz" },
-                                    { "maxChunkCounts", 28000 }, { "levels", levels } } },
-                            { "release", io::Json::array({ "source" }) } },
-                        { { "id", "low" }, { "type", "Write" },
-                            { "config",
-                                { { "input", "lod" }, { "output", out_dual_low.generic_string() },
-                                    { "highPrecision", false }, { "enableMortonSort", true } } } },
-                        { { "id", "high" }, { "type", "Write" },
-                            { "config",
-                                { { "input", "lod" }, { "output", out_dual_high.generic_string() },
-                                    { "highPrecision", true }, { "enableMortonSort", true } } } } }
-                ) } }
-    );
-    require(
-        std::filesystem::exists(cache_dual) && std::filesystem::is_empty(cache_dual),
-        "8MB dual ESZ Write pipeline left temporary files in cacheDir"
-    );
-    const size_t total_low = count_bundle_gaussians(out_dual_low);
-    const size_t total_high = count_bundle_gaussians(out_dual_high);
-    require(
-        total_low > COUNT && total_low == total_high,
-        "Dual ESZ Write (#low -> #high) under 8MB budget lost chunks or mismatched Gaussian counts"
-    );
-    require(
-        io::read_json(out_dual_low / "lod-meta.json").at("files") ==
-            io::read_json(out_dual_high / "lod-meta.json").at("files"),
-        "Dual ESZ Write (#low -> #high) produced mismatched lod-meta.json file lists"
-    );
+    // 2. Dual Write (#low ESZ highPrecision=false -> #high ESZ highPrecision=true) under tight "8MB" budget
+    // across both CPU and GPU AutoChunkLod backends.
+    size_t cpu_total_high = 0;
+    for (const char* backend : { "cpu", "gpu" }) {
+        const auto out_dual_low = prepin_dir / (std::string("esz-8mb-low-") + backend);
+        const auto out_dual_high = prepin_dir / (std::string("esz-8mb-high-") + backend);
+        const auto cache_dual = prepin_dir / (std::string("cache-8mb-dual-") + backend);
+        std::filesystem::create_directories(cache_dual);
+        pipeline::run(
+            { { "version", 1 },
+                { "memoryLimit", "8MB" },
+                { "cacheDir", cache_dual.generic_string() },
+                { "tasks",
+                    io::Json::array(
+                        { { { "id", "read" }, { "type", "Read" },
+                              { "config",
+                                  { { "inputs", io::Json::array({ input_path.generic_string() }) },
+                                      { "output", "source" } } } },
+                            { { "id", "chunk-lod" }, { "type", "AutoChunkLod" },
+                                { "config",
+                                    { { "input", "source" }, { "output", "lod" }, { "type", "esz" },
+                                        { "backend", backend }, { "maxChunkCounts", 28000 }, { "levels", levels } } },
+                                { "release", io::Json::array({ "source" }) } },
+                            { { "id", "low" }, { "type", "Write" },
+                                { "config",
+                                    { { "input", "lod" }, { "output", out_dual_low.generic_string() },
+                                        { "highPrecision", false }, { "enableMortonSort", true } } } },
+                            { { "id", "high" }, { "type", "Write" },
+                                { "config",
+                                    { { "input", "lod" }, { "output", out_dual_high.generic_string() },
+                                        { "highPrecision", true }, { "enableMortonSort", true } } } } }
+                    ) } }
+        );
+        require(
+            std::filesystem::exists(cache_dual) && std::filesystem::is_empty(cache_dual),
+            "8MB dual ESZ Write pipeline left temporary files in cacheDir"
+        );
+        const size_t total_low = count_bundle_gaussians(out_dual_low);
+        const size_t total_high = count_bundle_gaussians(out_dual_high);
+        require(
+            total_low > COUNT && total_low == total_high,
+            "Dual ESZ Write (#low -> #high) under 8MB budget lost chunks or mismatched Gaussian counts"
+        );
+        require(
+            io::read_json(out_dual_low / "lod-meta.json").at("files") ==
+                io::read_json(out_dual_high / "lod-meta.json").at("files"),
+            "Dual ESZ Write (#low -> #high) produced mismatched lod-meta.json file lists"
+        );
+        if (std::string_view(backend) == "cpu") {
+            cpu_total_high = total_high;
+        }
+    }
 
-    // 3. Direct L1 prepin when chunks sit on L2 disk (l2_allocated_disk_bytes > 0) and fit in 75% prepin pool:
+    // 3. Direct L1 prepin when chunks sit on L2 disk (l2_allocated_disk_bytes > 0) and fit in 75% prepin pool
+    //    (explicitly exercising "backend": "cpu" AutoChunkLod):
     //    Morton-sorted WriteTask must fault chunks once into L1 with ZERO redundant L2 writes.
     const auto cache_prepin = prepin_dir / "cache-96mb-prepin";
     const auto out_spz = prepin_dir / "spz-96mb";
@@ -1203,8 +1245,8 @@ void chunk_bundle_write_l1_prepin(const std::filesystem::path& directory) {
         );
         run_step(
             "AutoChunkLod",
-            { { "input", "source" }, { "output", "lod" }, { "type", "spz" }, { "maxChunkCounts", 28000 },
-                { "levels", levels } },
+            { { "input", "source" }, { "output", "lod" }, { "type", "spz" }, { "backend", "cpu" },
+                { "maxChunkCounts", 28000 }, { "levels", levels } },
             io::Json::array({ "source" })
         );
 
@@ -1232,8 +1274,8 @@ void chunk_bundle_write_l1_prepin(const std::filesystem::path& directory) {
             "WriteTask performed redundant L2 swap writes for chunks that fit in 75% L1 prepin pool"
         );
         require(
-            count_bundle_gaussians(out_spz) == total_high,
-            "96MB L1-prepinned SPZ bundle Gaussian count differed from reference"
+            count_bundle_gaussians(out_spz) == cpu_total_high,
+            "96MB L1-prepinned SPZ bundle Gaussian count differed from 8MB CPU reference"
         );
 
         // Releasing the final resource must drop both L1 and L2 allocated bytes cleanly to zero.
@@ -1249,6 +1291,433 @@ void chunk_bundle_write_l1_prepin(const std::filesystem::path& directory) {
         std::filesystem::exists(cache_prepin) && std::filesystem::is_empty(cache_prepin),
         "96MB L1 prepin test left temporary files in cacheDir"
     );
+}
+
+void pipeline_backend_override_precedence(const std::filesystem::path& directory) {
+    struct ScopedCoutCapture {
+        std::ostringstream buffer;
+        std::streambuf* previous;
+        ScopedCoutCapture() : previous(std::cout.rdbuf(this->buffer.rdbuf())) {}
+        ~ScopedCoutCapture() { std::cout.rdbuf(this->previous); }
+        std::string str() const { return this->buffer.str(); }
+    };
+
+    const auto backend_dir = directory / "backend-precedence";
+    std::filesystem::create_directories(backend_dir);
+
+    // 1. TaskContext::default_backend inheritance and task-level override in requires_gpu + invalid backend rejection.
+    {
+        const pipeline::TaskContext gpu_ctx(pipeline::PathResolver(), ComputeBackend::Gpu);
+        const pipeline::TaskContext cpu_ctx(pipeline::PathResolver(), ComputeBackend::Cpu);
+        const auto auto_lod = pipeline::create_task("AutoLod");
+        const auto chunk_lod = pipeline::create_task("AutoChunkLod");
+
+        const io::Json auto_inherit { { "input", "src" }, { "output", "out" } };
+        const io::Json auto_cpu { { "input", "src" }, { "output", "out" }, { "backend", "cpu" } };
+        const io::Json auto_gpu { { "input", "src" }, { "output", "out" }, { "backend", "gpu" } };
+        require(auto_lod->requires_gpu(auto_inherit, gpu_ctx), "AutoLod failed to inherit default Gpu backend");
+        require(!auto_lod->requires_gpu(auto_inherit, cpu_ctx), "AutoLod failed to inherit default Cpu backend");
+        require(!auto_lod->requires_gpu(auto_cpu, gpu_ctx), "AutoLod task backend=cpu failed to override default Gpu");
+        require(auto_lod->requires_gpu(auto_gpu, cpu_ctx), "AutoLod task backend=gpu failed to override default Cpu");
+
+        const io::Json chunk_inherit { { "input", "src" }, { "output", "out" }, { "type", "ply" } };
+        const io::Json chunk_cpu { { "input", "src" }, { "output", "out" }, { "type", "ply" }, { "backend", "cpu" } };
+        const io::Json chunk_gpu { { "input", "src" }, { "output", "out" }, { "type", "ply" }, { "backend", "gpu" } };
+        require(chunk_lod->requires_gpu(chunk_inherit, gpu_ctx), "AutoChunkLod failed to inherit default Gpu backend");
+        require(!chunk_lod->requires_gpu(chunk_inherit, cpu_ctx), "AutoChunkLod failed to inherit default Cpu backend");
+        require(
+            !chunk_lod->requires_gpu(chunk_cpu, gpu_ctx),
+            "AutoChunkLod task backend=cpu failed to override default Gpu"
+        );
+        require(
+            chunk_lod->requires_gpu(chunk_gpu, cpu_ctx),
+            "AutoChunkLod task backend=gpu failed to override default Cpu"
+        );
+
+        for (const auto& bad_task_backend : { io::Json("bogus"), io::Json(123) }) {
+            bool rejected_auto = false;
+            try {
+                (void)auto_lod->requires_gpu(
+                    { { "input", "src" }, { "output", "out" }, { "backend", bad_task_backend } }, cpu_ctx
+                );
+            } catch (const std::exception& error) {
+                rejected_auto = std::string_view(error.what()).find("LOD backend must be cpu or gpu") !=
+                                std::string_view::npos;
+            }
+            require(rejected_auto, "AutoLod failed to reject invalid task-level backend");
+
+            bool rejected_chunk = false;
+            try {
+                (void)chunk_lod->requires_gpu(
+                    { { "input", "src" }, { "output", "out" }, { "type", "ply" }, { "backend", bad_task_backend } },
+                    cpu_ctx
+                );
+            } catch (const std::exception& error) {
+                rejected_chunk = std::string_view(error.what()).find("LOD backend must be cpu or gpu") !=
+                                 std::string_view::npos;
+            }
+            require(rejected_chunk, "AutoChunkLod failed to reject invalid task-level backend");
+        }
+    }
+
+    // 2. Invalid top-level pipeline "backend" values must be rejected cleanly before running tasks.
+    for (const auto& bad_top_backend : { io::Json("bogus"), io::Json(""), io::Json(42), io::Json(true) }) {
+        bool rejected = false;
+        try {
+            pipeline::run({ { "version", 1 }, { "backend", bad_top_backend }, { "tasks", io::Json::array() } });
+        } catch (const std::exception& error) {
+            rejected =
+                std::string_view(error.what()).find("Pipeline backend must be cpu or gpu") != std::string_view::npos;
+        }
+        require(rejected, "pipeline::run failed to reject invalid top-level backend");
+    }
+
+    // 3. End-to-end pipeline::run top-level vs task-level backend inheritance and override precedence
+    //    across both AutoLod and AutoChunkLod (> 2,000 rows so actual LOD reduction executes).
+    const auto input_path = backend_dir / "input.ply";
+    {
+        splat::Splat cloud(2400, 0);
+        for (size_t i = 0; i < cloud.size(); ++i) {
+            cloud.set_mean(
+                i,
+                { static_cast<float>(i % 16) * 0.08f, static_cast<float>((i / 16) % 15) * 0.08f,
+                    static_cast<float>(i / 240) * 0.08f }
+            );
+            cloud.set_scale(i, { 0.04f, 0.04f, 0.04f });
+            cloud.set_opacity(i, 0.8f);
+            cloud.set_attribute(i, splat::Red, 0.2f + static_cast<float>(i % 5) * 0.1f);
+            cloud.set_attribute(i, splat::Green, 0.3f + static_cast<float>((i + 1) % 5) * 0.1f);
+            cloud.set_attribute(i, splat::Blue, 0.4f + static_cast<float>((i + 2) % 5) * 0.1f);
+        }
+        io::write_splat(input_path, cloud, { .enable_morton_sort = false });
+    }
+
+    const io::Json levels = io::Json::array(
+        { { { "precision", 1.0 }, { "scaleBoost", 1.0 } }, { { "precision", 0.5 }, { "scaleBoost", 1.0 } } }
+    );
+    const auto equal_chunk_bundles = [](const std::filesystem::path& left_dir, const std::filesystem::path& right_dir,
+                                         const char* message) {
+        const auto left_meta = io::read_json(left_dir / "lod-meta.json");
+        const auto right_meta = io::read_json(right_dir / "lod-meta.json");
+        require(left_meta == right_meta, message);
+        for (const auto& entry : left_meta.at("files")) {
+            const auto rel = entry.get<std::filesystem::path>();
+            equal_splat_chunks(io::read_splat(left_dir / rel), io::read_splat(right_dir / rel), message);
+        }
+    };
+    const auto run_capturing_cout = [](const io::Json& spec) {
+        ScopedCoutCapture capture;
+        pipeline::run(spec);
+        return capture.str();
+    };
+
+    // Pure top-level "cpu" reference (no task-level backend): must NOT initialize [Task:GPU].
+    const auto cpu_ref_auto = backend_dir / "cpu_ref_auto.ply";
+    const auto cpu_ref_chunk = backend_dir / "cpu_ref_chunk";
+    const std::string cpu_ref_log = run_capturing_cout(
+        { { "version", 1 },
+            { "backend", "cpu" },
+            { "tasks",
+                io::Json::array(
+                    { { { "id", "read" }, { "type", "Read" },
+                          { "config",
+                              { { "inputs", io::Json::array({ input_path.generic_string() }) },
+                                  { "output", "src" } } } },
+                        { { "id", "auto" }, { "type", "AutoLod" },
+                            { "config", { { "input", "src" }, { "output", "auto_out" }, { "ratio", 0.5 } } } },
+                        { { "id", "write-auto" }, { "type", "Write" },
+                            { "config",
+                                { { "input", "auto_out" }, { "output", cpu_ref_auto.generic_string() },
+                                    { "enableMortonSort", false } } } },
+                        { { "id", "chunk" }, { "type", "AutoChunkLod" },
+                            { "config",
+                                { { "input", "src" }, { "output", "chunk_out" }, { "type", "ply" },
+                                    { "maxChunkCounts", 2400 }, { "levels", levels } } } },
+                        { { "id", "write-chunk" }, { "type", "Write" },
+                            { "config",
+                                { { "input", "chunk_out" }, { "output", cpu_ref_chunk.generic_string() },
+                                    { "enableMortonSort", false } } } } }
+                ) } }
+    );
+    require(
+        cpu_ref_log.find("[Task:GPU]") == std::string::npos,
+        "Top-level backend=cpu unexpectedly initialized GPU adapter"
+    );
+
+    // Pure top-level "gpu" reference (no task-level backend): MUST initialize [Task:GPU].
+    const auto gpu_ref_auto = backend_dir / "gpu_ref_auto.ply";
+    const auto gpu_ref_chunk = backend_dir / "gpu_ref_chunk";
+    const std::string gpu_ref_log = run_capturing_cout(
+        { { "version", 1 },
+            { "backend", "gpu" },
+            { "tasks",
+                io::Json::array(
+                    { { { "id", "read" }, { "type", "Read" },
+                          { "config",
+                              { { "inputs", io::Json::array({ input_path.generic_string() }) },
+                                  { "output", "src" } } } },
+                        { { "id", "auto" }, { "type", "AutoLod" },
+                            { "config", { { "input", "src" }, { "output", "auto_out" }, { "ratio", 0.5 } } } },
+                        { { "id", "write-auto" }, { "type", "Write" },
+                            { "config",
+                                { { "input", "auto_out" }, { "output", gpu_ref_auto.generic_string() },
+                                    { "enableMortonSort", false } } } },
+                        { { "id", "chunk" }, { "type", "AutoChunkLod" },
+                            { "config",
+                                { { "input", "src" }, { "output", "chunk_out" }, { "type", "ply" },
+                                    { "maxChunkCounts", 2400 }, { "levels", levels } } } },
+                        { { "id", "write-chunk" }, { "type", "Write" },
+                            { "config",
+                                { { "input", "chunk_out" }, { "output", gpu_ref_chunk.generic_string() },
+                                    { "enableMortonSort", false } } } } }
+                ) } }
+    );
+    require(
+        gpu_ref_log.find("[Task:GPU]") != std::string::npos,
+        "Top-level backend=gpu did not initialize GPU adapter for LOD tasks"
+    );
+
+    // Direction A: Top-level "backend": "cpu" inherited by AutoLod/AutoChunkLod, overridden by task "backend": "gpu".
+    const auto top_cpu_inh_auto = backend_dir / "top_cpu_inh_auto.ply";
+    const auto top_cpu_inh_chunk = backend_dir / "top_cpu_inh_chunk";
+    const auto top_cpu_ovr_auto = backend_dir / "top_cpu_ovr_auto.ply";
+    const auto top_cpu_ovr_chunk = backend_dir / "top_cpu_ovr_chunk";
+    const std::string top_cpu_mix_log = run_capturing_cout(
+        { { "version", 1 },
+            { "backend", "cpu" },
+            { "tasks",
+                io::Json::array(
+                    { { { "id", "read" }, { "type", "Read" },
+                          { "config",
+                              { { "inputs", io::Json::array({ input_path.generic_string() }) },
+                                  { "output", "src" } } } },
+                        { { "id", "inh-auto" }, { "type", "AutoLod" },
+                            { "config", { { "input", "src" }, { "output", "inh_auto" }, { "ratio", 0.5 } } } },
+                        { { "id", "w-inh-auto" }, { "type", "Write" },
+                            { "config",
+                                { { "input", "inh_auto" }, { "output", top_cpu_inh_auto.generic_string() },
+                                    { "enableMortonSort", false } } } },
+                        { { "id", "inh-chunk" }, { "type", "AutoChunkLod" },
+                            { "config",
+                                { { "input", "src" }, { "output", "inh_chunk" }, { "type", "ply" },
+                                    { "maxChunkCounts", 2400 }, { "levels", levels } } } },
+                        { { "id", "w-inh-chunk" }, { "type", "Write" },
+                            { "config",
+                                { { "input", "inh_chunk" }, { "output", top_cpu_inh_chunk.generic_string() },
+                                    { "enableMortonSort", false } } } },
+                        { { "id", "ovr-auto" }, { "type", "AutoLod" },
+                            { "config",
+                                { { "input", "src" }, { "output", "ovr_auto" }, { "ratio", 0.5 },
+                                    { "backend", "gpu" } } } },
+                        { { "id", "w-ovr-auto" }, { "type", "Write" },
+                            { "config",
+                                { { "input", "ovr_auto" }, { "output", top_cpu_ovr_auto.generic_string() },
+                                    { "enableMortonSort", false } } } },
+                        { { "id", "ovr-chunk" }, { "type", "AutoChunkLod" },
+                            { "config",
+                                { { "input", "src" }, { "output", "ovr_chunk" }, { "type", "ply" },
+                                    { "backend", "gpu" }, { "maxChunkCounts", 2400 }, { "levels", levels } } } },
+                        { { "id", "w-ovr-chunk" }, { "type", "Write" },
+                            { "config",
+                                { { "input", "ovr_chunk" }, { "output", top_cpu_ovr_chunk.generic_string() },
+                                    { "enableMortonSort", false } } } } }
+                ) } }
+    );
+    const auto inh_chunk_pos = top_cpu_mix_log.find("[Task:AutoChunkLod#inh-chunk]");
+    const auto gpu_banner_pos = top_cpu_mix_log.find("[Task:GPU]");
+    const auto ovr_auto_pos = top_cpu_mix_log.find("[Task:AutoLod#ovr-auto]");
+    require(
+        inh_chunk_pos != std::string::npos && gpu_banner_pos != std::string::npos &&
+            ovr_auto_pos != std::string::npos && inh_chunk_pos < gpu_banner_pos && gpu_banner_pos < ovr_auto_pos,
+        "GPU initialization occurred on inherited CPU tasks instead of first task-level backend=gpu override"
+    );
+    equal_splat_chunks(
+        io::read_splat(top_cpu_inh_auto), io::read_splat(cpu_ref_auto),
+        "AutoLod inheriting top-level backend=cpu differed from pure CPU reference"
+    );
+    equal_chunk_bundles(
+        top_cpu_inh_chunk, cpu_ref_chunk,
+        "AutoChunkLod inheriting top-level backend=cpu differed from pure CPU reference"
+    );
+    equal_splat_chunks(
+        io::read_splat(top_cpu_ovr_auto), io::read_splat(gpu_ref_auto),
+        "AutoLod overriding top-level backend=cpu with task backend=gpu differed from pure GPU reference"
+    );
+    equal_chunk_bundles(
+        top_cpu_ovr_chunk, gpu_ref_chunk,
+        "AutoChunkLod overriding top-level backend=cpu with task backend=gpu differed from pure GPU reference"
+    );
+
+    // Direction B1: Top-level "backend": "gpu" where all LOD tasks override with task "backend": "cpu"
+    // must NOT initialize [Task:GPU].
+    const auto top_gpu_all_cpu_auto = backend_dir / "top_gpu_all_cpu_auto.ply";
+    const auto top_gpu_all_cpu_chunk = backend_dir / "top_gpu_all_cpu_chunk";
+    const std::string top_gpu_all_cpu_log = run_capturing_cout(
+        { { "version", 1 },
+            { "backend", "gpu" },
+            { "tasks",
+                io::Json::array(
+                    { { { "id", "read" }, { "type", "Read" },
+                          { "config",
+                              { { "inputs", io::Json::array({ input_path.generic_string() }) },
+                                  { "output", "src" } } } },
+                        { { "id", "ovr-auto" }, { "type", "AutoLod" },
+                            { "config",
+                                { { "input", "src" }, { "output", "ovr_auto" }, { "ratio", 0.5 },
+                                    { "backend", "cpu" } } } },
+                        { { "id", "w-ovr-auto" }, { "type", "Write" },
+                            { "config",
+                                { { "input", "ovr_auto" }, { "output", top_gpu_all_cpu_auto.generic_string() },
+                                    { "enableMortonSort", false } } } },
+                        { { "id", "ovr-chunk" }, { "type", "AutoChunkLod" },
+                            { "config",
+                                { { "input", "src" }, { "output", "ovr_chunk" }, { "type", "ply" },
+                                    { "backend", "cpu" }, { "maxChunkCounts", 2400 }, { "levels", levels } } } },
+                        { { "id", "w-ovr-chunk" }, { "type", "Write" },
+                            { "config",
+                                { { "input", "ovr_chunk" }, { "output", top_gpu_all_cpu_chunk.generic_string() },
+                                    { "enableMortonSort", false } } } } }
+                ) } }
+    );
+    require(
+        top_gpu_all_cpu_log.find("[Task:GPU]") == std::string::npos,
+        "Task-level backend=cpu overrides failed to suppress GPU initialization under top-level backend=gpu"
+    );
+    equal_splat_chunks(
+        io::read_splat(top_gpu_all_cpu_auto), io::read_splat(cpu_ref_auto),
+        "AutoLod overriding top-level backend=gpu with task backend=cpu differed from pure CPU reference"
+    );
+    equal_chunk_bundles(
+        top_gpu_all_cpu_chunk, cpu_ref_chunk,
+        "AutoChunkLod overriding top-level backend=gpu with task backend=cpu differed from pure CPU reference"
+    );
+
+    // Direction B2: Top-level "backend": "gpu" inherited by AutoLod/AutoChunkLod alongside task "backend": "cpu".
+    const auto top_gpu_inh_auto = backend_dir / "top_gpu_inh_auto.ply";
+    const auto top_gpu_inh_chunk = backend_dir / "top_gpu_inh_chunk";
+    const auto top_gpu_ovr_auto = backend_dir / "top_gpu_ovr_auto.ply";
+    const auto top_gpu_ovr_chunk = backend_dir / "top_gpu_ovr_chunk";
+    const std::string top_gpu_mix_log = run_capturing_cout(
+        { { "version", 1 },
+            { "backend", "gpu" },
+            { "tasks",
+                io::Json::array(
+                    { { { "id", "read" }, { "type", "Read" },
+                          { "config",
+                              { { "inputs", io::Json::array({ input_path.generic_string() }) },
+                                  { "output", "src" } } } },
+                        { { "id", "ovr-auto" }, { "type", "AutoLod" },
+                            { "config",
+                                { { "input", "src" }, { "output", "ovr_auto" }, { "ratio", 0.5 },
+                                    { "backend", "cpu" } } } },
+                        { { "id", "w-ovr-auto" }, { "type", "Write" },
+                            { "config",
+                                { { "input", "ovr_auto" }, { "output", top_gpu_ovr_auto.generic_string() },
+                                    { "enableMortonSort", false } } } },
+                        { { "id", "ovr-chunk" }, { "type", "AutoChunkLod" },
+                            { "config",
+                                { { "input", "src" }, { "output", "ovr_chunk" }, { "type", "ply" },
+                                    { "backend", "cpu" }, { "maxChunkCounts", 2400 }, { "levels", levels } } } },
+                        { { "id", "w-ovr-chunk" }, { "type", "Write" },
+                            { "config",
+                                { { "input", "ovr_chunk" }, { "output", top_gpu_ovr_chunk.generic_string() },
+                                    { "enableMortonSort", false } } } },
+                        { { "id", "inh-auto" }, { "type", "AutoLod" },
+                            { "config", { { "input", "src" }, { "output", "inh_auto" }, { "ratio", 0.5 } } } },
+                        { { "id", "w-inh-auto" }, { "type", "Write" },
+                            { "config",
+                                { { "input", "inh_auto" }, { "output", top_gpu_inh_auto.generic_string() },
+                                    { "enableMortonSort", false } } } },
+                        { { "id", "inh-chunk" }, { "type", "AutoChunkLod" },
+                            { "config",
+                                { { "input", "src" }, { "output", "inh_chunk" }, { "type", "ply" },
+                                    { "maxChunkCounts", 2400 }, { "levels", levels } } } },
+                        { { "id", "w-inh-chunk" }, { "type", "Write" },
+                            { "config",
+                                { { "input", "inh_chunk" }, { "output", top_gpu_inh_chunk.generic_string() },
+                                    { "enableMortonSort", false } } } } }
+                ) } }
+    );
+    const auto ovr_chunk_b2_pos = top_gpu_mix_log.find("[Task:AutoChunkLod#ovr-chunk]");
+    const auto gpu_b2_pos = top_gpu_mix_log.find("[Task:GPU]");
+    const auto inh_auto_b2_pos = top_gpu_mix_log.find("[Task:AutoLod#inh-auto]");
+    require(
+        ovr_chunk_b2_pos != std::string::npos && gpu_b2_pos != std::string::npos &&
+            inh_auto_b2_pos != std::string::npos && ovr_chunk_b2_pos < gpu_b2_pos && gpu_b2_pos < inh_auto_b2_pos,
+        "GPU initialization occurred on task-level backend=cpu override instead of first inherited backend=gpu task"
+    );
+    equal_splat_chunks(
+        io::read_splat(top_gpu_ovr_auto), io::read_splat(cpu_ref_auto),
+        "AutoLod task backend=cpu override differed from pure CPU reference"
+    );
+    equal_chunk_bundles(
+        top_gpu_ovr_chunk, cpu_ref_chunk,
+        "AutoChunkLod task backend=cpu override differed from pure CPU reference"
+    );
+    equal_splat_chunks(
+        io::read_splat(top_gpu_inh_auto), io::read_splat(gpu_ref_auto),
+        "AutoLod inheriting top-level backend=gpu differed from pure GPU reference"
+    );
+    equal_chunk_bundles(
+        top_gpu_inh_chunk, gpu_ref_chunk,
+        "AutoChunkLod inheriting top-level backend=gpu differed from pure GPU reference"
+    );
+
+    // If a secondary UMA adapter (e.g. D3D12 WARP on a discrete-GPU host) is enumerated, verify top-level + override
+    // execution directly on that UMA device as well.
+    const auto devices = gpu::enumerate_devices();
+    if (!devices.empty() && !devices[0].unified_memory) {
+        for (const auto& dev : devices) {
+            if (dev.unified_memory) {
+                const auto uma_auto = backend_dir / "uma_auto.ply";
+                const auto uma_chunk = backend_dir / "uma_chunk";
+                const std::string uma_log = run_capturing_cout(
+                    { { "version", 1 },
+                        { "gpu", dev.index },
+                        { "backend", "cpu" },
+                        { "memoryLimit", "512KB" },
+                        { "tasks",
+                            io::Json::array(
+                                { { { "id", "read" }, { "type", "Read" },
+                                      { "config",
+                                          { { "inputs", io::Json::array({ input_path.generic_string() }) },
+                                              { "output", "src" } } } },
+                                    { { "id", "ovr-auto" }, { "type", "AutoLod" },
+                                        { "config",
+                                            { { "input", "src" }, { "output", "ovr_auto" }, { "ratio", 0.5 },
+                                                { "backend", "gpu" } } } },
+                                    { { "id", "w-auto" }, { "type", "Write" },
+                                        { "config",
+                                            { { "input", "ovr_auto" }, { "output", uma_auto.generic_string() },
+                                                { "enableMortonSort", false } } } },
+                                    { { "id", "ovr-chunk" }, { "type", "AutoChunkLod" },
+                                        { "config",
+                                            { { "input", "src" }, { "output", "ovr_chunk" }, { "type", "ply" },
+                                                { "backend", "gpu" }, { "maxChunkCounts", 2400 },
+                                                { "levels", levels } } } },
+                                    { { "id", "w-chunk" }, { "type", "Write" },
+                                        { "config",
+                                            { { "input", "ovr_chunk" }, { "output", uma_chunk.generic_string() },
+                                                { "enableMortonSort", false } } } } }
+                            ) } }
+                );
+                require(
+                    uma_log.find("[Task:GPU]") != std::string::npos,
+                    "UMA device override run did not initialize GPU adapter"
+                );
+                const auto uma_decoded = io::read_splat(uma_auto);
+                require(
+                    uma_decoded.size() > 0 && uma_decoded.size() <= 1200,
+                    "UMA AutoLod override failed to reduce 2,400-point cloud"
+                );
+                require(
+                    io::read_json(uma_chunk / "lod-meta.json").at("levels").get<size_t>() == 2,
+                    "UMA AutoChunkLod override emitted invalid metadata"
+                );
+                break;
+            }
+        }
+    }
 }
 } // namespace
 int main() {
@@ -1485,6 +1954,7 @@ int main() {
         out_of_core_low_memory_pipeline(directory);
         auto_lod_adaptive_paths(directory);
         chunk_bundle_write_l1_prepin(directory);
+        pipeline_backend_override_precedence(directory);
         std::cout << "Pipeline, formats, short scores, and voxel topology contracts passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

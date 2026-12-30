@@ -1,12 +1,13 @@
 #include <pipeline/runner.h>
+#include "pipeline/data_support.h"
 #include <gpu/context.h>
 #include <pipeline/task.h>
-#include <storage/memory_budget.h>
-#include <storage/tiered_cache.h>
 #include <utility/logger.h>
 #include <utility/string.h>
 #include <utility/thread_pool.h>
 #include <ankerl/unordered_dense.h>
+#include <storage/memory_budget.h>
+#include <storage/tiered_cache.h>
 #include <algorithm>
 #include <cctype>
 #include <optional>
@@ -50,6 +51,13 @@ ResolvedMemoryLimit resolve_memory_limit(
         );
     }
     return { storage::parse_memory_limit_spec("", mem_info), false };
+}
+
+ComputeBackend resolve_pipeline_backend(const io::Json& pipeline) {
+    if (!pipeline.contains("backend") || pipeline.at("backend").is_null()) {
+        return ComputeBackend::Gpu;
+    }
+    return parse_backend_value(pipeline.at("backend"), "Pipeline");
 }
 
 std::filesystem::path resolve_cache_dir(
@@ -162,6 +170,7 @@ void run(const io::Json& pipeline, const std::filesystem::path& pipeline_file) {
     if (!pipeline.contains("tasks") || !pipeline.at("tasks").is_array()) {
         throw std::runtime_error("Expected a pipeline with a tasks array");
     }
+    const ComputeBackend default_backend = resolve_pipeline_backend(pipeline);
     PathResolver paths(pipeline, pipeline_file);
     if (pipeline.contains("cpuWorkers")) {
         const auto& workers = pipeline.at("cpuWorkers");
@@ -231,7 +240,7 @@ void run(const io::Json& pipeline, const std::filesystem::path& pipeline_file) {
             }
         }
     }
-    TaskContext context(std::move(paths));
+    TaskContext context(std::move(paths), default_backend);
     bool gpu_selected = false;
     for (size_t i = 0; i < tasks.size(); ++i) {
         const auto& spec = task_specs[i];
