@@ -119,7 +119,7 @@ configure_file(src/cli/version.cppm.in generated/version.cppm @ONLY)
 
 include(CTest)
 include(GNUInstallDirs)
-option(SPLAT_TRANSFORM_STATIC_RUNTIME "Link the C++ runtime statically on Linux and macOS" ON)
+option(SPLAT_TRANSFORM_STATIC_RUNTIME "Link the Linux C++ runtime statically" ON)
 option(SPLAT_TRANSFORM_BACKEND_VULKAN "Enable the Vulkan compute backend" ON)
 if(WIN32)
     option(SPLAT_TRANSFORM_BACKEND_D3D12 "Enable the Direct3D 12 compute backend" ON)
@@ -288,44 +288,6 @@ target_compile_options(splat_transform_core PUBLIC
 target_link_options(splat_transform_core PUBLIC
     "$<$<AND:$<PLATFORM_ID:Linux>,$<CXX_COMPILER_ID:Clang>>:-stdlib=libc++;--rtlib=compiler-rt;--unwindlib=libunwind>"
 )
-# macOS Homebrew LLVM Clang builds embed libc++.a statically while sharing /usr/lib/libc++abi.dylib.
-if(APPLE AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND SPLAT_TRANSFORM_STATIC_RUNTIME)
-    block()
-        set(_search_dirs)
-        cmake_path(GET CMAKE_CXX_COMPILER PARENT_PATH _cxx_bin_dir)
-        list(APPEND _search_dirs "${_cxx_bin_dir}")
-        if(EXISTS "${CMAKE_CXX_COMPILER}")
-            file(REAL_PATH "${CMAKE_CXX_COMPILER}" _cxx_real)
-            cmake_path(GET _cxx_real PARENT_PATH _cxx_real_dir)
-            list(APPEND _search_dirs "${_cxx_real_dir}")
-        endif()
-        list(REMOVE_DUPLICATES _search_dirs)
-        set(_libcxx_archive "")
-        foreach(_dir IN LISTS _search_dirs)
-            foreach(_rel IN ITEMS "../lib/c++/libc++.a" "../lib/libc++.a")
-                cmake_path(SET _candidate NORMALIZE "${_dir}/${_rel}")
-                if(EXISTS "${_candidate}")
-                    set(_libcxx_archive "${_candidate}")
-                    break()
-                endif()
-            endforeach()
-            if(_libcxx_archive)
-                break()
-            endif()
-        endforeach()
-        if(NOT _libcxx_archive)
-            message(FATAL_ERROR "Static LLVM libc++.a not found relative to ${CMAKE_CXX_COMPILER}")
-        endif()
-        target_compile_options(splat_transform_core PUBLIC
-            "$<$<COMPILE_LANGUAGE:CXX>:-D_LIBCPP_DISABLE_AVAILABILITY>"
-        )
-        target_link_options(splat_transform_core PUBLIC
-            -nostdlib++
-            "${_libcxx_archive}"
-            -lc++abi
-        )
-    endblock()
-endif()
 target_compile_definitions(splat_transform_core
     PUBLIC "$<$<PLATFORM_ID:Windows>:NOMINMAX;WIN32_LEAN_AND_MEAN;UNICODE;_UNICODE;_WIN32_WINNT=0x0A00;WINVER=0x0A00>"
 )
@@ -561,7 +523,7 @@ if(BUILD_TESTING)
             "-DEXECUTABLE=$<TARGET_FILE:splat-transform>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_linux_abi.cmake")
     endif()
-    if(APPLE AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND SPLAT_TRANSFORM_STATIC_RUNTIME)
+    if(APPLE)
         add_test(NAME darwin_abi COMMAND "${CMAKE_COMMAND}"
             "-DEXECUTABLE=$<TARGET_FILE:splat-transform>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_darwin_abi.cmake")

@@ -2,14 +2,14 @@
 
 Gaussian splat conversion, LOD generation, and voxel collision data for Aholo Viewer.
 
-The processing engine is a standalone C++20 executable. The npm package translates the existing CLI commands into JSON pipelines and starts that executable. GPU compute uses Direct3D 12 (Agility SDK + D3D12MemoryAllocator) on Windows and Vulkan (Vulkan-Hpp RAII + VMA) across Windows, Linux, and macOS.
+The processing engine is a standalone C++23 executable. The npm package translates the existing CLI commands into JSON pipelines and starts that executable. GPU compute uses Direct3D 12 (Agility SDK + D3D12MemoryAllocator) on Windows and Vulkan (Vulkan-Hpp RAII + VMA) across Windows, Linux, and macOS.
 
 ## Requirements
 
 - Node.js >= 22.22.1 for the npm CLI and JavaScript wrapper. The native executable does not require Node.
 - Windows 22H2 or later: x64 (`x86-64-v3` / AVX2) or ARM64.
 - Linux: x64 (`x86-64-v3` / AVX2) or ARM64 (`armv8.2-a`), Ubuntu 22.04 / glibc 2.35 or later. The C++ runtime is linked statically.
-- macOS 13 or later: Apple silicon ARM64.
+- macOS 15 or later: Apple silicon ARM64.
 - GPU operations on Windows support Direct3D 12 (via the bundled DirectX 12 Agility SDK `D3D12Core.dll`, requiring a driver supporting Shader Model 6.0 `WaveOps` with `WaveLaneCountMin >= 4` and Enhanced Barriers, prioritized ahead of Vulkan) and Vulkan 1.2+; Linux and macOS use Vulkan 1.2+. Windows loads `d3d12.dll`, `dxgi.dll`, and the Vulkan loader dynamically on demand with zero static GPU DLL imports, so CPU tasks run cleanly in headless Windows environments without graphics DLLs installed. Vulkan compute requires a user-installed Vulkan 1.2+ loader and a compatible device supporting `timelineSemaphore` and compute subgroup operations (`subgroupSize >= 4` with `Basic`, `Vote`, `Arithmetic`, and `Ballot`; macOS additionally requires a MoltenVK installation supporting Vulkan 1.2 or newer). Packages do not include a Vulkan runtime or GPU drivers.
 
 CPU operations start without initializing a GPU backend. SOG output with SH coefficients requires GPU clustering; SH0 SOG encoding runs on CPU. Top-level pipeline `backend: "gpu" | "cpu"` defaults to `"gpu"` and is inherited by `AutoLod`, `AutoChunkLod`, `Voxel`, and occupancy-backed `Filter` (`cluster` / `floaters`) tasks; each of those tasks also accepts a per-task `config.backend` override. Backend resolution initializes the selected GPU device; if GPU initialization fails (or, for GPU LOD, if device limits or available VRAM / unified-memory budget cannot accommodate the block workspace), it logs a warning and falls back to CPU for that task. Explicit `"cpu"` processing does not initialize a GPU device. For `Voxel`, the resolved backend stays fixed across cluster filtering, voxel generation, and navigation (later compute errors propagate and empty GPU results are not retried on CPU). CPU jobs reuse the process-wide pool; the former `cpuWorkerCount` option is not used. CPU and GPU results can differ slightly due to floating-point formulation and occupancy thresholds.

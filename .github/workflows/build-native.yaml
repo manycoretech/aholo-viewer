@@ -267,7 +267,6 @@ jobs:
           test -s "$(brew --prefix)/lib/libvulkan.dylib"
           test -s "$VK_DRIVER_FILES"
           test -x "${LLVM_PREFIX}/bin/clang++"
-          test -s "${LLVM_PREFIX}/lib/c++/libc++.a"
           test -s "${LLVM_PREFIX}/lib/c++/libc++.modules.json"
 
           MODULES_JSON="${RUNNER_TEMP}/libc++.modules.json"
@@ -307,7 +306,7 @@ jobs:
 
           echo "CMAKE_CXX_STDLIB_MODULES_JSON=${MODULES_JSON}" >> "$GITHUB_ENV"
           echo "VK_DRIVER_FILES=$VK_DRIVER_FILES" >> "$GITHUB_ENV"
-          echo "MACOSX_DEPLOYMENT_TARGET=13.0" >> "$GITHUB_ENV"
+          echo "MACOSX_DEPLOYMENT_TARGET=15.0" >> "$GITHUB_ENV"
           echo "SDKROOT=$SDKROOT" >> "$GITHUB_ENV"
           echo "CC=${LLVM_PREFIX}/bin/clang" >> "$GITHUB_ENV"
           echo "CXX=${LLVM_PREFIX}/bin/clang++" >> "$GITHUB_ENV"
