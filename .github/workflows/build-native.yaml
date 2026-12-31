@@ -335,14 +335,57 @@ jobs:
           "${vcpkg_root}/bootstrap-vcpkg.sh" -disableMetrics
           echo "VCPKG_ROOT=${vcpkg_root}" >> "${GITHUB_ENV}"
 
+      - name: Resolve vcpkg cache key (Windows)
+        id: vcpkg-key-win
+        if: startsWith(matrix.os, 'windows')
+        run: |
+          $trees = (git -C $env:VCPKG_ROOT rev-parse HEAD:scripts HEAD:triplets) -join '-'
+          if ($LASTEXITCODE -ne 0 -or !$trees) { throw 'Failed to resolve vcpkg tree hashes' }
+          $raw = "$env:ImageOS|$env:ImageVersion|$trees"
+          $bytes = [System.Text.Encoding]::UTF8.GetBytes($raw)
+          $abi = ([System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::HashData($bytes)).Replace('-', '').ToLowerInvariant()).Substring(0, 16)
+          "abi=$abi" >> $env:GITHUB_OUTPUT
+          $cacheDir = Join-Path $env:RUNNER_TEMP 'vcpkg-binary-cache'
+          "VCPKG_DEFAULT_BINARY_CACHE=$cacheDir" >> $env:GITHUB_ENV
+          "VCPKG_BINARY_SOURCES=clear;default,readwrite" >> $env:GITHUB_ENV
+
+      - name: Resolve vcpkg cache key (Unix)
+        id: vcpkg-key-unix
+        if: ${{ !startsWith(matrix.os, 'windows') }}
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.os }}" == macos* ]]; then
+            compiler_id="$("$CXX" --version | head -n 1)|${SDKROOT}|${MACOSX_DEPLOYMENT_TARGET}"
+            trees="$(git -C "$VCPKG_ROOT" rev-parse HEAD:scripts HEAD:triplets | tr '\n' '-')"
+            abi="$(printf '%s|%s' "$compiler_id" "$trees" | shasum -a 256 | cut -c1-16)"
+            echo "VCPKG_DEFAULT_BINARY_CACHE=${RUNNER_TEMP}/vcpkg-binary-cache" >> "$GITHUB_ENV"
+            echo "VCPKG_BINARY_SOURCES=clear;default,readwrite" >> "$GITHUB_ENV"
+          else
+            meta="$(docker run --rm aholo-native-linux:22.04 bash -ec 'c++ --version | head -n 1; git -C /opt/vcpkg rev-parse HEAD:scripts HEAD:triplets')"
+            abi="$(printf '%s' "$meta" | sha256sum | cut -c1-16)"
+          fi
+          echo "abi=${abi}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache vcpkg binaries
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/vcpkg-binary-cache
+          key: vcpkg-${{ matrix.target }}-${{ steps.vcpkg-key-win.outputs.abi || steps.vcpkg-key-unix.outputs.abi }}-${{ hashFiles('packages/splat-transform-native/source/vcpkg-configuration.json') }}-${{ hashFiles('packages/splat-transform-native/source/vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ matrix.target }}-${{ steps.vcpkg-key-win.outputs.abi || steps.vcpkg-key-unix.outputs.abi }}-${{ hashFiles('packages/splat-transform-native/source/vcpkg-configuration.json') }}-
+
       - name: Build splat-transform native (Linux)
         if: startsWith(matrix.os, 'ubuntu')
         run: |
+          mkdir -p "${{ runner.temp }}/vcpkg-binary-cache"
           docker run --rm \
             -v "${{ github.workspace }}:/work" \
+            -v "${{ runner.temp }}/vcpkg-binary-cache:/vcpkg-cache" \
+            -e VCPKG_DEFAULT_BINARY_CACHE=/vcpkg-cache \
+            -e "VCPKG_BINARY_SOURCES=clear;default,readwrite" \
             -w /work/packages/splat-transform-native/source \
             aholo-native-linux:22.04 \
-            bash -lc 'set -euo pipefail; cmake --preset ${{ matrix.preset }} -DSPLAT_TRANSFORM_TEST_GPU=ON; cmake --build --preset ${{ matrix.preset }}; ctest --preset ${{ matrix.preset }}'
+            bash -lc 'set -euo pipefail; trap "chmod -R a+rwX /vcpkg-cache 2>/dev/null || true" EXIT; cmake --preset ${{ matrix.preset }} -DSPLAT_TRANSFORM_TEST_GPU=ON; cmake --build --preset ${{ matrix.preset }}; ctest --preset ${{ matrix.preset }}'
 
       - name: Build splat-transform native (Windows)
         if: startsWith(matrix.os, 'windows')
@@ -372,6 +415,7 @@ jobs:
           ninja --version
 
           $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
           cmake --preset ${{ matrix.preset }} -G Ninja -DSPLAT_TRANSFORM_TEST_GPU=ON
           cmake --build build --parallel
           cmake --install build --config Release
@@ -383,6 +427,7 @@ jobs:
         working-directory: packages/splat-transform-native/source
         run: |
           set -euo pipefail
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
           cmake --preset ${{ matrix.preset }} -DSPLAT_TRANSFORM_TEST_GPU=ON
           cmake --build --preset ${{ matrix.preset }}
           ctest --preset ${{ matrix.preset }}
