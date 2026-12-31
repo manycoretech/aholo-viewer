@@ -30,9 +30,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # clang-23, clang-scan-deps (clang-tools-23), and LLVM C++ runtimes from the
-# official apt.llvm.org script. Configure clang++.cfg before vcpkg bootstrap so
-# both vcpkg ports and the CMake build compile C++ against LLVM libc++
-# (std::__1 ABI), while C invocations (cc/clang) remain unaffected.
+# official apt.llvm.org script. Configure clang++/c++ driver .cfg files before
+# vcpkg bootstrap so both vcpkg ports and the CMake build compile C++ against
+# LLVM libc++ (std::__1 ABI), while C invocations (cc/clang) remain unaffected.
 RUN wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh \
     && chmod +x /tmp/llvm.sh \
     && /tmp/llvm.sh 23 \
@@ -40,6 +40,11 @@ RUN wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh \
         clang-tools-23 libclang-rt-23-dev libc++-23-dev libc++abi-23-dev libunwind-23-dev \
     && rm -rf /tmp/llvm.sh /var/lib/apt/lists/* \
     && printf '%s\n' '-stdlib=libc++' > /usr/lib/llvm-23/bin/clang++.cfg \
+    && ln -sf /usr/lib/llvm-23/bin/clang++.cfg /usr/lib/llvm-23/bin/c++.cfg \
+    && ln -sf /usr/lib/llvm-23/bin/clang++.cfg /usr/lib/llvm-23/bin/g++.cfg \
+    && ln -sf /usr/lib/llvm-23/bin/clang++.cfg /usr/bin/clang++.cfg \
+    && ln -sf /usr/lib/llvm-23/bin/clang++.cfg /usr/bin/clang++-23.cfg \
+    && ln -sf /usr/lib/llvm-23/bin/clang++.cfg /usr/bin/c++.cfg \
     && update-alternatives --install /usr/bin/clang clang /usr/bin/clang-23 20 \
     && update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-23 20 \
     && update-alternatives --install /usr/bin/cc cc /usr/bin/clang-23 20 \
@@ -53,12 +58,23 @@ RUN wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh \
     && printf '%s\n' \
         'import json, pathlib, subprocess' \
         'cxx = "/usr/bin/c++"' \
+        'llvm_root = pathlib.Path("/usr/lib/llvm-23")' \
+        'std_dir = llvm_root / "share/libc++/v1"' \
+        'inc_dir = llvm_root / "include/c++/v1"' \
+        'assert (std_dir / "std.cppm").is_file(), f"Missing {std_dir}/std.cppm"' \
+        'assert (inc_dir / "__config").is_file(), f"Missing {inc_dir}/__config"' \
+        'inc_dir_str = str(inc_dir.resolve())' \
+        'cxx_v = subprocess.check_output([cxx, "-E", "-x", "c++", "-v", "/dev/null"], stderr=subprocess.STDOUT, text=True)' \
+        'inc_lines = [str(pathlib.Path(line.strip()).resolve()) for line in cxx_v.splitlines() if line.startswith(" /") and " " not in line.strip()]' \
+        'assert inc_dir_str in cxx_v or inc_dir_str in inc_lines, f"c++ did not load libc++ ({inc_dir_str}):\n{cxx_v}"' \
         'printed = pathlib.Path(subprocess.check_output([cxx, "-print-file-name=libc++.modules.json"], text=True).strip())' \
-        'candidates = [printed, *sorted(pathlib.Path("/usr/lib/llvm-23").rglob("libc++.modules.json"))]' \
+        'candidates = [printed, *sorted(llvm_root.rglob("libc++.modules.json"))]' \
         'mod_json = next((p.resolve() for p in candidates if p.is_file()), None)' \
         'assert mod_json is not None, f"libc++.modules.json not found: {candidates}"' \
-        'std_dir = pathlib.Path("/usr/lib/llvm-23/share/libc++/v1")' \
-        'assert (std_dir / "std.cppm").is_file(), f"Missing {std_dir}/std.cppm"' \
+        'sys_inc_dirs = list(dict.fromkeys([' \
+        '    *(str(p.parent.resolve()) for p in sorted(llvm_root.glob("include/**/c++/v1/__config_site")) if p.parent.resolve() != inc_dir.resolve()),' \
+        '    inc_dir_str,' \
+        ']))' \
         'data = json.loads(mod_json.read_text())' \
         'for mod in data.get("modules", []):' \
         '    src = pathlib.Path(mod["source-path"])' \
@@ -67,21 +83,16 @@ RUN wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh \
         '        resolved = (std_dir / src.name).resolve()' \
         '    assert resolved.is_file(), f"Missing module source: {resolved}"' \
         '    mod["source-path"] = str(resolved)' \
-        '    local_args = mod.get("local-arguments") or {}' \
-        '    inc_dirs = local_args.get("system-include-directories")' \
-        '    if isinstance(inc_dirs, list):' \
-        '        fixed_dirs = []' \
-        '        for d in inc_dirs:' \
-        '            p = pathlib.Path(d)' \
-        '            r = p if p.is_absolute() else (mod_json.parent / p).resolve()' \
-        '            if not r.is_dir():' \
-        '                r = std_dir' \
-        '            fixed_dirs.append(str(r))' \
-        '        local_args["system-include-directories"] = fixed_dirs' \
+        '    local_args = mod.get("local-arguments")' \
+        '    if (isinstance(local_args, dict) and "system-include-directories" in local_args) or mod.get("is-std-library"):' \
+        '        if not isinstance(local_args, dict):' \
+        '            local_args = {}' \
+        '            mod["local-arguments"] = local_args' \
+        '        local_args["system-include-directories"] = sys_inc_dirs' \
         'mod_json.write_text(json.dumps(data, indent=2) + "\n")' \
         'if not printed.is_file():' \
         '    triple = subprocess.check_output([cxx, "-dumpmachine"], text=True).strip()' \
-        '    target = pathlib.Path("/usr/lib/llvm-23/lib") / triple / "libc++.modules.json"' \
+        '    target = llvm_root / "lib" / triple / "libc++.modules.json"' \
         '    target.parent.mkdir(parents=True, exist_ok=True)' \
         '    target.unlink(missing_ok=True)' \
         '    target.symlink_to(mod_json)' \

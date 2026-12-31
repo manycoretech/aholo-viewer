@@ -257,7 +257,10 @@ jobs:
       - name: Setup env (macOS)
         if: startsWith(matrix.os, 'macos')
         run: |
-          brew install llvm@23 nasm vulkan-loader molten-vk
+          brew_pkgs=(llvm@23 nasm vulkan-loader molten-vk)
+          command -v ninja >/dev/null 2>&1 || brew_pkgs+=(ninja)
+          brew install "${brew_pkgs[@]}"
+
           LLVM_PREFIX="$(brew --prefix llvm@23)"
           SDKROOT="$(xcrun --show-sdk-path)"
           VK_DRIVER_FILES="$(brew --prefix molten-vk)/etc/vulkan/icd.d/MoltenVK_icd.json"
@@ -266,6 +269,51 @@ jobs:
           test -x "${LLVM_PREFIX}/bin/clang++"
           test -s "${LLVM_PREFIX}/lib/c++/libc++.a"
           test -s "${LLVM_PREFIX}/lib/c++/libc++.modules.json"
+
+          MODULES_JSON="${RUNNER_TEMP}/libc++.modules.json"
+          python3 - "${LLVM_PREFIX}" "${MODULES_JSON}" <<'PY'
+          import json, pathlib, sys
+
+          llvm_root = pathlib.Path(sys.argv[1]).resolve()
+          out_json = pathlib.Path(sys.argv[2])
+          src_json = (llvm_root / "lib/c++/libc++.modules.json").resolve()
+          std_dir = (llvm_root / "share/libc++/v1").resolve()
+          inc_dir = (llvm_root / "include/c++/v1").resolve()
+          assert src_json.is_file(), f"Missing {src_json}"
+          assert (std_dir / "std.cppm").is_file(), f"Missing {std_dir}/std.cppm"
+          assert (inc_dir / "__config").is_file(), f"Missing {inc_dir}/__config"
+
+          data = json.loads(src_json.read_text())
+          for mod in data.get("modules", []):
+              src = pathlib.Path(mod["source-path"])
+              resolved = src.resolve() if src.is_absolute() else (src_json.parent / src).resolve()
+              if not resolved.is_file():
+                  resolved = (std_dir / src.name).resolve()
+              assert resolved.is_file(), f"Missing module source: {resolved}"
+              mod["source-path"] = str(resolved)
+              local_args = mod.get("local-arguments")
+              if isinstance(local_args, dict) and isinstance(local_args.get("system-include-directories"), list):
+                  fixed_dirs = []
+                  for d in local_args["system-include-directories"]:
+                      p = pathlib.Path(d)
+                      r = p.resolve() if p.is_absolute() else (src_json.parent / p).resolve()
+                      if not r.is_dir():
+                          r = inc_dir
+                      assert r.is_dir(), f"Missing system include dir: {r}"
+                      fixed_dirs.append(str(r))
+                  if not fixed_dirs and mod.get("is-std-library"):
+                      fixed_dirs = [str(inc_dir)]
+                  local_args["system-include-directories"] = list(dict.fromkeys(fixed_dirs))
+              elif mod.get("is-std-library"):
+                  if not isinstance(local_args, dict):
+                      local_args = {}
+                      mod["local-arguments"] = local_args
+                  local_args["system-include-directories"] = [str(inc_dir)]
+
+          out_json.write_text(json.dumps(data, indent=2) + "\n")
+          PY
+
+          echo "CMAKE_CXX_STDLIB_MODULES_JSON=${MODULES_JSON}" >> "$GITHUB_ENV"
           echo "VK_DRIVER_FILES=$VK_DRIVER_FILES" >> "$GITHUB_ENV"
           echo "MACOSX_DEPLOYMENT_TARGET=13.0" >> "$GITHUB_ENV"
           echo "SDKROOT=$SDKROOT" >> "$GITHUB_ENV"
@@ -344,7 +392,9 @@ jobs:
         working-directory: packages/splat-transform-native/source
         run: |
           set -euo pipefail
-          cmake --preset ${{ matrix.preset }} -DSPLAT_TRANSFORM_TEST_GPU=ON
+          cmake --preset ${{ matrix.preset }} \
+            -DSPLAT_TRANSFORM_TEST_GPU=ON \
+            -DCMAKE_CXX_STDLIB_MODULES_JSON="${CMAKE_CXX_STDLIB_MODULES_JSON}"
           cmake --build --preset ${{ matrix.preset }}
           ctest --preset ${{ matrix.preset }}
 
