@@ -15,7 +15,7 @@
     "@manycore/aholo-viewer": "workspace:*",
     "@tweakpane/core": "^2.0.5",
     "@tweakpane/plugin-essentials": "^0.2.1",
-    "astro": "^7.5.3",
+    "astro": "^7.5.5",
     "lz-string": "^1.5.0",
     "monaco-editor": "^0.58.0",
     "sucrase": "^3.35.1",
