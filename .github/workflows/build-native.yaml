@@ -392,9 +392,7 @@ jobs:
         working-directory: packages/splat-transform-native/source
         run: |
           set -euo pipefail
-          cmake --preset ${{ matrix.preset }} \
-            -DSPLAT_TRANSFORM_TEST_GPU=ON \
-            -DCMAKE_CXX_STDLIB_MODULES_JSON="${CMAKE_CXX_STDLIB_MODULES_JSON}"
+          cmake --preset ${{ matrix.preset }} -DSPLAT_TRANSFORM_TEST_GPU=ON
           cmake --build --preset ${{ matrix.preset }}
           ctest --preset ${{ matrix.preset }}
 
