@@ -2,9 +2,6 @@ module;
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable : 5202)
-#elif defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wglobal-module"
 #endif
 namespace Eigen {              // NOLINT(readability-identifier-naming)
 extern const int Dynamic;      // NOLINT(readability-identifier-naming)
@@ -15,8 +12,6 @@ extern const int HugeCost;     // NOLINT(readability-identifier-naming)
 } // namespace Eigen
 #ifdef _MSC_VER
 #pragma warning(pop)
-#elif defined(__clang__)
-#pragma clang diagnostic pop
 #endif
 #include <Eigen/Dense>
 export module splat_transform.third_party.eigen;

@@ -16,8 +16,6 @@ import splat_transform.spatial.cluster_gpu;
 
 namespace splat_transform::spatial {
 
-using Centers = decltype(Clustering::centroids);
-
 enum class UpdateMode : uint32_t {
     Initialize,
     Train,
@@ -270,7 +268,7 @@ private:
 export class EmeansGpu {
 public:
     using Split = std::array<uint32_t, 2>;
-    using SplitSelector = std::move_only_function<std::vector<Split>(std::span<const float>)>;
+    using SplitSelector = std::function<std::vector<Split>(std::span<const float>)>;
 
     // Pass a permutation of the point rows and weights in original row order.
     EmeansGpu(

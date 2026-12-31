@@ -180,7 +180,7 @@ public:
     // The caller owns labels, including any CPU work started by the callback.
     void assign(
         const Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>& centroids,
-        std::span<uint32_t> labels, std::move_only_function<void(size_t)> ready = {}, size_t first = 0
+        std::span<uint32_t> labels, std::function<void(size_t)> ready = {}, size_t first = 0
     ) try {
         if (this->rows_ == 0 || labels.empty()) {
             return;

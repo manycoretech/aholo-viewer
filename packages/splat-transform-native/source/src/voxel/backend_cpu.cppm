@@ -9,7 +9,6 @@ import splat_transform.voxel.voxelize;
 
 namespace splat_transform::voxel {
 inline constexpr int32_t BATCH_VOXELS = Grid::Storage::VOXEL_SIDE;
-inline constexpr int32_t BATCH_BLOCKS = Grid::Storage::BLOCK_SIDE;
 
 // Match the historical CPU worker's floor/ceil voxel window, including a
 // Gaussian whose center lies outside the grid but whose extent overlaps it.

@@ -422,7 +422,7 @@ export class ScopedReservation;
 
 export class MemoryBudget {
 public:
-    using EvictCallback = std::move_only_function<uint64_t(uint64_t bytes_needed)>;
+    using EvictCallback = std::function<uint64_t(uint64_t bytes_needed)>;
 
     explicit MemoryBudget(uint64_t limit_bytes, EvictCallback evict_callback = {})
         : limit_bytes_(limit_bytes), evict_callback_(std::move(evict_callback)) {}

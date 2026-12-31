@@ -15,8 +15,8 @@ import splat_transform.codec.quantization;
 namespace splat_transform::codec {
 // The producer fills an exact byte range. Parallel gzip jobs may call it
 // concurrently, including the preceding 32 KiB used as a DEFLATE dictionary.
-export using ReadRange = std::move_only_function<void(size_t, std::span<std::byte>) const>;
-export using WriteChunk = std::move_only_function<void(std::span<const std::byte>) const>;
+export using ReadRange = std::function<void(size_t, std::span<std::byte>)>;
+export using WriteChunk = std::function<void(std::span<const std::byte>)>;
 
 std::atomic<size_t> active_stream_encoders { 0 };
 

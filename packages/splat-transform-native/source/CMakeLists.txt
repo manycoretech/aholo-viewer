@@ -14,18 +14,25 @@ if(CMAKE_HOST_APPLE)
             set(_llvm_prefixes)
             find_program(_brew NAMES brew HINTS /opt/homebrew/bin /usr/local/bin NO_CACHE)
             if(_brew)
-                execute_process(
-                    COMMAND "${_brew}" --prefix llvm
-                    RESULT_VARIABLE _brew_rc
-                    OUTPUT_VARIABLE _brew_llvm_prefix
-                    ERROR_QUIET
-                    OUTPUT_STRIP_TRAILING_WHITESPACE
-                )
-                if(_brew_rc EQUAL 0 AND NOT "${_brew_llvm_prefix}" STREQUAL "")
-                    list(APPEND _llvm_prefixes "${_brew_llvm_prefix}")
-                endif()
+                foreach(_formula IN ITEMS llvm@23 llvm)
+                    execute_process(
+                        COMMAND "${_brew}" --prefix "${_formula}"
+                        RESULT_VARIABLE _brew_rc
+                        OUTPUT_VARIABLE _brew_llvm_prefix
+                        ERROR_QUIET
+                        OUTPUT_STRIP_TRAILING_WHITESPACE
+                    )
+                    if(_brew_rc EQUAL 0 AND NOT "${_brew_llvm_prefix}" STREQUAL "")
+                        list(APPEND _llvm_prefixes "${_brew_llvm_prefix}")
+                    endif()
+                endforeach()
             endif()
-            list(APPEND _llvm_prefixes "/opt/homebrew/opt/llvm" "/usr/local/opt/llvm")
+            list(APPEND _llvm_prefixes
+                "/opt/homebrew/opt/llvm@23"
+                "/usr/local/opt/llvm@23"
+                "/opt/homebrew/opt/llvm"
+                "/usr/local/opt/llvm"
+            )
             list(REMOVE_DUPLICATES _llvm_prefixes)
 
             set(_llvm_prefix "")
@@ -394,10 +401,15 @@ target_sources(splat-transform
         "$<$<CXX_COMPILER_ID:MSVC>:${CMAKE_CURRENT_SOURCE_DIR}/src/cli/app.manifest>"
     PRIVATE FILE_SET cli_modules
         TYPE CXX_MODULES
-        BASE_DIRS "${CMAKE_CURRENT_BINARY_DIR}/generated"
-        FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/version.cppm"
+        BASE_DIRS
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/cli"
+            "${CMAKE_CURRENT_BINARY_DIR}/generated"
+        FILES
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/cli/cli11.cppm"
+            "${CMAKE_CURRENT_BINARY_DIR}/generated/version.cppm"
 )
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/cli/cli11.cppm"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/cli/main.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/cli/app.manifest"
 )

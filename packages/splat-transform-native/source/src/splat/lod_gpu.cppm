@@ -23,8 +23,6 @@ import splat_transform.splat.data;
 
 namespace splat_transform::splat {
 
-inline constexpr float OPACITY_PRUNE_THRESHOLD = 0.005f;
-inline constexpr size_t MAX_REDUCE_STEPS = 20;
 inline constexpr uint32_t SCAN_TILE_ITEMS = 1024;
 inline constexpr uint32_t RADIX_TILE_ITEMS = 1024;
 inline constexpr uint64_t MAX_SINGLE_BUFFER_BYTES = 2ULL * 1024ULL * 1024ULL * 1024ULL;

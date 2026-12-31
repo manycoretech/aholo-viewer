@@ -32,8 +32,6 @@ export constexpr uint64_t estimate_lod_warning_bytes(size_t rows, size_t attr_co
     return static_cast<uint64_t>(rows) * (352ULL + static_cast<uint64_t>(attr_count) * 4ULL);
 }
 
-inline constexpr float OPACITY_PRUNE_THRESHOLD = 0.005f;
-
 // Contiguous RAM-resident working set for a single block during iterative LOD reduction.
 // Eliminates per-point heap allocations for SH coefficients while keeping exact float math.
 struct WorkingCloud {
@@ -302,14 +300,13 @@ struct WorkingCloud {
 
 struct ReductionHooks {
     const std::atomic<size_t>* active_blocks = nullptr;
-    std::move_only_function<void(size_t) const> on_size_changed;
+    std::function<void(size_t)> on_size_changed;
 };
 inline constexpr double TWO_PI_POW_1_5 = 0x1.f7fccep+3;
 inline constexpr double EPS_COV = 1e-8;
 inline constexpr double LOG_2PI = 1.8378771;
 inline constexpr size_t LOD_ROWS_PER_THREAD_TOKEN = 312500;
 inline constexpr size_t LOD_MAX_BLOCK_THREAD_TOKENS = 10;
-inline constexpr size_t MAX_REDUCE_STEPS = 20;
 
 constexpr size_t estimate_lod_thread_tokens(size_t rows) noexcept {
     return std::clamp(rows / LOD_ROWS_PER_THREAD_TOKEN, 1uz, LOD_MAX_BLOCK_THREAD_TOKENS);
@@ -1260,7 +1257,7 @@ private:
     ReductionHooks hooks_;
 };
 
-export using CpuBlockRunner = std::move_only_function<void(size_t index, Splat block, CpuLodCloud& cloud) const>;
+export using CpuBlockRunner = std::function<void(size_t index, Splat block, CpuLodCloud& cloud)>;
 
 export void run_cpu_blocked_lod(
     std::span<Splat> blocks,

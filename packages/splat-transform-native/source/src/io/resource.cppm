@@ -135,7 +135,7 @@ export inline LinuxCaConfig probe_linux_ca_config() {
     });
 }
 
-void http_get(const std::string& url, std::move_only_function<void(std::span<const std::byte>)> on_chunk) {
+void http_get(const std::string& url, std::function<void(std::span<const std::byte>)> on_chunk) {
     static const int32_t initialized = [] {
         if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
             throw std::runtime_error("Cannot initialize HTTP client");
@@ -148,7 +148,7 @@ void http_get(const std::string& url, std::move_only_function<void(std::span<con
         throw std::bad_alloc();
     }
     struct CallbackState {
-        std::move_only_function<void(std::span<const std::byte>)>& write;
+        std::function<void(std::span<const std::byte>)>& write;
         std::exception_ptr error;
     } state { on_chunk, nullptr };
     curl_easy_setopt(handle.get(), CURLOPT_URL, url.c_str());

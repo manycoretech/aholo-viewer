@@ -330,7 +330,7 @@ export size_t default_thread_count() noexcept {
 }
 
 export class ThreadPool {
-    using Task = std::move_only_function<void()>;
+    using Task = std::function<void()>;
 
     struct State {
         std::mutex mutex;
@@ -431,13 +431,13 @@ public:
         typename ReturnType = std::invoke_result_t<std::decay_t<F>, std::decay_t<Args>...>>
         requires std::invocable<std::decay_t<F>, std::decay_t<Args>...>
     std::future<ReturnType> submit_task(F&& f, Args&&... args) {
-        std::packaged_task<ReturnType()> task(
+        auto task = std::make_shared<std::packaged_task<ReturnType()>>(
             [function = std::forward<F>(f), ... arguments = std::forward<Args>(args)]() mutable -> ReturnType {
                 return std::invoke(std::move(function), std::move(arguments)...);
             }
         );
-        auto future = task.get_future();
-        this->enqueue_task([task = std::move(task)]() mutable { task(); });
+        auto future = task->get_future();
+        this->enqueue_task([task = std::move(task)] { (*task)(); });
         return future;
     }
 

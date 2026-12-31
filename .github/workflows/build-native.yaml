@@ -284,6 +284,10 @@ jobs:
           assert (inc_dir / "__config").is_file(), f"Missing {inc_dir}/__config"
 
           data = json.loads(src_json.read_text())
+          sys_inc_dirs = list(dict.fromkeys([
+              *(str(p.parent.resolve()) for p in sorted(llvm_root.glob("include/**/c++/v1/__config_site")) if p.parent.resolve() != inc_dir),
+              str(inc_dir),
+          ]))
           for mod in data.get("modules", []):
               src = pathlib.Path(mod["source-path"])
               resolved = src.resolve() if src.is_absolute() else (src_json.parent / src).resolve()
@@ -292,23 +296,11 @@ jobs:
               assert resolved.is_file(), f"Missing module source: {resolved}"
               mod["source-path"] = str(resolved)
               local_args = mod.get("local-arguments")
-              if isinstance(local_args, dict) and isinstance(local_args.get("system-include-directories"), list):
-                  fixed_dirs = []
-                  for d in local_args["system-include-directories"]:
-                      p = pathlib.Path(d)
-                      r = p.resolve() if p.is_absolute() else (src_json.parent / p).resolve()
-                      if not r.is_dir():
-                          r = inc_dir
-                      assert r.is_dir(), f"Missing system include dir: {r}"
-                      fixed_dirs.append(str(r))
-                  if not fixed_dirs and mod.get("is-std-library"):
-                      fixed_dirs = [str(inc_dir)]
-                  local_args["system-include-directories"] = list(dict.fromkeys(fixed_dirs))
-              elif mod.get("is-std-library"):
+              if (isinstance(local_args, dict) and "system-include-directories" in local_args) or mod.get("is-std-library"):
                   if not isinstance(local_args, dict):
                       local_args = {}
                       mod["local-arguments"] = local_args
-                  local_args["system-include-directories"] = [str(inc_dir)]
+                  local_args["system-include-directories"] = sys_inc_dirs
 
           out_json.write_text(json.dumps(data, indent=2) + "\n")
           PY

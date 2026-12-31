@@ -1,6 +1,7 @@
 module;
 
 #include <zip.h>
+#include <cstdio>
 
 export module splat_transform.io.zip_archive;
 

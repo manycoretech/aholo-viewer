@@ -489,7 +489,7 @@ void write_sog_to_zip(
     };
 
     const bool gather_parallel = !pinned_chunks.empty() || texture_workers <= 1;
-    std::array<std::move_only_function<EncodedTextures()>, 4> tasks {
+    std::array<std::function<EncodedTextures()>, 4> tasks {
         [&] { return encode_sog_means(data, pinned_chunks, order, width, height, image_size, gather_parallel); },
         [&] {
             return encode_sog_quats(data, pinned_chunks, order, version, width, height, image_size, gather_parallel);

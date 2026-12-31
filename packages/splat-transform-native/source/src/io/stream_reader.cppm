@@ -134,15 +134,13 @@ export struct RowOrder {
 // before advancing the reader. Compressed readers retain only a bounded window.
 export class StreamReader {
 public:
-    using Read = std::move_only_function<size_t(std::span<std::byte>)>;
+    using Read = std::function<size_t(std::span<std::byte>)>;
 
     explicit StreamReader(const std::filesystem::path& path, size_t buffer_size = 1024 * 1024)
         : buffer_size_(buffer_size) {
-        FileStream stream(path, FileStream::Access::Read);
-        this->remaining_ = stream.size();
-        this->read_ = [stream = std::move(stream)](std::span<std::byte> target) mutable {
-            return stream.read(target);
-        };
+        auto stream = std::make_shared<FileStream>(path, FileStream::Access::Read);
+        this->remaining_ = stream->size();
+        this->read_ = [stream = std::move(stream)](std::span<std::byte> target) { return stream->read(target); };
     }
 
     explicit StreamReader(std::span<const std::byte> bytes, size_t buffer_size = 1024 * 1024)
@@ -511,12 +509,12 @@ struct ZstdState {
 };
 
 export StreamReader gzip_reader(StreamReader& source) {
-    auto state = std::make_unique<GzipState>(source);
+    auto state = std::make_shared<GzipState>(source);
     return StreamReader([state = std::move(state)](std::span<std::byte> output) { return state->read(output); });
 }
 
 export StreamReader zstd_reader(StreamReader& source, size_t compressed_size = std::numeric_limits<size_t>::max()) {
-    auto state = std::make_unique<ZstdState>(source, compressed_size);
+    auto state = std::make_shared<ZstdState>(source, compressed_size);
     return StreamReader([state = std::move(state)](std::span<std::byte> output) { return state->read(output); });
 }
 

@@ -227,7 +227,6 @@ export std::vector<float> sh_palette_weights(const splat::Splat& data) {
     return weights;
 }
 
-using Centers = decltype(Clustering::centroids);
 inline constexpr size_t PALETTE_ROW = 64;
 
 double random_unit() {

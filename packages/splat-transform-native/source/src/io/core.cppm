@@ -17,6 +17,7 @@ module;
 #elif defined(__linux__) || defined(__APPLE__) || defined(__unix__)
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <unistd.h>
 #include <cerrno>
 #else

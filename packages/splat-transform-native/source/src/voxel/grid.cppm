@@ -173,6 +173,8 @@ public:
     }
 };
 
+export inline constexpr int32_t BATCH_BLOCKS = Grid::Storage::BLOCK_SIDE;
+
 export struct Occupancy {
     Occupancy() = default;
     Occupancy(Grid grid, Eigen::AlignedBox3f bounds, GridSpec spec)

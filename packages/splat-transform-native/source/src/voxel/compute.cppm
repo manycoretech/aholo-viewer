@@ -16,8 +16,6 @@ import splat_transform.voxel.voxelize;
 import splat_transform.voxel.gpu_workspace;
 
 namespace splat_transform::voxel {
-inline constexpr int32_t BATCH_BLOCKS = Grid::Storage::BLOCK_SIDE;
-
 size_t workspace_retain_limit() noexcept {
     const auto& mem_budget = storage::TieredCache::current()->budget();
     if (mem_budget.is_unlimited()) {

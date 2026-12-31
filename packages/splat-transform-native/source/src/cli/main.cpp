@@ -1,6 +1,5 @@
-#include <CLI/CLI.hpp>
-
 import std;
+import splat_transform.cli11;
 import splat_transform.version;
 import splat_transform.utility;
 import splat_transform.gpu;

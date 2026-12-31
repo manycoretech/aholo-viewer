@@ -70,7 +70,6 @@
         "VCPKG_TARGET_TRIPLET": "arm64-linux",
         "CMAKE_INSTALL_PREFIX": "${sourceDir}/../splat-transform-linux-arm64-gnu",
         "CMAKE_MAKE_PROGRAM": "/usr/bin/ninja",
-        "CMAKE_ASM_NASM_COMPILER": "/usr/bin/nasm",
         "CMAKE_C_COMPILER": "/usr/bin/cc",
         "CMAKE_CXX_COMPILER": "/usr/bin/c++",
         "VCPKG_HOST_TRIPLET": "arm64-linux"

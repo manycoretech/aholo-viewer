@@ -355,7 +355,7 @@ export Occupancy generate_occupancy(const splat::Splat& data, GridSpec spec, Bac
 
 export void write(
     const splat::Splat& input, const std::filesystem::path& directory, const Options& options = {},
-    std::move_only_function<void(Occupancy&&)> cache_grid = {}
+    std::function<void(Occupancy&&)> cache_grid = {}
 ) {
     auto generated = generate_collision(input, options);
     const auto& grid = generated.collision.grid();

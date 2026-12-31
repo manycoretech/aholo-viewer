@@ -497,11 +497,11 @@ splat::Splat read_ply(
                 read_vertices_parallel(*file_path, vertex_offset, element.count, layout, result);
                 if (elem_idx + 1 < elements.size()) {
                     const size_t next_offset = vertex_offset + vertex_bytes;
-                    FileStream tail_stream(*file_path, FileStream::Access::Read);
-                    tail_stream.seek(next_offset);
+                    auto tail_stream = std::make_shared<FileStream>(*file_path, FileStream::Access::Read);
+                    tail_stream->seek(next_offset);
                     trailing_reader.emplace(
-                        [tail_stream = std::move(tail_stream)](std::span<std::byte> target) mutable {
-                            return tail_stream.read(target);
+                        [tail_stream = std::move(tail_stream)](std::span<std::byte> target) {
+                            return tail_stream->read(target);
                         },
                         PLY_HEADER_BUFFER_SIZE
                     );

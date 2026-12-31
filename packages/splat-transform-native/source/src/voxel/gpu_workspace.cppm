@@ -165,7 +165,7 @@ public:
     }
 
     void upload_streamed(
-        size_t slot, size_t total_bytes, std::move_only_function<size_t(std::byte*, size_t)> fill_chunk
+        size_t slot, size_t total_bytes, std::function<size_t(std::byte*, size_t)> fill_chunk
     ) {
         this->ensure_slot_count(slot + 1);
         this->ensure_buffer(this->storage_[slot], total_bytes, gpu::BufferMemory::Device);

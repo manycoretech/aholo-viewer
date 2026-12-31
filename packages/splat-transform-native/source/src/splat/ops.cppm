@@ -8,19 +8,6 @@ import splat_transform.splat.data;
 
 namespace splat_transform::splat {
 
-uint32_t attribute_column_mask(size_t attr) noexcept {
-    if (attr < ScaleX || attr == Alpha) {
-        return ColHot;
-    }
-    if (attr < Red) {
-        return ColShape;
-    }
-    if (attr < Alpha) {
-        return ColColor;
-    }
-    return ColSH;
-}
-
 std::span<const float> scalar_column(const SplatChunkReadView& chunk, size_t attr) noexcept {
     switch (attr) {
     case X:

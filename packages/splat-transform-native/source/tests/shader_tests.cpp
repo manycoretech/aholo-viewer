@@ -169,6 +169,7 @@ void pipeline_keys() {
     );
 }
 
+#ifdef SPLAT_TRANSFORM_BACKEND_VULKAN
 void check_spirv(
     std::span<const std::byte> bytes, Words strides, uint32_t push_size, uint32_t local_size, uint32_t shared_size
 ) {
@@ -227,6 +228,7 @@ void check_spirv(
     require(std::ranges::all_of(bindings, [](bool present) { return present; }), "Missing storage buffer binding");
     require(shared == shared_size, "Shared memory no longer matches the device tile budget");
 }
+#endif
 
 void check(
     const splat_transform::gpu::ShaderCode& code, Words strides, uint32_t push_size, uint32_t local_size,
@@ -240,6 +242,10 @@ void check(
     const auto* spirv = code.find(splat_transform::gpu::ShaderFormat::Spirv);
     require(spirv != nullptr, "Missing SPIR-V shader payload");
     check_spirv(spirv->bytes, strides, push_size, local_size, shared_size);
+#else
+    (void)strides;
+    (void)push_size;
+    (void)shared_size;
 #endif
 #ifdef SPLAT_TRANSFORM_BACKEND_D3D12
     const auto* dxil = code.find(splat_transform::gpu::ShaderFormat::Dxil);

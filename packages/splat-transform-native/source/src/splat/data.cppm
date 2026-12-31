@@ -10,6 +10,8 @@ namespace splat_transform::splat {
 export inline constexpr float SH_C0 = 0.28209479177387814f;
 export inline constexpr std::array<size_t, 5> SH_COUNTS { 0, 9, 24, 45, 72 };
 export inline constexpr uint32_t MAX_SH_DEGREE = static_cast<uint32_t>(SH_COUNTS.size() - 1);
+export inline constexpr float OPACITY_PRUNE_THRESHOLD = 0.005f;
+export inline constexpr size_t MAX_REDUCE_STEPS = 20;
 
 export enum Attribute : size_t {
     X,
@@ -539,7 +541,7 @@ bool schema_matches(const storage::TieredTable& table, uint32_t sh_degree) noexc
     return true;
 }
 
-uint32_t attribute_column_mask(size_t attr) noexcept {
+export constexpr uint32_t attribute_column_mask(size_t attr) noexcept {
     if (attr < ScaleX || attr == Alpha) {
         return ColHot;
     }

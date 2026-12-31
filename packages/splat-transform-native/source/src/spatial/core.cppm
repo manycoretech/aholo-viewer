@@ -296,6 +296,8 @@ export struct Clustering {
     std::vector<uint32_t> labels;
 };
 
+export using Centers = decltype(Clustering::centroids);
+
 std::mutex& large_quantize_mutex() noexcept {
     static std::mutex mutex;
     return mutex;
