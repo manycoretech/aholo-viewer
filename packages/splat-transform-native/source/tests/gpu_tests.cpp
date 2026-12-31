@@ -1,23 +1,15 @@
-#include "spatial/cluster_gpu.h"
-#include "spatial/emeans_gpu.h"
-#include "voxel/grid.h"
-#include "voxel/voxelize.h"
-#include <gpu/compute.h>
-#include <gpu/context.h>
-#include <io/file.h>
-#include <pipeline/runner.h>
-#include <splat/splat_lod.h>
-#include <utility/string.h>
-#include <storage/tiered_cache.h>
-#include <algorithm>
-#include <bit>
-#include <charconv>
-#include <chrono>
-#include <cmath>
-#include <cstdint>
-#include <iostream>
-#include <limits>
-#include <numeric>
+import std;
+import splat_transform.third_party.eigen;
+import splat_transform.utility;
+import splat_transform.storage;
+import splat_transform.gpu;
+import splat_transform.splat;
+import splat_transform.spatial;
+import splat_transform.spatial.cluster_gpu;
+import splat_transform.spatial.emeans_gpu;
+import splat_transform.io;
+import splat_transform.voxel;
+import splat_transform.pipeline;
 
 using namespace splat_transform;
 namespace {
@@ -94,12 +86,12 @@ void emeans_assignment_tiles(uint32_t degree, bool large = false) {
     }
 }
 void emeans_device_updates(uint32_t degree) {
-    constexpr size_t rows = 271;
-    splat::Splat source(rows, degree);
+    constexpr size_t ROWS = 271;
+    splat::Splat source(ROWS, degree);
     const auto columns = source.sh_count();
-    std::vector<uint32_t> order(rows);
+    std::vector<uint32_t> order(ROWS);
     std::iota(order.rbegin(), order.rend(), 0);
-    std::vector<float> weights(rows);
+    std::vector<float> weights(ROWS);
     auto pattern = [](size_t column) { return (column % 7 + 1) * 0.125f; };
     auto signal = [](size_t index) {
         if (index < 96) {
@@ -110,7 +102,7 @@ void emeans_device_updates(uint32_t degree) {
         }
         return index < 259 ? 6 : 0;
     };
-    for (size_t index = 0; index < rows; ++index) {
+    for (size_t index = 0; index < ROWS; ++index) {
         auto row = order[index];
         weights[row] = index % 5 ? (index % 3 + 1) * 0.25f : 0;
         for (size_t column = 0; column < columns; ++column) {
@@ -126,14 +118,14 @@ void emeans_device_updates(uint32_t degree) {
     }
     const spatial::FeatureView features(source);
     // All 271 labels exceed this single binding. Each chunk's points and labels must fit independently.
-    const auto workspace = spatial::EmeansWorkspace::plan(rows, columns, 3, 97, { 1024, 65535, 1024 * 1024 });
+    const auto workspace = spatial::EmeansWorkspace::plan(ROWS, columns, 3, 97, { 1024, 65535, 1024 * 1024 });
     spatial::EmeansGpu session(features, weights, order, workspace);
     session.begin(seeds);
     session.batch(0, 192, 1, false);
     session.batch(192, 81, 0.25f, false);
     std::array<double, 2> initial_mass {};
     double second_mass = 0, second_sum = 0, total_mass = 0, total_sum = 0;
-    for (size_t index = 0; index < rows; ++index) {
+    for (size_t index = 0; index < ROWS; ++index) {
         const auto weight = weights[order[index]];
         total_mass += weight;
         total_sum += weight * signal(index);
@@ -153,7 +145,7 @@ void emeans_device_updates(uint32_t degree) {
         throw std::runtime_error("GPU EMA did not preserve weighted mass across chunks and wraparound");
     }
     const auto result = session.finish();
-    for (size_t index = 0; index < rows; ++index) {
+    for (size_t index = 0; index < ROWS; ++index) {
         if (result.labels[order[index]] != (signal(index) == 11 ? 1u : 0u)) {
             throw std::runtime_error("GPU labels do not follow the preceding EMA centers in the original row order");
         }
@@ -168,7 +160,7 @@ void emeans_device_updates(uint32_t degree) {
         }
     }
     session.begin(seeds.topRows(1));
-    session.batch(137, rows, 1, true);
+    session.batch(137, ROWS, 1, true);
     const auto closed = session.finish();
     for (size_t column = 0; column < columns; ++column) {
         if (std::abs(closed.centroids(0, column) - total_sum / total_mass * pattern(column)) > 1e-5) {
@@ -177,7 +169,7 @@ void emeans_device_updates(uint32_t degree) {
     }
     // Leave a training pass in flight. Destroying the session must retire its command buffers.
     session.begin(seeds);
-    session.batch(17, rows, 1, false);
+    session.batch(17, ROWS, 1, false);
 }
 
 void voxel_session_lifetimes(const voxel::Gaussian& gaussian) {
@@ -540,7 +532,7 @@ void run_gpu_lod_contracts(const std::vector<gpu::DeviceInfo>& all_devices, uint
 
     // Levels 1 and 2 stay > MIN_REDUCE_SIZE (2,000) per 5,000-row block so 3 consecutive GPU reductions run in-place,
     // while Level 4 (0.001) verifies MIN_REDUCE_SIZE chunk-sharing parity with CPU.
-    constexpr std::array<splat::lod::SplatLevelParameters, 5> hierarchy_levels {
+    constexpr std::array<splat::lod::SplatLevelParameters, 5> HIERARCHY_LEVELS {
         splat::lod::SplatLevelParameters { 1.0f, 1.0f },
         splat::lod::SplatLevelParameters { 0.6f, 1.02f },
         splat::lod::SplatLevelParameters { 0.42f, 1.04f },
@@ -559,7 +551,7 @@ void run_gpu_lod_contracts(const std::vector<gpu::DeviceInfo>& all_devices, uint
         base_fixture, 10, splat::block::SplitNormal::None, splat::lod::BackendType::Cpu
     );
     const auto cpu_blocked = splat::lod::generate_blocked_lod(
-        base_fixture, hierarchy_levels, 0.5f, splat::block::SplitNormal::None, true, splat::lod::BackendType::Cpu
+        base_fixture, HIERARCHY_LEVELS, 0.5f, splat::block::SplitNormal::None, true, splat::lod::BackendType::Cpu
     );
     const auto cpu_m2500 = compute_cloud_moments(cpu_single_2500);
     const auto cpu_m100 = compute_cloud_moments(cpu_single_100);
@@ -639,10 +631,10 @@ void run_gpu_lod_contracts(const std::vector<gpu::DeviceInfo>& all_devices, uint
 
         // 2. Multi-level AutoChunkLod (1.0 -> 0.6 -> 0.42 -> 0.01 -> 0.001) + run-to-run bitwise determinism.
         const auto gpu_blocked_a = splat::lod::generate_blocked_lod(
-            base_fixture, hierarchy_levels, 0.5f, splat::block::SplitNormal::None, true, splat::lod::BackendType::Gpu
+            base_fixture, HIERARCHY_LEVELS, 0.5f, splat::block::SplitNormal::None, true, splat::lod::BackendType::Gpu
         );
         const auto gpu_blocked_b = splat::lod::generate_blocked_lod(
-            base_fixture, hierarchy_levels, 0.5f, splat::block::SplitNormal::None, true, splat::lod::BackendType::Gpu
+            base_fixture, HIERARCHY_LEVELS, 0.5f, splat::block::SplitNormal::None, true, splat::lod::BackendType::Gpu
         );
         if (gpu_blocked_a.blocks.size() != cpu_blocked.blocks.size() || gpu_blocked_a.blocks.size() != 2) {
             throw std::runtime_error(tag + ": GPU AutoChunkLod block count mismatch");
@@ -650,14 +642,14 @@ void run_gpu_lod_contracts(const std::vector<gpu::DeviceInfo>& all_devices, uint
         for (size_t b = 0; b < gpu_blocked_a.blocks.size(); ++b) {
             const size_t base_n = gpu_blocked_a.splats[gpu_blocked_a.blocks[b].references[0]].size();
             size_t prev_expected = base_n;
-            for (size_t lv = 0; lv < hierarchy_levels.size(); ++lv) {
+            for (size_t lv = 0; lv < HIERARCHY_LEVELS.size(); ++lv) {
                 const auto& ga = gpu_blocked_a.splats[gpu_blocked_a.blocks[b].references[lv]];
                 const auto& gb = gpu_blocked_b.splats[gpu_blocked_b.blocks[b].references[lv]];
                 const auto& ca = cpu_blocked.splats[cpu_blocked.blocks[b].references[lv]];
                 validate_gpu_lod_splat(ga, tag.c_str());
                 assert_bitwise_equal_lod_splat(ga, gb, (tag + " AutoChunkLod repeatability").c_str());
                 const size_t raw_target = std::max<size_t>(
-                    static_cast<size_t>(std::floor(static_cast<double>(base_n) * hierarchy_levels[lv].precision)), 1
+                    static_cast<size_t>(std::floor(static_cast<double>(base_n) * HIERARCHY_LEVELS[lv].precision)), 1
                 );
                 const size_t expected_target =
                     (lv == 0) ? base_n : ((prev_expected > 2000 && raw_target < prev_expected) ? raw_target : prev_expected);
@@ -733,13 +725,10 @@ void run_gpu_lod_contracts(const std::vector<gpu::DeviceInfo>& all_devices, uint
         // scaled to 12,000 rows on software/virtualized CI adapters like WARP/lavapipe/paravirtual GPUs).
         const auto adapter_name_lower = utility::lower(dev_info.name);
         const bool is_software_or_virtual_adapter =
-            dev_info.vendor_id == 0x1414 || adapter_name_lower.find("basic render") != std::string::npos ||
-            adapter_name_lower.find("warp") != std::string::npos ||
-            adapter_name_lower.find("llvmpipe") != std::string::npos ||
-            adapter_name_lower.find("lavapipe") != std::string::npos ||
-            adapter_name_lower.find("paravirtual") != std::string::npos ||
-            adapter_name_lower.find("virtio") != std::string::npos ||
-            adapter_name_lower.find("virtual") != std::string::npos;
+            dev_info.vendor_id == 0x1414 || adapter_name_lower.contains("basic render") ||
+            adapter_name_lower.contains("warp") || adapter_name_lower.contains("llvmpipe") ||
+            adapter_name_lower.contains("lavapipe") || adapter_name_lower.contains("paravirtual") ||
+            adapter_name_lower.contains("virtio") || adapter_name_lower.contains("virtual");
         const auto& active_clump = is_software_or_virtual_adapter ? clump_fixture_sw : clump_fixture_50k;
         const size_t clump_target = active_clump.size() / 5;
         const auto t0 = std::chrono::steady_clock::now();
@@ -921,15 +910,15 @@ int main(int argc, char** argv) {
             // More than 4096 candidates across many bins exercises parallel
             // sorting. Interleaved point order must still produce one occupied
             // voxel in every isolated bin, including the final partial chunk.
-            constexpr size_t bins = 257, copies = 32;
-            splat::Splat points(bins * copies, 0);
+            constexpr size_t BINS = 257, COPIES = 32;
+            splat::Splat points(BINS * COPIES, 0);
             {
                 auto chunk = points.pin_write_chunk(0, splat::ColGeometry, true);
                 const auto x = chunk.x(), y = chunk.y(), z = chunk.z(), alpha = chunk.alpha();
                 const auto sx = chunk.scale_x(), sy = chunk.scale_y(), sz = chunk.scale_z();
                 const auto qx = chunk.quat_x(), qy = chunk.quat_y(), qz = chunk.quat_z(), qw = chunk.quat_w();
                 for (size_t i = 0; i < chunk.count(); ++i) {
-                    x[i] = static_cast<float>(i % bins) * 1.6f + 0.05f;
+                    x[i] = static_cast<float>(i % BINS) * 1.6f + 0.05f;
                     y[i] = 0.05f;
                     z[i] = 0.05f;
                     sx[i] = 0.005f;
@@ -946,13 +935,13 @@ int main(int argc, char** argv) {
             const auto backend = voxel::gpu_backend();
             for (size_t repeat = 0; repeat < 2; ++repeat) {
                 const auto grid = backend->voxelize(
-                    prepared, Eigen::AlignedBox3f(Eigen::Vector3f::Zero(), Eigen::Vector3f(bins * 1.6f, 0.4f, 0.4f)),
+                    prepared, Eigen::AlignedBox3f(Eigen::Vector3f::Zero(), Eigen::Vector3f(BINS * 1.6f, 0.4f, 0.4f)),
                     0.1f, 0.2f
                 );
-                if (grid.voxel_count() != bins) {
+                if (grid.voxel_count() != BINS) {
                     throw std::runtime_error("Parallel candidate sorting changed voxel occupancy");
                 }
-                for (size_t bin = 0; bin < bins; ++bin) {
+                for (size_t bin = 0; bin < BINS; ++bin) {
                     if (!grid.get({ static_cast<int32_t>(bin * 16), 0, 0 })) {
                         throw std::runtime_error("Parallel candidate sorting lost a dense bin or tail");
                     }
@@ -1100,28 +1089,28 @@ int main(int argc, char** argv) {
             {
                 // Exercise first-iteration tile selection, cached recordings,
                 // and an incomplete batch with exactly distinguishable centers.
-                constexpr size_t rows = 1024 * 1024 + 3, count = 32768, columns = 45;
-                splat::Splat input(rows, 3);
-                Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> centroids(count, columns);
+                constexpr size_t ROWS = 1024 * 1024 + 3, COUNT = 32768, COLUMNS = 45;
+                splat::Splat input(ROWS, 3);
+                Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> centroids(COUNT, COLUMNS);
                 for (size_t page = 0; page < input.page_count(); ++page) {
                     auto chunk = input.pin_write_chunk(page, splat::ColSH, true);
                     for (size_t local = 0; local < chunk.count(); ++local) {
                         const size_t row = chunk.start_row() + local;
                         const auto sh = chunk.sh_row(local);
-                        for (size_t c = 0; c < columns; ++c) {
-                            const float value = ((row % count) >> (c % 15)) & 1 ? 0.25f : -0.25f;
+                        for (size_t c = 0; c < COLUMNS; ++c) {
+                            const float value = ((row % COUNT) >> (c % 15)) & 1 ? 0.25f : -0.25f;
                             sh[(c % 15) * 3 + c / 15] = value;
-                            if (row < count) {
+                            if (row < COUNT) {
                                 centroids(row, c) = value;
                             }
                         }
                     }
                 }
-                spatial::ClusterSession session(spatial::FeatureView(input), count, 131072);
+                spatial::ClusterSession session(spatial::FeatureView(input), COUNT, 131072);
                 for (size_t repeat = 0; repeat < 2; ++repeat) {
                     const auto labels = session.assign(centroids);
-                    for (size_t row = 0; row < rows; ++row) {
-                        const auto original = row % count;
+                    for (size_t row = 0; row < ROWS; ++row) {
+                        const auto original = row % COUNT;
                         const auto expected = repeat && original < 2 ? 1 - original : original;
                         if (labels[row] != expected) {
                             throw std::runtime_error(

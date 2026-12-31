@@ -1,36 +1,11 @@
-#include "voxel/compute.h"
-#include <gpu/compute.h>
-#include <shaders/candidate_count.h>
-#include <shaders/candidate_scatter.h>
-#include <shaders/cluster.h>
-#include <shaders/compact.h>
-#include <shaders/dilate.h>
-#include <shaders/emeans_assign.h>
-#include <shaders/emeans_bin.h>
-#include <shaders/emeans_offsets.h>
-#include <shaders/emeans_reduce.h>
-#include <shaders/emeans_split.h>
-#include <shaders/emeans_update.h>
-#include <shaders/expand.h>
-#include <shaders/fill_buffer.h>
-#include <shaders/lod_edge_cost.h>
-#include <shaders/lod_emit_next.h>
-#include <shaders/lod_knn_query.h>
-#include <shaders/lod_lbvh_build.h>
-#include <shaders/lod_match.h>
-#include <shaders/lod_merge_geom.h>
-#include <shaders/lod_morton.h>
-#include <shaders/radix_hist.h>
-#include <shaders/radix_scatter.h>
-#include <shaders/scan_add.h>
-#include <shaders/scan_block.h>
-#include <shaders/voxelize.h>
-#include <algorithm>
-#include <cstring>
-#include <iostream>
-#include <stdexcept>
-#include <unordered_map>
-#include <vector>
+import std;
+import splat_transform.third_party.unordered_dense;
+import splat_transform.utility;
+import splat_transform.gpu;
+import splat_transform.shaders;
+import splat_transform.voxel;
+
+using namespace splat_transform;
 
 namespace {
 using Words = std::span<const uint32_t>;
@@ -59,8 +34,8 @@ void require(bool condition, const char* message) {
 struct Module {
     std::vector<uint32_t> words;
     std::vector<Words> instructions;
-    std::unordered_map<uint32_t, Words> types;
-    std::unordered_map<uint32_t, uint32_t> constants;
+    ankerl::unordered_dense::map<uint32_t, Words> types;
+    ankerl::unordered_dense::map<uint32_t, uint32_t> constants;
 
     explicit Module(std::span<const std::byte> bytes) : words(bytes.size() / 4) {
         require(bytes.size() % 4 == 0 && this->words.size() >= 5, "Invalid SPIR-V size");
@@ -144,7 +119,6 @@ void check_dxil_container(std::span<const std::byte> bytes) {
 #endif
 
 void pipeline_keys() {
-    using namespace splat_transform;
     using enum gpu::BufferAccess;
     const gpu::ComputeShader shader { "cache", shaders::expand, { Read, ReadWrite }, 20, { { 0, 1 }, { 1, 2 } } };
     const auto hash = gpu::pipeline_hash(shader);

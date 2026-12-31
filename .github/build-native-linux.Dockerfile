@@ -5,7 +5,7 @@
 #
 # Toolchain versions are build args and can be overridden from outside:
 #   docker build \
-#     --build-arg CMAKE_VERSION=4.4.2 \
+#     --build-arg CMAKE_VERSION=4.5.1 \
 #     --build-arg NINJA_VERSION=1.13.2 \
 #     --build-arg NODE_VERSION=24 \
 #     -t aholo-native-linux:22.04 \
@@ -14,7 +14,7 @@
 FROM ubuntu:22.04
 
 ARG TARGETARCH
-ARG CMAKE_VERSION=4.4.2
+ARG CMAKE_VERSION=4.5.1
 ARG NINJA_VERSION=1.13.2
 ARG NODE_VERSION=24
 
@@ -29,49 +29,73 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         unzip wget xz-utils zip \
     && rm -rf /var/lib/apt/lists/*
 
-# clang-23 and LLVM C++ runtimes from the official apt.llvm.org script.
-# Configure clang++.cfg before vcpkg bootstrap so both vcpkg ports and the
-# CMake build compile C++ against LLVM libc++ (std::__1 ABI), while C
-# invocations (cc/clang) remain unaffected.
+# clang-23, clang-scan-deps (clang-tools-23), and LLVM C++ runtimes from the
+# official apt.llvm.org script. Configure clang++.cfg before vcpkg bootstrap so
+# both vcpkg ports and the CMake build compile C++ against LLVM libc++
+# (std::__1 ABI), while C invocations (cc/clang) remain unaffected.
 RUN wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh \
     && chmod +x /tmp/llvm.sh \
     && /tmp/llvm.sh 23 \
     && apt-get install -y --no-install-recommends \
-        libclang-rt-23-dev libc++-23-dev libc++abi-23-dev libunwind-23-dev \
+        clang-tools-23 libclang-rt-23-dev libc++-23-dev libc++abi-23-dev libunwind-23-dev \
     && rm -rf /tmp/llvm.sh /var/lib/apt/lists/* \
     && printf '%s\n' '-stdlib=libc++' > /usr/lib/llvm-23/bin/clang++.cfg \
     && update-alternatives --install /usr/bin/clang clang /usr/bin/clang-23 20 \
     && update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-23 20 \
     && update-alternatives --install /usr/bin/cc cc /usr/bin/clang-23 20 \
     && update-alternatives --install /usr/bin/c++ c++ /usr/bin/clang++-23 20 \
+    && update-alternatives --install /usr/bin/clang-scan-deps clang-scan-deps /usr/lib/llvm-23/bin/clang-scan-deps 20 \
     && update-alternatives --set clang /usr/bin/clang-23 \
     && update-alternatives --set clang++ /usr/bin/clang++-23 \
     && update-alternatives --set cc /usr/bin/clang-23 \
     && update-alternatives --set c++ /usr/bin/clang++-23 \
+    && update-alternatives --set clang-scan-deps /usr/lib/llvm-23/bin/clang-scan-deps \
     && printf '%s\n' \
-        '#include <sstream>' \
-        '#include <stdexcept>' \
-        '#include <string>' \
-        '#include <vector>' \
-        '#ifndef _LIBCPP_VERSION' \
-        '#error "Expected LLVM libc++ from clang++.cfg"' \
-        '#endif' \
-        'int main() {' \
-        '    std::vector<std::string> v = {"clang", "23", "libc++"};' \
-        '    std::ostringstream oss;' \
-        '    for (const auto& s : v) { oss << s; }' \
-        '    try { throw std::runtime_error(oss.str()); }' \
-        '    catch (const std::exception& e) { return std::string(e.what()) == "clang23libc++" ? 0 : 1; }' \
-        '}' > /tmp/check_libcxx.cpp \
-    && /usr/bin/c++ -std=c++20 \
-        --rtlib=compiler-rt --unwindlib=libunwind \
-        -Wl,--exclude-libs,ALL -static-libstdc++ -static-libgcc \
-        /tmp/check_libcxx.cpp -pthread -o /tmp/check_libcxx \
-    && /tmp/check_libcxx \
-    && ! readelf -d /tmp/check_libcxx | grep -E 'NEEDED.*(libc\+\+|libstdc\+\+|libunwind|libgcc_s)' \
-    && ! readelf --version-info /tmp/check_libcxx | grep -E 'GLIBCXX_|CXXABI_' \
-    && [ "$(readelf -Ws /tmp/check_libcxx | grep -c '__1')" -gt 0 ] \
-    && rm -f /tmp/check_libcxx.cpp /tmp/check_libcxx
+        'import json, pathlib, subprocess' \
+        'cxx = "/usr/bin/c++"' \
+        'printed = pathlib.Path(subprocess.check_output([cxx, "-print-file-name=libc++.modules.json"], text=True).strip())' \
+        'candidates = [printed, *sorted(pathlib.Path("/usr/lib/llvm-23").rglob("libc++.modules.json"))]' \
+        'mod_json = next((p.resolve() for p in candidates if p.is_file()), None)' \
+        'assert mod_json is not None, f"libc++.modules.json not found: {candidates}"' \
+        'std_dir = pathlib.Path("/usr/lib/llvm-23/share/libc++/v1")' \
+        'assert (std_dir / "std.cppm").is_file(), f"Missing {std_dir}/std.cppm"' \
+        'data = json.loads(mod_json.read_text())' \
+        'for mod in data.get("modules", []):' \
+        '    src = pathlib.Path(mod["source-path"])' \
+        '    resolved = src if src.is_absolute() else (mod_json.parent / src).resolve()' \
+        '    if not resolved.is_file():' \
+        '        resolved = (std_dir / src.name).resolve()' \
+        '    assert resolved.is_file(), f"Missing module source: {resolved}"' \
+        '    mod["source-path"] = str(resolved)' \
+        '    local_args = mod.get("local-arguments") or {}' \
+        '    inc_dirs = local_args.get("system-include-directories")' \
+        '    if isinstance(inc_dirs, list):' \
+        '        fixed_dirs = []' \
+        '        for d in inc_dirs:' \
+        '            p = pathlib.Path(d)' \
+        '            r = p if p.is_absolute() else (mod_json.parent / p).resolve()' \
+        '            if not r.is_dir():' \
+        '                r = std_dir' \
+        '            fixed_dirs.append(str(r))' \
+        '        local_args["system-include-directories"] = fixed_dirs' \
+        'mod_json.write_text(json.dumps(data, indent=2) + "\n")' \
+        'if not printed.is_file():' \
+        '    triple = subprocess.check_output([cxx, "-dumpmachine"], text=True).strip()' \
+        '    target = pathlib.Path("/usr/lib/llvm-23/lib") / triple / "libc++.modules.json"' \
+        '    target.parent.mkdir(parents=True, exist_ok=True)' \
+        '    target.unlink(missing_ok=True)' \
+        '    target.symlink_to(mod_json)' \
+        '    printed = pathlib.Path(subprocess.check_output([cxx, "-print-file-name=libc++.modules.json"], text=True).strip())' \
+        'if not printed.is_file():' \
+        '    search = subprocess.check_output([cxx, "-print-search-dirs"], text=True)' \
+        '    lib_line = next(line.split("=", 1)[1].strip() for line in search.splitlines() if line.startswith("libraries:"))' \
+        '    lib_dir = next(pathlib.Path(d) for d in lib_line.split(":") if d and pathlib.Path(d).is_dir())' \
+        '    target = lib_dir / "libc++.modules.json"' \
+        '    target.unlink(missing_ok=True)' \
+        '    target.symlink_to(mod_json)' \
+        '    printed = pathlib.Path(subprocess.check_output([cxx, "-print-file-name=libc++.modules.json"], text=True).strip())' \
+        'assert printed.is_file(), f"-print-file-name still unresolved: {printed}"' \
+        | python3 -
 
 # CMake from the official Kitware release binaries.
 # Docker's TARGETARCH is amd64/arm64; Kitware's assets use x86_64/aarch64.
@@ -95,6 +119,35 @@ RUN case "${TARGETARCH}" in \
     && unzip -o /tmp/ninja.zip -d /usr/bin \
     && chmod +x /usr/bin/ninja \
     && rm /tmp/ninja.zip
+
+# Verify CMake 4.5 + Ninja + C++23 `import std;` with static LLVM libc++/compiler-rt/libunwind.
+RUN mkdir -p /tmp/check_std \
+    && printf '%s\n' \
+        'cmake_minimum_required(VERSION 4.5)' \
+        'project(check_std LANGUAGES CXX)' \
+        'set(CMAKE_CXX_EXTENSIONS OFF)' \
+        'add_executable(check_std main.cpp)' \
+        'target_compile_features(check_std PRIVATE cxx_std_23)' \
+        'target_link_options(check_std PRIVATE -stdlib=libc++ --rtlib=compiler-rt --unwindlib=libunwind -Wl,--exclude-libs,ALL -static-libstdc++ -static-libgcc)' \
+        > /tmp/check_std/CMakeLists.txt \
+    && printf '%s\n' \
+        'import std;' \
+        'int main() {' \
+        '    std::vector<std::string> v = {"clang", "23", "libc++"};' \
+        '    std::ostringstream oss;' \
+        '    for (const auto& s : v) { oss << s; }' \
+        '    try { throw std::runtime_error(oss.str()); }' \
+        '    catch (const std::exception& e) { return std::string(e.what()) == "clang23libc++" ? 0 : 1; }' \
+        '}' > /tmp/check_std/main.cpp \
+    && cmake -S /tmp/check_std -B /tmp/check_std/build -G Ninja \
+        -DCMAKE_CXX_COMPILER=/usr/bin/c++ \
+        -DCMAKE_MAKE_PROGRAM=/usr/bin/ninja \
+    && cmake --build /tmp/check_std/build \
+    && /tmp/check_std/build/check_std \
+    && ! readelf -d /tmp/check_std/build/check_std | grep -E 'NEEDED.*(libc\+\+|libc\+\+abi|libstdc\+\+|libunwind|libgcc_s|libclang_rt)' \
+    && ! readelf --version-info /tmp/check_std/build/check_std | grep -E 'GLIBCXX_|CXXABI_' \
+    && [ "$(readelf -Ws /tmp/check_std/build/check_std | grep -c '__1')" -gt 0 ] \
+    && rm -rf /tmp/check_std
 
 # Native E2E regression tests also use this image and need Node.js plus a
 # runtime Vulkan loader and software ICD (lavapipe). Keep libvulkan-dev absent

@@ -1,18 +1,15 @@
-#include "gpu/backend.h"
-#include "io/zip_archive.h"
-#include <codec/codec.h>
-#include <codec/quantization.h>
-#include <spatial/clustering.h>
-#include <splat/splat.h>
-#include <utility/string.h>
-#include <cmath>
-#include <cstdint>
-#include <iostream>
-#include <limits>
-#include <numeric>
+import std;
+import splat_transform.third_party.eigen;
+import splat_transform.utility;
+import splat_transform.gpu;
+import splat_transform.splat;
+import splat_transform.spatial;
+import splat_transform.codec;
+import splat_transform.io;
+
+using namespace splat_transform;
 
 namespace {
-using namespace splat_transform;
 
 void lowercase_strings() {
     const std::u8string original = u8"场景/MODEL.LCC2";
@@ -44,14 +41,14 @@ static_assert(!AcceptsQuantization<decltype([](double) {})>);
 static_assert(!AcceptsQuantization<decltype([](double) { return std::string(); })>);
 
 void device_registry() {
-    gpu::detail::DeviceRegistry registry;
+    gpu::backend::DeviceRegistry registry;
     static std::vector<std::pair<uint32_t, uint32_t>> calls;
     calls.clear();
-    const auto first = [](uint32_t index) -> std::unique_ptr<gpu::detail::BackendDevice> {
+    const auto first = [](uint32_t index) -> std::unique_ptr<gpu::backend::BackendDevice> {
         calls.emplace_back(1, index);
         return {};
     };
-    const auto second = [](uint32_t index) -> std::unique_ptr<gpu::detail::BackendDevice> {
+    const auto second = [](uint32_t index) -> std::unique_ptr<gpu::backend::BackendDevice> {
         calls.emplace_back(2, index);
         return {};
     };
@@ -99,7 +96,7 @@ void device_registry() {
     }
 
     // Backend enumeration failures must stay isolated so healthy backends still register.
-    gpu::detail::DeviceRegistry resilient;
+    gpu::backend::DeviceRegistry resilient;
     const auto d3d12_enum = []() -> std::vector<gpu::DeviceInfo> {
         return { { .index = 5,
             .name = "d3d12 adapter",
@@ -126,7 +123,7 @@ void device_registry() {
         throw std::runtime_error("Resilient registry dispatched to the wrong backend");
     }
 
-    gpu::detail::DeviceRegistry all_failed;
+    gpu::backend::DeviceRegistry all_failed;
     all_failed.append_backend("Vulkan", failing_vulkan, second);
     if (!all_failed.devices().empty()) {
         throw std::runtime_error("All-failed registry reported phantom devices");
@@ -135,7 +132,7 @@ void device_registry() {
     try {
         all_failed.create(0);
     } catch (const std::runtime_error& error) {
-        reported_reason = std::string_view(error.what()).find("vulkan loader unavailable") != std::string_view::npos;
+        reported_reason = std::string_view(error.what()).contains("vulkan loader unavailable");
     }
     if (!reported_reason) {
         throw std::runtime_error("All-failed registry lost per-backend failure diagnostics");
@@ -277,7 +274,6 @@ void image_codecs() {
 
 int main() {
     try {
-        using namespace splat_transform;
         const io::Bytes input { std::byte {}, std::byte { 1 }, std::byte { 2 }, std::byte { 255 }, std::byte {},
             std::byte { 3 }, std::byte { 17 }, std::byte { 42 } };
         if (codec::gunzip(codec::gzip(input)) != input ||

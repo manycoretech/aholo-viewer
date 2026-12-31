@@ -1,8 +1,9 @@
-#include <io/file.h>
-#include <pipeline/runner.h>
-#include <chrono>
-#include <cmath>
-#include <iostream>
+import std;
+import splat_transform.third_party.eigen;
+import splat_transform.utility;
+import splat_transform.splat;
+import splat_transform.io;
+import splat_transform.pipeline;
 
 using namespace splat_transform;
 namespace {

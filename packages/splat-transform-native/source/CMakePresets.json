@@ -1,8 +1,8 @@
 {
-  "version": 10,
+  "version": 13,
   "cmakeMinimumRequired": {
-    "major": 3,
-    "minor": 31,
+    "major": 4,
+    "minor": 5,
     "patch": 0
   },
   "configurePresets": [
@@ -86,15 +86,18 @@
       "inherits": "base",
       "generator": "Ninja",
       "environment": {
-        "MACOSX_DEPLOYMENT_TARGET": "13.0"
+        "MACOSX_DEPLOYMENT_TARGET": "13.0",
+        "CC": "/opt/homebrew/opt/llvm@23/bin/clang",
+        "CXX": "/opt/homebrew/opt/llvm@23/bin/clang++",
+        "VCPKG_KEEP_ENV_VARS": "CC;CXX;SDKROOT;MACOSX_DEPLOYMENT_TARGET"
       },
       "cacheVariables": {
         "VCPKG_TARGET_TRIPLET": "arm64-osx",
         "CMAKE_INSTALL_PREFIX": "${sourceDir}/../splat-transform-darwin-arm64",
-        "CMAKE_MAKE_PROGRAM": "/opt/homebrew/bin/ninja",
         "CMAKE_ASM_NASM_COMPILER": "/opt/homebrew/bin/nasm",
-        "CMAKE_C_COMPILER": "/usr/bin/cc",
-        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_C_COMPILER": "/opt/homebrew/opt/llvm@23/bin/clang",
+        "CMAKE_CXX_COMPILER": "/opt/homebrew/opt/llvm@23/bin/clang++",
+        "CMAKE_CXX_STDLIB_MODULES_JSON": "/opt/homebrew/opt/llvm@23/lib/c++/libc++.modules.json",
         "CMAKE_OSX_ARCHITECTURES": "arm64",
         "CMAKE_OSX_DEPLOYMENT_TARGET": "13.0",
         "VCPKG_HOST_TRIPLET": "arm64-osx"

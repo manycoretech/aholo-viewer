@@ -1,0 +1,5 @@
+export module splat_transform.version;
+
+export namespace splat_transform {
+inline constexpr char VERSION[] = "@SPLAT_TRANSFORM_VERSION@";
+} // namespace splat_transform

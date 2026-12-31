@@ -1,24 +1,14 @@
-#include "spatial/cluster_schedule.h"
-#include "spatial/emeans_gpu.h"
-#include "voxel/grid.h"
-#include <gpu/compute.h>
-#include <io/file.h>
-#include <io/spz.h>
-#include <pipeline/runner.h>
-#include <pipeline/task.h>
-#include <pipeline/tasks/write.h>
-#include <voxel/voxel.h>
-#include <storage/tiered_cache.h>
-#include <chrono>
-#include <cmath>
-#include <cstdint>
-#include <iostream>
-#include <limits>
-#include <numeric>
-#include <random>
-#include <sstream>
-#include <string>
-#include <string_view>
+import std;
+import splat_transform.third_party.eigen;
+import splat_transform.utility;
+import splat_transform.storage;
+import splat_transform.gpu;
+import splat_transform.splat;
+import splat_transform.spatial;
+import splat_transform.spatial.emeans_gpu;
+import splat_transform.io;
+import splat_transform.voxel;
+import splat_transform.pipeline;
 
 using namespace splat_transform;
 namespace {
@@ -29,32 +19,32 @@ void require(bool condition, const char* message) {
 }
 void emeans_workspace_budget() {
     // A 13.6M-point SH3 input exceeds both the old 2 GiB gate and a single 32 MiB label binding.
-    constexpr size_t rows = 13632559, capacity = 65536, chunk = 65536;
+    constexpr size_t ROWS = 13632559, CAPACITY = 65536, CHUNK = 65536;
     spatial::ClusterLimits limits { 32 * 1024 * 1024, 65535, size_t { 4 } * 1024 * 1024 * 1024 };
     const auto plan = [&](size_t max_chunk_rows) {
-        return spatial::EmeansWorkspace::plan(rows, 45, capacity, max_chunk_rows, limits);
+        return spatial::EmeansWorkspace::plan(ROWS, 45, CAPACITY, max_chunk_rows, limits);
     };
-    const auto work = plan(chunk);
+    const auto work = plan(CHUNK);
     const size_t minimum = plan(1).device_bytes;
-    require(work.chunk_rows == chunk && work.device_bytes == 2766357692ULL, "Incorrect SH3 resident workspace");
+    require(work.chunk_rows == CHUNK && work.device_bytes == 2766357692ULL, "Incorrect SH3 resident workspace");
     limits.memory_bytes = work.device_bytes;
-    require(plan(chunk).device_bytes == limits.memory_bytes, "An exact e-means budget must fit");
+    require(plan(CHUNK).device_bytes == limits.memory_bytes, "An exact e-means budget must fit");
     --limits.memory_bytes;
-    require(plan(chunk).chunk_rows == chunk - 1, "e-means member scratch should shrink to the budget");
+    require(plan(CHUNK).chunk_rows == CHUNK - 1, "e-means member scratch should shrink to the budget");
     limits.memory_bytes = minimum;
-    require(plan(chunk).chunk_rows == 1, "The minimum resident e-means workspace must fit");
+    require(plan(CHUNK).chunk_rows == 1, "The minimum resident e-means workspace must fit");
     --limits.memory_bytes;
     try {
-        plan(chunk);
+        plan(CHUNK);
         throw std::runtime_error("Accepted an e-means workspace over budget");
     } catch (const gpu::AllocationFailure&) {
     }
     limits.memory_bytes = work.device_bytes;
     limits.workgroups = 1;
-    require(plan(chunk).chunk_rows == 128, "e-means chunk exceeds the dispatch limit");
+    require(plan(CHUNK).chunk_rows == 128, "e-means chunk exceeds the dispatch limit");
     limits.storage_buffer_bytes = work.sum_bytes - 1;
     try {
-        plan(chunk);
+        plan(CHUNK);
         throw std::runtime_error("Accepted a centroid table over the binding limit");
     } catch (const gpu::AllocationFailure&) {
     }
@@ -179,9 +169,9 @@ void write_options(const std::filesystem::path& directory, const splat::Splat& s
 void sh_quantization_options(const std::filesystem::path& directory) {
     auto source = std::make_shared<splat::Splat>(1, 4);
     source->set_scale(0, Eigen::Vector3f::Ones());
-    constexpr std::array<float, 3> rgb { 13.0f / 128, -13.0f / 128, 1.0f };
+    constexpr std::array<float, 3> RGB { 13.0f / 128, -13.0f / 128, 1.0f };
     for (size_t c = 0; c < source->sh_count(); ++c) {
-        source->set_attribute(0, splat::ShOffset + c, rgb[c % 3]);
+        source->set_attribute(0, splat::ShOffset + c, RGB[c % 3]);
     }
     pipeline::TaskContext context;
     context.set({ { "output", "source" } }, source);
@@ -209,7 +199,7 @@ void sh_quantization_options(const std::filesystem::path& directory) {
             config["shBits"] = { 9, 0, 6, 8 };
             task.exec(config, context);
             const auto explicit_fourth = io::read_splat(path);
-            require(explicit_fourth.attribute(0, splat::ShOffset + 45) == rgb[0], "SPZ v4 ignored the fourth SH bit count");
+            require(explicit_fourth.attribute(0, splat::ShOffset + 45) == RGB[0], "SPZ v4 ignored the fourth SH bit count");
         }
         config.erase("shBits");
         task.exec(config, context);
@@ -259,8 +249,8 @@ template<uint32_t Side>
     requires voxel::ValidBrickSize<Side>
 void brick_size_contract() {
     using Map = voxel::BrickMap<Side>;
-    constexpr int32_t edge = Map::block_side;
-    const Eigen::Vector3i dims = Eigen::Vector3i::Constant(edge + 1);
+    constexpr int32_t EDGE = Map::BLOCK_SIDE;
+    const Eigen::Vector3i dims = Eigen::Vector3i::Constant(EDGE + 1);
     Map map(dims);
     std::array<typename Map::Masks, 8> source;
     for (size_t i = 0; i < source.size(); ++i) {
@@ -276,8 +266,8 @@ void brick_size_contract() {
     size_t visited = 0;
     map.for_each_block(0, [&](Eigen::Vector3i p, uint64_t bits) {
         require((p.array() >= 0).all() && (p.array() < dims.array()).all(), "Brick traversal visited padding");
-        const auto id = p.x() / edge + 2 * (p.y() / edge + 2 * (p.z() / edge));
-        const auto local = p.x() % edge + edge * (p.y() % edge + edge * (p.z() % edge));
+        const auto id = p.x() / EDGE + 2 * (p.y() / EDGE + 2 * (p.z() / EDGE));
+        const auto local = p.x() % EDGE + EDGE * (p.y() % EDGE + EDGE * (p.z() % EDGE));
         require(bits == source[id][local] && map.get(p) == bits, "Brick size changed traversal or addressing");
         voxels += std::popcount(bits);
         ++visited;
@@ -1341,8 +1331,7 @@ void pipeline_backend_override_precedence(const std::filesystem::path& directory
                     { { "input", "src" }, { "output", "out" }, { "backend", bad_task_backend } }, cpu_ctx
                 );
             } catch (const std::exception& error) {
-                rejected_auto = std::string_view(error.what()).find("LOD backend must be cpu or gpu") !=
-                                std::string_view::npos;
+                rejected_auto = std::string_view(error.what()).contains("LOD backend must be cpu or gpu");
             }
             require(rejected_auto, "AutoLod failed to reject invalid task-level backend");
 
@@ -1353,8 +1342,7 @@ void pipeline_backend_override_precedence(const std::filesystem::path& directory
                     cpu_ctx
                 );
             } catch (const std::exception& error) {
-                rejected_chunk = std::string_view(error.what()).find("LOD backend must be cpu or gpu") !=
-                                 std::string_view::npos;
+                rejected_chunk = std::string_view(error.what()).contains("LOD backend must be cpu or gpu");
             }
             require(rejected_chunk, "AutoChunkLod failed to reject invalid task-level backend");
         }
@@ -1366,8 +1354,7 @@ void pipeline_backend_override_precedence(const std::filesystem::path& directory
         try {
             pipeline::run({ { "version", 1 }, { "backend", bad_top_backend }, { "tasks", io::Json::array() } });
         } catch (const std::exception& error) {
-            rejected =
-                std::string_view(error.what()).find("Pipeline backend must be cpu or gpu") != std::string_view::npos;
+            rejected = std::string_view(error.what()).contains("Pipeline backend must be cpu or gpu");
         }
         require(rejected, "pipeline::run failed to reject invalid top-level backend");
     }
@@ -1440,7 +1427,7 @@ void pipeline_backend_override_precedence(const std::filesystem::path& directory
                 ) } }
     );
     require(
-        cpu_ref_log.find("[Task:GPU]") == std::string::npos,
+        !cpu_ref_log.contains("[Task:GPU]"),
         "Top-level backend=cpu unexpectedly initialized GPU adapter"
     );
 
@@ -1473,7 +1460,7 @@ void pipeline_backend_override_precedence(const std::filesystem::path& directory
                 ) } }
     );
     require(
-        gpu_ref_log.find("[Task:GPU]") != std::string::npos,
+        gpu_ref_log.contains("[Task:GPU]"),
         "Top-level backend=gpu did not initialize GPU adapter for LOD tasks"
     );
 
@@ -1580,7 +1567,7 @@ void pipeline_backend_override_precedence(const std::filesystem::path& directory
                 ) } }
     );
     require(
-        top_gpu_all_cpu_log.find("[Task:GPU]") == std::string::npos,
+        !top_gpu_all_cpu_log.contains("[Task:GPU]"),
         "Task-level backend=cpu overrides failed to suppress GPU initialization under top-level backend=gpu"
     );
     equal_splat_chunks(
@@ -1702,7 +1689,7 @@ void pipeline_backend_override_precedence(const std::filesystem::path& directory
                             ) } }
                 );
                 require(
-                    uma_log.find("[Task:GPU]") != std::string::npos,
+                    uma_log.contains("[Task:GPU]"),
                     "UMA device override run did not initialize GPU adapter"
                 );
                 const auto uma_decoded = io::read_splat(uma_auto);

@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.31)
+cmake_minimum_required(VERSION 4.5)
 
 string(RANDOM LENGTH 16 run_id)
 set(root "${CMAKE_CURRENT_BINARY_DIR}/pipeline-paths-${run_id}")

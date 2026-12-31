@@ -1,11 +1,11 @@
-#include "version.h"
-#include <gpu/context.h>
-#include <io/file.h>
-#include <pipeline/runner.h>
-#include <utility/logger.h>
 #include <CLI/CLI.hpp>
-#include <iostream>
-#include <string>
+
+import std;
+import splat_transform.version;
+import splat_transform.utility;
+import splat_transform.gpu;
+import splat_transform.io;
+import splat_transform.pipeline;
 
 int main(int argc, char** argv) {
     try {
@@ -36,7 +36,7 @@ int main(int argc, char** argv) {
                     {
                         { "index", device.index },
                         { "name", device.name },
-                        { "api", static_cast<uint32_t>(device.api) },
+                        { "api", std::to_underlying(device.api) },
                         { "apiVersion", device.api_version },
                         { "vendorId", device.vendor_id },
                         { "deviceId", device.device_id },

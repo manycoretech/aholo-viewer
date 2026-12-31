@@ -1,27 +1,3 @@
-#include <storage/memory_budget.h>
-#include <storage/schema.h>
-#include <storage/scratch_store.h>
-#include <storage/tiered_cache.h>
-#include <storage/tiered_table.h>
-#include <algorithm>
-#include <array>
-#include <atomic>
-#include <barrier>
-#include <cstdint>
-#include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <iostream>
-#include <limits>
-#include <memory>
-#include <mutex>
-#include <random>
-#include <sstream>
-#include <stdexcept>
-#include <string>
-#include <thread>
-#include <vector>
-
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -30,10 +6,21 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <Windows.h>
+#undef ERROR
+#undef DELETE
+#undef interface
+#undef near
+#undef far
+#undef small
 #else
 #include <unistd.h>
 #endif
 
+import std;
+import splat_transform.utility;
+import splat_transform.storage;
+
+using namespace splat_transform;
 using namespace splat_transform::storage;
 
 namespace {
@@ -136,8 +123,7 @@ void test_memory_budget_and_spec_parsing() {
     // Explicit 0 (with no suffix or any byte/size suffix) means Unlimited / Pure In-Memory Mode.
     for (const std::string_view unlimited_spec : {
              "0", " 0 ", "0B", "0b", "0K", "0KB", "0KiB", "0M", "0MB", "0MiB", "0G", "0GB", "0GiB", "0T", "0TB",
-             "0TiB", "0.0", "0.0GB", "0.0MB"
-         }) {
+             "0TiB", "0.0", "0.0GB", "0.0MB" }) {
         require(
             parse_memory_limit_spec(unlimited_spec, synthetic_mem) == 0,
             "Zero memory limit spec must parse to 0 (unlimited)"
@@ -146,8 +132,7 @@ void test_memory_budget_and_spec_parsing() {
 
     for (const std::string_view bad : {
              "0%", "0.0%", "-0", "-1G", "-10%", "0X", "0.0001B", "101%", "abc", "16X", "16G extra", ".", "1.2.3G",
-             "999999999999999999999999999999G"
-         }) {
+             "999999999999999999999999999999G" }) {
         bool threw = false;
         try {
             (void)parse_memory_limit_spec(bad, synthetic_mem);
@@ -217,14 +202,7 @@ TableSchema make_splat_like_schema(uint32_t page_rows, uint32_t sh_arity) {
         FieldDesc { .name = "blue", .type = ElementType::Float32, .arity = 1, .tier = ResidencyTier::Warm, .pattern = AccessPattern::ColumnarSoA, .partition_group = 2 },
     };
     if (sh_arity > 0) {
-        schema.fields.push_back(FieldDesc {
-            .name = "sh_rest",
-            .type = ElementType::Float32,
-            .arity = sh_arity,
-            .tier = ResidencyTier::Cold,
-            .pattern = AccessPattern::RowMajorTuple,
-            .partition_group = 3
-        });
+        schema.fields.push_back(FieldDesc { .name = "sh_rest", .type = ElementType::Float32, .arity = sh_arity, .tier = ResidencyTier::Cold, .pattern = AccessPattern::RowMajorTuple, .partition_group = 3 });
     }
     return schema;
 }
@@ -262,8 +240,7 @@ void test_layout_planner() {
 void test_lazy_prototype_and_non_zero_defaults() {
     auto cache = std::make_shared<TieredCache>(TieredCacheConfig {
         .memory_limit_bytes = 64ULL * 1024ULL * 1024ULL,
-        .cache_dir = {}
-    });
+        .cache_dir = {} });
 
     // 2,000,000 rows (~472 MB if materialized) must consume 0 L1 RAM and 0 disk files on creation & read!
     auto schema = make_splat_like_schema(65536, 45);
@@ -332,8 +309,7 @@ void test_lazy_prototype_and_non_zero_defaults() {
 void test_cow_isolation_resize_and_drop_tail() {
     auto cache = std::make_shared<TieredCache>(TieredCacheConfig {
         .memory_limit_bytes = 32ULL * 1024ULL * 1024ULL,
-        .cache_dir = {}
-    });
+        .cache_dir = {} });
 
     auto schema = make_splat_like_schema(1024, 9);
     TieredTable a(schema, 2500, cache);
@@ -401,10 +377,7 @@ void test_eviction_tiers_clean_drop_streaming_and_cleanup() {
     // 1) Verify default cache_dir creates self-created subfolder under temp_directory_path() and cleans up on exit!
     std::filesystem::path default_session_dir;
     {
-        ScopedCacheScope scope(TieredCacheConfig {
-            .memory_limit_bytes = 2ULL * 1024ULL * 1024ULL,
-            .cache_dir = {}
-        });
+        ScopedCacheScope scope(TieredCacheConfig { .memory_limit_bytes = 2ULL * 1024ULL * 1024ULL, .cache_dir = {} });
         auto cache = scope.cache();
         default_session_dir = cache->scratch().directory();
 
@@ -433,8 +406,7 @@ void test_eviction_tiers_clean_drop_streaming_and_cleanup() {
                 .arity = 1,
                 .tier = tier,
                 .pattern = AccessPattern::ColumnarSoA,
-                .partition_group = 0
-            } };
+                .partition_group = 0 } };
             return TieredTable(s, pages * 65536, cache);
         };
 
@@ -603,8 +575,7 @@ void test_multithreaded_48mb_under_4mb_budget() {
     {
         auto cache = std::make_shared<TieredCache>(TieredCacheConfig {
             .memory_limit_bytes = BUDGET_BYTES,
-            .cache_dir = {}
-        });
+            .cache_dir = {} });
         session_dir = cache->scratch().directory();
 
         TableSchema schema;
@@ -822,8 +793,7 @@ void test_unlimited_in_memory_mode() {
     // 3) TieredCache({ .memory_limit_bytes = 0 }) => Pure In-Memory Mode: 0 evictions, 0 L2 disk I/O, no backing file.
     auto cache = std::make_shared<TieredCache>(TieredCacheConfig {
         .memory_limit_bytes = 0,
-        .cache_dir = {}
-    });
+        .cache_dir = {} });
     require(cache->budget().is_unlimited(), "TieredCache(0) must be unlimited");
     require(cache->budget().limit_bytes() == 0, "TieredCache(0) limit_bytes must be 0");
     require(
@@ -850,7 +820,7 @@ void test_unlimited_in_memory_mode() {
 
     const uint64_t expected_l1 = static_cast<uint64_t>(table.page_count()) *
                                  (static_cast<uint64_t>(table.layout().partitions[0].page_byte_size) +
-                                  static_cast<uint64_t>(table.layout().partitions[3].page_byte_size));
+                                     static_cast<uint64_t>(table.layout().partitions[3].page_byte_size));
     require(cache->stats().l1_resident_bytes == expected_l1, "Unlimited mode must keep 100% of written pages in L1");
 
     table.set_tier_override(ResidencyTier::Archive);
@@ -891,8 +861,7 @@ void test_unlimited_in_memory_mode() {
 void test_compact_tail_pages_and_shared_non_zero_prototypes() {
     auto cache = std::make_shared<TieredCache>(TieredCacheConfig {
         .memory_limit_bytes = 64ULL * 1024ULL * 1024ULL,
-        .cache_dir = {}
-    });
+        .cache_dir = {} });
 
     auto schema = make_splat_like_schema(65536, 45);
 
@@ -990,8 +959,7 @@ void test_compact_tail_pages_and_shared_non_zero_prototypes() {
 void test_audit_regressions() {
     auto cache = std::make_shared<TieredCache>(TieredCacheConfig {
         .memory_limit_bytes = 4ULL * 1024ULL * 1024ULL,
-        .cache_dir = {}
-    });
+        .cache_dir = {} });
 
     // 1) Frame alignment tail zeroing on overwrite_full_page = true.
     {
@@ -1070,8 +1038,7 @@ void test_audit_regressions() {
     {
         auto tight_cache = std::make_shared<TieredCache>(TieredCacheConfig {
             .memory_limit_bytes = 512ULL * 1024ULL,
-            .cache_dir = {}
-        });
+            .cache_dir = {} });
         TableSchema s;
         s.preferred_page_rows = 16384; // 64 KiB/page
         s.fields = { FieldDesc {
@@ -1080,8 +1047,7 @@ void test_audit_regressions() {
             .arity = 1,
             .tier = ResidencyTier::Warm,
             .pattern = AccessPattern::ColumnarSoA,
-            .partition_group = 0
-        } };
+            .partition_group = 0 } };
         constexpr size_t PAGES = 24;
         TieredTable src(s, PAGES * 16384, tight_cache);
         for (size_t p = 0; p < PAGES; ++p) {
@@ -1151,8 +1117,7 @@ void test_audit_regressions() {
     {
         auto c = std::make_shared<TieredCache>(TieredCacheConfig {
             .memory_limit_bytes = 8ULL * 1024ULL * 1024ULL,
-            .cache_dir = {}
-        });
+            .cache_dir = {} });
         TableSchema hot_schema;
         hot_schema.preferred_page_rows = 4096; // 16 KiB/page
         hot_schema.fields = { FieldDesc {
@@ -1161,8 +1126,7 @@ void test_audit_regressions() {
             .arity = 1,
             .tier = ResidencyTier::Hot,
             .pattern = AccessPattern::ColumnarSoA,
-            .partition_group = 0
-        } };
+            .partition_group = 0 } };
         TableSchema arch_schema = hot_schema;
         arch_schema.fields[0].tier = ResidencyTier::Archive;
 
@@ -1218,10 +1182,7 @@ void test_audit_regressions() {
     // 7) Multi-batch Clock eviction (> EVICT_BATCH_LIMIT = 4 per shard) must exhaust Archive before touching Hot,
     //    and TieredCache::evict_if_over_budget() / evict_current_if_over_budget() must enforce budget.
     {
-        ScopedCacheScope scope(TieredCacheConfig {
-            .memory_limit_bytes = 8ULL * 1024ULL * 1024ULL,
-            .cache_dir = {}
-        });
+        ScopedCacheScope scope(TieredCacheConfig { .memory_limit_bytes = 8ULL * 1024ULL * 1024ULL, .cache_dir = {} });
         auto c = scope.cache();
         auto make_tbl = [&](ResidencyTier tier, size_t pages) {
             TableSchema s;
@@ -1232,8 +1193,7 @@ void test_audit_regressions() {
                 .arity = 1,
                 .tier = tier,
                 .pattern = AccessPattern::ColumnarSoA,
-                .partition_group = 0
-            } };
+                .partition_group = 0 } };
             return TieredTable(s, pages * 4096, c);
         };
         auto hot = make_tbl(ResidencyTier::Hot, 4);           // 64 KiB
@@ -1331,21 +1291,21 @@ void test_scratch_cleanup_failure_warning() {
         }
 #if defined(_WIN32)
         require(
-            captured.find("Failed to remove temporary cache directory") != std::string::npos,
+            captured.contains("Failed to remove temporary cache directory"),
             "~ScratchStore() must warn to stderr when session_dir removal fails"
         );
         require(
-            captured.find(session_dir.string()) != std::string::npos,
+            captured.contains(session_dir.string()),
             "Cleanup warning must include the unremoved session directory path"
         );
 #else
         if (::geteuid() != 0) {
             require(
-                captured.find("Failed to remove temporary cache directory") != std::string::npos,
+                captured.contains("Failed to remove temporary cache directory"),
                 "~ScratchStore() must warn to stderr when session_dir removal fails"
             );
             require(
-                captured.find(session_dir.string()) != std::string::npos,
+                captured.contains(session_dir.string()),
                 "Cleanup warning must include the unremoved session directory path"
             );
         }
@@ -1376,7 +1336,7 @@ void test_scratch_cleanup_failure_warning() {
         require(!std::filesystem::exists(shared_session), "Session dir must be removed cleanly");
         require(std::filesystem::exists(shared_base / "sibling.txt"), "Sibling file in base_dir must remain");
         require(
-            captured.find("Failed to remove temporary cache directory") == std::string::npos,
+            !captured.contains("Failed to remove temporary cache directory"),
             "Leaving a non-empty shared base_dir in place must not emit a warning"
         );
     }

@@ -1,17 +1,8 @@
-#include <gpu/compute.h>
-#include <gpu/context.h>
-#include <shaders/compact.h>
-#include <shaders/expand.h>
-#include <utility/string.h>
-#include <algorithm>
-#include <charconv>
-#include <chrono>
-#include <iostream>
-#include <limits>
-#include <stdexcept>
-#include <string_view>
-#include <type_traits>
-#include <utility>
+import std;
+import splat_transform.utility;
+import splat_transform.gpu;
+import splat_transform.shaders.compact;
+import splat_transform.shaders.expand;
 
 using namespace splat_transform;
 namespace {
@@ -537,11 +528,11 @@ void memory_contracts(const gpu::ComputeDevice& device) {
         "MemoryInfo::unified_memory disagreed with ComputeDevice::info().unified_memory"
     );
     const auto lower_name = utility::lower(info.name);
-    if (lower_name.find("warp") != std::string::npos || lower_name.find("basic render") != std::string::npos ||
-        lower_name.find("llvmpipe") != std::string::npos || lower_name.find("lavapipe") != std::string::npos) {
+    if (lower_name.contains("warp") || lower_name.contains("basic render") || lower_name.contains("llvmpipe") ||
+        lower_name.contains("lavapipe")) {
         require(info.unified_memory, "Software rasterizer/compute adapter must report unified_memory == true");
     }
-    if (lower_name.find("rtx") != std::string::npos || lower_name.find("radeon rx") != std::string::npos) {
+    if (lower_name.contains("rtx") || lower_name.contains("radeon rx")) {
         require(!info.unified_memory, "Discrete GPU adapter must report unified_memory == false (even with ReBAR)");
     }
 }
@@ -596,7 +587,7 @@ int main(int argc, char** argv) {
             for (const auto& device : devices) {
                 verify_device(device);
                 std::cout << "Compute HAL contracts passed on device " << device.index << " (" << device.name
-                          << ", api=" << static_cast<uint32_t>(device.api) << ")\n";
+                          << ", api=" << std::to_underlying(device.api) << ")\n";
             }
         }
     } catch (const std::exception& error) {

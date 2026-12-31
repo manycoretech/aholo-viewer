@@ -1,18 +1,10 @@
-#include "io/ca_probe.h"
-#include "io/file_stream.h"
-#include "io/stream_reader.h"
-#include <codec/codec.h>
-#include <codec/compression_stream.h>
-#include <io/esz.h>
-#include <io/ply.h>
-#include <io/splat.h>
-#include <io/spz.h>
-#include <chrono>
-#include <cmath>
-#include <cstdint>
-#include <iostream>
-#include <numeric>
-#include <utility>
+import std;
+import splat_transform.third_party.eigen;
+import splat_transform.third_party.unordered_dense;
+import splat_transform.utility;
+import splat_transform.splat;
+import splat_transform.codec;
+import splat_transform.io;
 
 using namespace splat_transform;
 namespace {
@@ -78,20 +70,20 @@ void file_backends(const std::filesystem::path& directory) {
 }
 void linux_ca_probing(const std::filesystem::path& directory) {
     require(
-        io::default_linux_ca_files.size() == 7 &&
-            io::default_linux_ca_files[0] == "/etc/ssl/certs/ca-certificates.crt" &&
-            io::default_linux_ca_files[1] == "/etc/pki/tls/certs/ca-bundle.crt" &&
-            io::default_linux_ca_files[2] == "/etc/ssl/ca-bundle.pem" &&
-            io::default_linux_ca_files[3] == "/etc/pki/tls/cacert.pem" &&
-            io::default_linux_ca_files[4] == "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem" &&
-            io::default_linux_ca_files[5] == "/etc/ssl/cert.pem" &&
-            io::default_linux_ca_files[6] == "/etc/ssl/certs/ca-bundle.crt",
+        io::DEFAULT_LINUX_CA_FILES.size() == 7 &&
+            io::DEFAULT_LINUX_CA_FILES[0] == "/etc/ssl/certs/ca-certificates.crt" &&
+            io::DEFAULT_LINUX_CA_FILES[1] == "/etc/pki/tls/certs/ca-bundle.crt" &&
+            io::DEFAULT_LINUX_CA_FILES[2] == "/etc/ssl/ca-bundle.pem" &&
+            io::DEFAULT_LINUX_CA_FILES[3] == "/etc/pki/tls/cacert.pem" &&
+            io::DEFAULT_LINUX_CA_FILES[4] == "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem" &&
+            io::DEFAULT_LINUX_CA_FILES[5] == "/etc/ssl/cert.pem" &&
+            io::DEFAULT_LINUX_CA_FILES[6] == "/etc/ssl/certs/ca-bundle.crt",
         "Default Linux CA file candidates changed"
     );
     require(
-        io::default_linux_ca_dirs.size() == 3 && io::default_linux_ca_dirs[0] == "/etc/ssl/certs" &&
-            io::default_linux_ca_dirs[1] == "/etc/pki/tls/certs" &&
-            io::default_linux_ca_dirs[2] == "/system/etc/security/cacerts",
+        io::DEFAULT_LINUX_CA_DIRS.size() == 3 && io::DEFAULT_LINUX_CA_DIRS[0] == "/etc/ssl/certs" &&
+            io::DEFAULT_LINUX_CA_DIRS[1] == "/etc/pki/tls/certs" &&
+            io::DEFAULT_LINUX_CA_DIRS[2] == "/system/etc/security/cacerts",
         "Default Linux CA directory candidates changed"
     );
 
@@ -104,15 +96,15 @@ void linux_ca_probing(const std::filesystem::path& directory) {
 
         explicit ScopedCandidates(const std::filesystem::path& base) : root(base) {
             std::filesystem::create_directories(this->root);
-            this->file_storage.reserve(io::default_linux_ca_files.size());
-            for (const std::string_view entry : io::default_linux_ca_files) {
+            this->file_storage.reserve(io::DEFAULT_LINUX_CA_FILES.size());
+            for (const std::string_view entry : io::DEFAULT_LINUX_CA_FILES) {
                 this->file_storage.push_back(io::path_utf8(this->root / entry.substr(1)));
             }
             for (const auto& entry : this->file_storage) {
                 this->files.emplace_back(entry);
             }
-            this->dir_storage.reserve(io::default_linux_ca_dirs.size());
-            for (const std::string_view entry : io::default_linux_ca_dirs) {
+            this->dir_storage.reserve(io::DEFAULT_LINUX_CA_DIRS.size());
+            for (const std::string_view entry : io::DEFAULT_LINUX_CA_DIRS) {
                 this->dir_storage.push_back(io::path_utf8(this->root / entry.substr(1)));
             }
             for (const auto& entry : this->dir_storage) {
@@ -181,7 +173,7 @@ void linux_ca_probing(const std::filesystem::path& directory) {
         touch_file(curl_bundle);
         touch_file(ssl_file);
 
-        std::unordered_map<std::string, std::string> env {
+        ankerl::unordered_dense::map<std::string, std::string> env {
             { "CURL_CA_BUNDLE", io::path_utf8(curl_bundle) },
             { "SSL_CERT_FILE", io::path_utf8(ssl_file) },
         };
@@ -423,10 +415,10 @@ void spz_shapes(const std::filesystem::path& directory) {
     // PlyFile::write must clamp alpha >= 1.0 (e.g. opaque or SOG v3 > 1.0) without emitting +inf/NaN.
     {
         splat::Splat edge(4, 0);
-        constexpr std::array<float, 4> alphas { 0.0f, 0.5f, 1.0f, 1.5625f };
+        constexpr std::array<float, 4> ALPHAS { 0.0f, 0.5f, 1.0f, 1.5625f };
         for (size_t i = 0; i < edge.size(); ++i) {
             edge.set_scale(i, Eigen::Vector3f::Ones());
-            edge.set_opacity(i, alphas[i]);
+            edge.set_opacity(i, ALPHAS[i]);
         }
         const auto ply_path = directory / "opacity_edges.ply";
         io::PlyFile().write(ply_path, edge, {});

@@ -60,11 +60,11 @@ jobs:
       - name: Compile shaders
         run: cmake -P packages/splat-transform-native/source/cmake/compile-shaders.cmake
 
-      - name: Upload shader headers
+      - name: Upload shader modules
         uses: actions/upload-artifact@v7
         with:
-          name: native-shader-headers
-          path: packages/splat-transform-native/source/build/generated/shaders/*.h
+          name: native-shader-modules
+          path: packages/splat-transform-native/source/build/generated/shaders/*.cppm
           if-no-files-found: error
 
   build-linux-image:
@@ -211,10 +211,10 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Download shader headers
+      - name: Download shader modules
         uses: actions/download-artifact@v8
         with:
-          name: native-shader-headers
+          name: native-shader-modules
           path: packages/splat-transform-native/source/build/generated/shaders
 
       - name: Login to GitHub Container Registry
@@ -252,18 +252,29 @@ jobs:
         if: startsWith(matrix.os, 'ubuntu')
         run: |
           docker run --rm aholo-native-linux:22.04 bash -ec \
-            'cmake --version; cc --version; c++ --version; ninja --version; node --version; fnm --version; vcpkg version'
+            'cmake --version; cc --version; c++ --version; clang-scan-deps --version; ninja --version; node --version; fnm --version; vcpkg version'
 
       - name: Setup env (macOS)
         if: startsWith(matrix.os, 'macos')
         run: |
-          brew install ninja nasm vulkan-loader molten-vk
+          brew install llvm@23 nasm vulkan-loader molten-vk
+          LLVM_PREFIX="$(brew --prefix llvm@23)"
+          SDKROOT="$(xcrun --show-sdk-path)"
           VK_DRIVER_FILES="$(brew --prefix molten-vk)/etc/vulkan/icd.d/MoltenVK_icd.json"
           test -s "$(brew --prefix)/lib/libvulkan.dylib"
           test -s "$VK_DRIVER_FILES"
+          test -x "${LLVM_PREFIX}/bin/clang++"
+          test -s "${LLVM_PREFIX}/lib/c++/libc++.a"
+          test -s "${LLVM_PREFIX}/lib/c++/libc++.modules.json"
           echo "VK_DRIVER_FILES=$VK_DRIVER_FILES" >> "$GITHUB_ENV"
+          echo "MACOSX_DEPLOYMENT_TARGET=13.0" >> "$GITHUB_ENV"
+          echo "SDKROOT=$SDKROOT" >> "$GITHUB_ENV"
+          echo "CC=${LLVM_PREFIX}/bin/clang" >> "$GITHUB_ENV"
+          echo "CXX=${LLVM_PREFIX}/bin/clang++" >> "$GITHUB_ENV"
+          echo "VCPKG_KEEP_ENV_VARS=CC;CXX;SDKROOT;MACOSX_DEPLOYMENT_TARGET" >> "$GITHUB_ENV"
           cmake --version
-          clang --version
+          "${LLVM_PREFIX}/bin/clang++" --version
+          "${LLVM_PREFIX}/bin/clang-scan-deps" --version
           ninja --version
           nasm --version
 
@@ -299,6 +310,11 @@ jobs:
         shell: pwsh
         working-directory: packages/splat-transform-native/source
         run: |
+          $prePathDirs = @(
+            (Split-Path (Get-Command cmake.exe -ErrorAction Stop).Source -Parent),
+            (Split-Path (Get-Command ninja.exe -ErrorAction Stop).Source -Parent)
+          ) | Select-Object -Unique
+
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vsPath = & $vswhere -latest -products * -property installationPath
           if (!$vsPath) { throw 'Visual Studio installation not found' }
@@ -310,7 +326,11 @@ jobs:
             -SkipAutomaticLocation `
             -DevCmdArguments "-arch=$vsArch -host_arch=$vsArch"
 
+          $env:PATH = ($prePathDirs -join ';') + ';' + $env:PATH
+
           Get-Command cl.exe, ninja.exe, cmake.exe
+          cmake --version
+          ninja --version
 
           $PSNativeCommandUseErrorActionPreference = $true
           cmake --preset ${{ matrix.preset }} -G Ninja -DSPLAT_TRANSFORM_TEST_GPU=ON

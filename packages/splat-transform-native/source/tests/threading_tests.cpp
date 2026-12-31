@@ -1,21 +1,8 @@
-#include <codec/codec.h>
-#include <io/file.h>
-#include <pipeline/runner.h>
-#include <utility/parallel.h>
-#include <utility/radix_sort.h>
-#include <utility/random.h>
-#include <utility/thread_pool.h>
-#include <algorithm>
-#include <array>
-#include <atomic>
-#include <barrier>
-#include <cmath>
-#include <cstdint>
-#include <iostream>
-#include <latch>
-#include <limits>
-#include <random>
-#include <string_view>
+import std;
+import splat_transform.utility;
+import splat_transform.codec;
+import splat_transform.io;
+import splat_transform.pipeline;
 
 using namespace splat_transform;
 

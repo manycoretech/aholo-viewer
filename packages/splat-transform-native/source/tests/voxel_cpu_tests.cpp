@@ -1,17 +1,11 @@
-#include "voxel/voxelize.h"
-#include <pipeline/runner.h>
-#include <pipeline/tasks/auto_chunk_lod.h>
-#include <pipeline/tasks/auto_lod.h>
-#include <pipeline/tasks/voxel.h>
-#include <utility/thread_pool.h>
-#include <voxel/voxel.h>
-#include <algorithm>
-#include <chrono>
-#include <cmath>
-#include <cstdint>
-#include <iostream>
-#include <limits>
-#include <sstream>
+import std;
+import splat_transform.third_party.eigen;
+import splat_transform.utility;
+import splat_transform.gpu;
+import splat_transform.splat;
+import splat_transform.io;
+import splat_transform.voxel;
+import splat_transform.pipeline;
 
 using namespace splat_transform;
 namespace {
@@ -322,7 +316,7 @@ void pipeline_contracts(const std::filesystem::path& directory) {
     try {
         task.requires_gpu({ { "backend", "other" } }, context);
     } catch (const std::runtime_error& error) {
-        rejected = std::string(error.what()).find("backend must be cpu or gpu") != std::string::npos;
+        rejected = std::string_view(error.what()).contains("backend must be cpu or gpu");
     }
     require(rejected, "Invalid voxel backend was not rejected");
 }
@@ -455,8 +449,7 @@ void lod_cpu_contracts(const std::filesystem::path& directory) {
     std::cout << stdout_text;
     require(stderr_text.empty(), "Explicit CPU LOD pipeline emitted stderr warnings");
     require(
-        stdout_text.find("[Task:GPU]") == std::string::npos &&
-            stdout_text.find("initialize GPU adapter") == std::string::npos,
+        !stdout_text.contains("[Task:GPU]") && !stdout_text.contains("initialize GPU adapter"),
         "Explicit CPU LOD pipeline logged [Task:GPU] adapter initialization"
     );
 
@@ -625,17 +618,15 @@ void global_backend_cpu_contracts(const std::filesystem::path& directory) {
         std::cout << stdout_text;
         require(stderr_text.empty(), "Top-level CPU pipeline emitted stderr warnings");
         require(
-            stdout_text.find("[Task:GPU]") == std::string::npos &&
-                stdout_text.find("initialize GPU adapter") == std::string::npos,
+            !stdout_text.contains("[Task:GPU]") && !stdout_text.contains("initialize GPU adapter"),
             "Top-level CPU pipeline logged [Task:GPU] adapter initialization"
         );
         require(
-            stdout_text.find("Filter generating occupancy") != std::string::npos,
+            stdout_text.contains("Filter generating occupancy"),
             "Top-level CPU Filter (cluster) did not generate occupancy"
         );
         require(
-            stdout_text.find("Voxelizing (CPU) done") != std::string::npos &&
-                stdout_text.find("Voxelizing (GPU) done") == std::string::npos,
+            stdout_text.contains("Voxelizing (CPU) done") && !stdout_text.contains("Voxelizing (GPU) done"),
             "Top-level CPU pipeline did not execute voxelization on CPU"
         );
     }
@@ -654,8 +645,7 @@ void global_backend_cpu_contracts(const std::filesystem::path& directory) {
         std::cout << stdout_text;
         require(stderr_text.empty(), "Per-task CPU override pipeline emitted stderr warnings");
         require(
-            stdout_text.find("[Task:GPU]") == std::string::npos &&
-                stdout_text.find("initialize GPU adapter") == std::string::npos,
+            !stdout_text.contains("[Task:GPU]") && !stdout_text.contains("initialize GPU adapter"),
             "Per-task CPU override pipeline logged [Task:GPU] adapter initialization"
         );
     }

@@ -1,20 +1,12 @@
-#include "voxel/voxelize.h"
-#include <gpu/context.h>
-#include <io/json.h>
-#include <spatial/sh_rotation.h>
-#include <splat/splat_lod.h>
-#include <storage/tiered_cache.h>
-#include <algorithm>
-#include <array>
-#include <bit>
-#include <cmath>
-#include <cstdint>
-#include <iostream>
-#include <limits>
-#include <sstream>
-#include <string>
-#include <utility>
-#include <vector>
+import std;
+import splat_transform.third_party.eigen;
+import splat_transform.utility;
+import splat_transform.storage;
+import splat_transform.gpu;
+import splat_transform.splat;
+import splat_transform.spatial;
+import splat_transform.io;
+import splat_transform.voxel;
 
 using namespace splat_transform;
 namespace {
@@ -33,10 +25,10 @@ void center_bounds() {
         io::bounds_json(empty).dump() == "{\"min\":[0.0,0.0,0.0],\"max\":[0.0,0.0,0.0]}",
         "Bounds JSON changed its array schema"
     );
-    constexpr std::array levels { splat::lod::SplatLevelParameters { 1.0f, 1.0f } };
+    constexpr std::array LEVELS { splat::lod::SplatLevelParameters { 1.0f, 1.0f } };
     for (const auto backend : { splat::lod::BackendType::Cpu, splat::lod::BackendType::Gpu }) {
         const auto lod =
-            splat::lod::generate_blocked_lod({}, levels, 1, splat::block::SplitNormal::None, true, backend);
+            splat::lod::generate_blocked_lod({}, LEVELS, 1, splat::block::SplitNormal::None, true, backend);
         require(
             lod.blocks.size() == 1 && lod.blocks[0].bounds.min().isZero(0) && lod.blocks[0].bounds.max().isZero(0),
             "Empty LOD metadata must keep zero bounds"
@@ -248,12 +240,12 @@ void compact_block_bounds() {
                 mixed.set_scale(i, { 0.05f, 0.05f, 0.05f });
                 mixed.set_opacity(i, (small_leaf && (i % 2 == 0)) ? 0.001f : 0.8f);
             }
-            constexpr std::array levels {
+            constexpr std::array LEVELS {
                 splat::lod::SplatLevelParameters { 1.0f, 1.0f },
                 splat::lod::SplatLevelParameters { 0.5f, 1.0f }
             };
             const auto blocked = splat::lod::generate_blocked_lod(
-                std::move(mixed), levels, 0.85f, splat::block::SplitNormal::None, false, backend
+                std::move(mixed), LEVELS, 0.85f, splat::block::SplitNormal::None, false, backend
             );
             require(blocked.blocks.size() == 2, "Mixed leaf test did not produce two blocks");
             for (const auto& block : blocked.blocks) {
@@ -270,12 +262,12 @@ void compact_block_bounds() {
                 invisible.set_scale(i, { 0.05f, 0.05f, 0.05f });
                 invisible.set_opacity(i, 0.001f);
             }
-            constexpr std::array levels {
+            constexpr std::array LEVELS {
                 splat::lod::SplatLevelParameters { 1.0f, 1.0f },
                 splat::lod::SplatLevelParameters { 0.5f, 1.0f }
             };
             const auto blocked = splat::lod::generate_blocked_lod(
-                std::move(invisible), levels, 1.0f, splat::block::SplitNormal::None, true, backend
+                std::move(invisible), LEVELS, 1.0f, splat::block::SplitNormal::None, true, backend
             );
             for (const auto& s : blocked.splats) {
                 require(!s.empty(), "generate_blocked_lod pushed an empty 0-row chunk");
@@ -572,10 +564,10 @@ void sh_rotation() {
     splat::ShCoefficients zonal(75);
     zonal[(16 + 4) * 3] = 1;
     spatial::ShRotation(zonal_rotation.toRotationMatrix()).apply(zonal);
-    constexpr std::array<float, 9> expected { 0.036960099f, 0.047042525f, -0.567165930f, 0.622314117f,
+    constexpr std::array<float, 9> EXPECTED { 0.036960099f, 0.047042525f, -0.567165930f, 0.622314117f,
         -0.018586006f, -0.414876078f, -0.236319138f, 0.240439575f, -0.036652098f };
-    for (size_t m = 0; m < expected.size(); ++m) {
-        require(std::abs(zonal[(16 + m) * 3] - expected[m]) < 2e-5f, "SH4 rotation changed basis or signs");
+    for (size_t m = 0; m < EXPECTED.size(); ++m) {
+        require(std::abs(zonal[(16 + m) * 3] - EXPECTED[m]) < 2e-5f, "SH4 rotation changed basis or signs");
     }
 }
 float area(const voxel::Mesh& mesh) {
@@ -905,7 +897,7 @@ void lod_memory_limit_warning() {
         return input;
     };
 
-    constexpr std::array levels {
+    constexpr std::array LEVELS {
         splat::lod::SplatLevelParameters { 1.0f, 1.0f },
         splat::lod::SplatLevelParameters { 0.5f, 1.0f }
     };
@@ -949,7 +941,7 @@ void lod_memory_limit_warning() {
             {
                 ScopedCerrCapture cerr_capture;
                 lod = splat::lod::generate_blocked_lod(
-                    make_two_cluster_cloud(), levels, 0.5f, splat::block::SplitNormal::None, /*retain_base_level=*/true,
+                    make_two_cluster_cloud(), LEVELS, 0.5f, splat::block::SplitNormal::None, /*retain_base_level=*/true,
                     backend
                 );
                 blocked_tiny_err = cerr_capture.str();
@@ -968,7 +960,7 @@ void lod_memory_limit_warning() {
         require(
             blocked_warn_pos != std::string::npos &&
                 blocked_tiny_err.find("exceeds memoryLimit", blocked_warn_pos + 1) == std::string::npos &&
-                blocked_tiny_err.find("maxChunkCounts") != std::string::npos,
+                blocked_tiny_err.contains("maxChunkCounts"),
             "Blocked LOD under tiny memoryLimit must emit exceeds memoryLimit + maxChunkCounts warning once"
         );
 
@@ -997,7 +989,7 @@ void lod_memory_limit_warning() {
         require(
             single_warn_pos != std::string::npos &&
                 single_tiny_err.find("exceeds memoryLimit", single_warn_pos + 1) == std::string::npos &&
-                single_tiny_err.find("maxChunkCounts") == std::string::npos,
+                !single_tiny_err.contains("maxChunkCounts"),
             "Single LOD under tiny memoryLimit must emit exceeds memoryLimit warning once without maxChunkCounts"
         );
 
@@ -1012,7 +1004,7 @@ void lod_memory_limit_warning() {
             {
                 ScopedCerrCapture cerr_capture;
                 blocked = splat::lod::generate_blocked_lod(
-                    make_two_cluster_cloud(), levels, 0.5f, splat::block::SplitNormal::None, /*retain_base_level=*/true,
+                    make_two_cluster_cloud(), LEVELS, 0.5f, splat::block::SplitNormal::None, /*retain_base_level=*/true,
                     backend
                 );
                 intermediate_err = cerr_capture.str();
@@ -1026,7 +1018,7 @@ void lod_memory_limit_warning() {
             }
         }
         require(
-            intermediate_err.find("exceeds memoryLimit") == std::string::npos,
+            !intermediate_err.contains("exceeds memoryLimit"),
             "Intermediate memoryLimit above mean working-set estimate must not emit exceeds memoryLimit warning"
         );
 
@@ -1041,7 +1033,7 @@ void lod_memory_limit_warning() {
             {
                 ScopedCerrCapture cerr_capture;
                 blocked = splat::lod::generate_blocked_lod(
-                    make_two_cluster_cloud(), levels, 0.5f, splat::block::SplitNormal::None, /*retain_base_level=*/true,
+                    make_two_cluster_cloud(), LEVELS, 0.5f, splat::block::SplitNormal::None, /*retain_base_level=*/true,
                     backend
                 );
                 single = splat::lod::generate_single_lod(
@@ -1059,7 +1051,7 @@ void lod_memory_limit_warning() {
             require(single.size() == single_tiny_size, "Tiny-budget single LOD count diverged from sufficient-budget run");
         }
         require(
-            sufficient_err.find("exceeds memoryLimit") == std::string::npos,
+            !sufficient_err.contains("exceeds memoryLimit"),
             "Sufficient memoryLimit must not emit exceeds memoryLimit warning"
         );
     }

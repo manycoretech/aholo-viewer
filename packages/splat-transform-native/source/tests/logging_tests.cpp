@@ -1,11 +1,6 @@
-#include <utility/logger.h>
-#include <cstdint>
-#include <iostream>
-#include <sstream>
-#include <stdexcept>
-#include <thread>
-#include <unordered_set>
-#include <vector>
+import std;
+import splat_transform.third_party.unordered_dense;
+import splat_transform.utility;
 
 using namespace splat_transform;
 namespace {
@@ -70,12 +65,12 @@ int main() {
             "Warnings or errors used the wrong output stream or silence policy"
         );
         require(
-            text.find("[Task:Write#2] - out/chunk_0.spz (1/2)\n") != std::string::npos,
+            text.contains("[Task:Write#2] - out/chunk_0.spz (1/2)\n"),
             "Bundle progress disappeared while detail logs were muted"
         );
-        require(text.find("hidden") == std::string::npos, "Muted detail or timer leaked into output");
+        require(!text.contains("hidden"), "Muted detail or timer leaked into output");
         require(
-            text.find("[Task:Write#2] visible after failure\n") != std::string::npos,
+            text.contains("[Task:Write#2] visible after failure\n"),
             "Failed write did not restore logger state"
         );
         const auto elapsed = text.find("[Task:Write#2] elapsed time: ");
@@ -97,7 +92,7 @@ int main() {
             }
         }
         std::istringstream lines(capture.text().substr(text.size()));
-        std::unordered_set<std::string> messages;
+        ankerl::unordered_dense::set<std::string> messages;
         for (std::string line; std::getline(lines, line);) {
             messages.insert(std::move(line));
         }

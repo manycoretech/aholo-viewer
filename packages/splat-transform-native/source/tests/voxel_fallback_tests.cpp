@@ -1,16 +1,11 @@
-#include "voxel/voxelize.h"
-#include <gpu/context.h>
-#include <pipeline/runner.h>
-#include <pipeline/tasks/auto_chunk_lod.h>
-#include <pipeline/tasks/auto_lod.h>
-#include <pipeline/tasks/filter.h>
-#include <pipeline/tasks/voxel.h>
-#include <splat/splat_lod.h>
-#include <voxel/voxel.h>
-#include <algorithm>
-#include <chrono>
-#include <iostream>
-#include <sstream>
+import std;
+import splat_transform.third_party.eigen;
+import splat_transform.utility;
+import splat_transform.gpu;
+import splat_transform.splat;
+import splat_transform.io;
+import splat_transform.voxel;
+import splat_transform.pipeline;
 
 using namespace splat_transform;
 namespace {
@@ -191,7 +186,7 @@ void pipeline_contracts(const std::filesystem::path& directory, bool gpu_availab
                         ) } }
             );
             require(
-                errors.output.str().find("Voxel GPU initialization failed; using CPU for this task") != std::string::npos,
+                errors.output.str().contains("Voxel GPU initialization failed; using CPU for this task"),
                 "Filter task did not fall back cleanly when GPU initialization failed"
             );
         }
@@ -650,12 +645,11 @@ void global_backend_contracts(const std::filesystem::path& directory, bool gpu_a
     {
         const auto [stdout_text, warnings] = run_mixed("autolod-gpu", "AutoLod");
         require(
-            stdout_text.find("[Task:GPU]") != std::string::npos &&
-                stdout_text.find("initialize GPU adapter") != std::string::npos,
+            stdout_text.contains("[Task:GPU]") && stdout_text.contains("initialize GPU adapter"),
             "Per-task AutoLod backend=gpu override did not log [Task:GPU]"
         );
         require(
-            stdout_text.find("Filter generating occupancy") != std::string::npos,
+            stdout_text.contains("Filter generating occupancy"),
             "Mixed pipeline Filter (cluster) did not generate occupancy"
         );
         if (!gpu_available) {
@@ -664,14 +658,14 @@ void global_backend_contracts(const std::filesystem::path& directory, bool gpu_a
                 "Expected exactly one fallback warning from AutoLod backend=gpu override while siblings inherit cpu"
             );
             require(
-                warnings.find("Voxel GPU initialization failed") == std::string::npos,
+                !warnings.contains("Voxel GPU initialization failed"),
                 "Sibling Filter or Voxel attempted GPU initialization despite top-level backend=cpu"
             );
         } else {
             require(warnings.empty(), "Available-GPU AutoLod override unexpectedly emitted stderr warnings");
             require(
-                stdout_text.find("[Task:Filter#filter] Voxelizing (CPU) done") != std::string::npos &&
-                    stdout_text.find("[Task:Voxel#voxel] Voxelizing (CPU) done") != std::string::npos,
+                stdout_text.contains("[Task:Filter#filter] Voxelizing (CPU) done") &&
+                    stdout_text.contains("[Task:Voxel#voxel] Voxelizing (CPU) done"),
                 "Sibling Filter or Voxel did not inherit top-level backend=cpu when AutoLod overrode backend=gpu"
             );
         }
@@ -681,21 +675,20 @@ void global_backend_contracts(const std::filesystem::path& directory, bool gpu_a
     {
         const auto [stdout_text, warnings] = run_mixed("voxel-gpu", "Voxel");
         require(
-            stdout_text.find("[Task:GPU]") != std::string::npos &&
-                stdout_text.find("initialize GPU adapter") != std::string::npos,
+            stdout_text.contains("[Task:GPU]") && stdout_text.contains("initialize GPU adapter"),
             "Per-task Voxel backend=gpu override did not log [Task:GPU]"
         );
         if (!gpu_available) {
             require(
-                warnings.find("Voxel GPU initialization failed; using CPU for this task") != std::string::npos &&
+                warnings.contains("Voxel GPU initialization failed; using CPU for this task") &&
                     std::ranges::count(warnings, '\n') == 1,
                 "Expected single Voxel fallback warning while sibling Filter/AutoLod/AutoChunkLod inherit cpu"
             );
         } else {
             require(warnings.empty(), "Available-GPU Voxel override unexpectedly emitted stderr warnings");
             require(
-                stdout_text.find("[Task:Filter#filter] Voxelizing (CPU) done") != std::string::npos &&
-                    stdout_text.find("[Task:Voxel#voxel] Voxelizing (GPU) done") != std::string::npos,
+                stdout_text.contains("[Task:Filter#filter] Voxelizing (CPU) done") &&
+                    stdout_text.contains("[Task:Voxel#voxel] Voxelizing (GPU) done"),
                 "Sibling Filter (cluster) did not inherit top-level backend=cpu when Voxel overrode backend=gpu"
             );
         }
@@ -705,11 +698,11 @@ void global_backend_contracts(const std::filesystem::path& directory, bool gpu_a
     if (!gpu_available) {
         const auto [stdout_text, warnings] = run_mixed("filter-gpu", "Filter");
         require(
-            stdout_text.find("[Task:GPU]") == std::string::npos,
+            !stdout_text.contains("[Task:GPU]"),
             "Filter backend=gpu override changed FilterTask::requires_gpu contract"
         );
         require(
-            warnings.find("Voxel GPU initialization failed; using CPU for this task") != std::string::npos &&
+            warnings.contains("Voxel GPU initialization failed; using CPU for this task") &&
                 std::ranges::count(warnings, '\n') == 1,
             "Expected single Filter fallback warning while sibling AutoLod/AutoChunkLod/Voxel inherit cpu"
         );

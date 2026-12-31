@@ -1,15 +1,11 @@
-#include <codec/codec.h>
-#include <pipeline/runner.h>
-#include <pipeline/task.h>
-#include <algorithm>
-#include <array>
-#include <chrono>
-#include <cmath>
-#include <cstdint>
-#include <iostream>
-#include <limits>
-#include <numeric>
-#include <optional>
+import std;
+import splat_transform.third_party.eigen;
+import splat_transform.utility;
+import splat_transform.splat;
+import splat_transform.codec;
+import splat_transform.io;
+import splat_transform.voxel;
+import splat_transform.pipeline;
 
 using namespace splat_transform;
 using io::Json;

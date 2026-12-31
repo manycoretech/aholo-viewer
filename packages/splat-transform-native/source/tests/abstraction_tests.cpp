@@ -1,19 +1,26 @@
-#include <io/ksplat.h>
-#include <io/ply.h>
-#include <pipeline/task.h>
-#include <spatial/sh_rotation.h>
-#include <splat/attribute_view.h>
-#include <algorithm>
-#include <bit>
-#include <cctype>
-#include <chrono>
-#include <cmath>
-#include <cstdint>
-#include <iostream>
-#include <numeric>
 #ifdef _WIN32
-#include <windows.h>
+#ifndef NOMINMAX
+#define NOMINMAX
 #endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <Windows.h>
+#undef ERROR
+#undef DELETE
+#undef interface
+#undef near
+#undef far
+#undef small
+#endif
+
+import std;
+import splat_transform.third_party.eigen;
+import splat_transform.utility;
+import splat_transform.splat;
+import splat_transform.spatial;
+import splat_transform.io;
+import splat_transform.pipeline;
 
 using namespace splat_transform;
 namespace {
@@ -566,10 +573,7 @@ void no_static_gpu_dll_imports() {
     }
     const auto* desc = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress);
     for (; desc->Name != 0; ++desc) {
-        std::string dll(reinterpret_cast<const char*>(base + desc->Name));
-        for (char& ch : dll) {
-            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        }
+        const auto dll = utility::lower(std::string_view(reinterpret_cast<const char*>(base + desc->Name)));
         require(
             dll != "d3d12.dll" && dll != "dxgi.dll" && dll != "vulkan-1.dll",
             "Executable statically imports a GPU runtime DLL (d3d12.dll, dxgi.dll, or vulkan-1.dll)"
